@@ -1,0 +1,417 @@
+---
+# Releases wardend: a multi-arch image on GHCR plus static linux binaries,
+# under one semver version computed from the conventional commits (git-cliff).
+#
+# A push to main releases when a commit since the latest tag changed a shipped
+# path; the first release (no tag yet) is cut by hand with workflow_dispatch
+# and dry-run unticked. Order of events: test, build by digest, scan, then
+# sign, attest, tag and release, last. Every publish step skips what already
+# exists, so re-running a failed run finishes the release.
+#
+# Outside main, and with workflow_dispatch unless dry-run is unticked on
+# main, nothing is tagged or released (images are still pushed by digest only,
+# without a tag).
+#
+# No long-lived secrets: the GITHUB_TOKEN and the OIDC token only.
+name: Release
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build, test and scan, but publish nothing (always on outside main)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/janwelker/wardend
+  CERT_IDENTITY: https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main
+  CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
+  # renovate: datasource=github-releases depName=sigstore/cosign
+  COSIGN_VERSION: v3.1.6
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
+  # renovate: datasource=github-releases depName=orhun/git-cliff
+  GIT_CLIFF_VERSION: v2.14.2
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      last: ${{ steps.next.outputs.last }}
+      skip: ${{ steps.next.outputs.skip }}
+      dry-run: ${{ steps.next.outputs.dry-run }}
+      source-date-epoch: ${{ steps.next.outputs.source-date-epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install git-cliff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${GIT_CLIFF_VERSION#v}"
+          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
+          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+      - id: next
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+          last="$(git tag --list --sort=-v:refname | grep -E "$semver" | head -n 1 || true)"
+
+          # Whether a commit since the last tag touched a path that ends up in
+          # the image or the binaries. Docs, tests and workflows do not.
+          shipped_changed() {
+            local files
+            files="$(git log --format= --name-only --no-renames "$1..HEAD" \
+              | grep -v -E '_test\.go$|/testdata/|\.md$' || true)"
+            grep -q -E '^(cmd/|internal/|Dockerfile$|\.dockerignore$|go\.mod$|go\.sum$|LICENSE$)' <<<"$files"
+          }
+
+          bumped() {
+            local b
+            b="$(git-cliff --bumped-version 2>/dev/null || true)"
+            b="${b#v}"
+            if [[ "$b" =~ $semver ]] && [ "$b" != "$last" ]; then
+              echo "$b"
+            else
+              IFS=. read -r ma mi pa <<<"$last"
+              echo "${ma}.${mi}.$((pa + 1))"
+            fi
+          }
+
+          version=skip
+          if [ -z "$last" ]; then
+            # The first release is a deliberate act.
+            if [ "$EVENT" = workflow_dispatch ]; then version="$(git-cliff --bumped-version | sed 's/^v//')"; fi
+          elif shipped_changed "$last"; then
+            version="$(bumped)"
+          fi
+
+          dry=false
+          if [ "$REF_NAME" != refs/heads/main ] || { [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_DRY_RUN" = true ]; }; then dry=true; fi
+          skip=false
+          if [ "$version" = skip ]; then skip=true; fi
+          {
+            echo "version=${version}"
+            echo "last=${last}"
+            echo "skip=${skip}"
+            echo "dry-run=${dry}"
+            echo "source-date-epoch=$(git log -1 --format=%ct HEAD)"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "| Trigger | Version | Last release | Skip | Dry run |"
+            echo "| --- | --- | --- | --- | --- |"
+            echo "| ${EVENT} | ${version} | ${last:-none} | ${skip} | ${dry} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The same gate as CI, on the exact commit that is about to ship.
+  test:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fmt vet lint test vuln
+
+  # Static binaries, cross-compiled natively. Byte-reproducible: trimpath, no
+  # build id or VCS stamp, a fixed timestamp in the archive.
+  binaries:
+    needs: [plan, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build and archive
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+        run: |
+          make build VERSION="$VERSION" COMMIT="$GITHUB_SHA" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
+          name="wardend_${VERSION}_linux_${GOARCH}"
+          mkdir -p "dist/$name"
+          cp bin/wardend LICENSE "dist/$name/"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -C dist -cf - "$name" | gzip -n > "dist/${name}.tar.gz"
+          rm -r "dist/$name"
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+          retention-days: 7
+
+  # One multi-platform build. The Dockerfile cross-compiles on the build
+  # host, so no QEMU is involved. The index is pushed by digest only; tags are
+  # added after signing.
+  image:
+    needs: [plan, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            COMMIT=${{ github.sha }}
+            SOURCE_DATE_EPOCH=${{ needs.plan.outputs.source-date-epoch }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+
+  scan:
+    needs: [plan, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install trivy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_Linux-64bit.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+      # A fixable HIGH or CRITICAL blocks the release: bump the Go toolchain
+      # or the module first.
+      - name: Trivy gate
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            trivy image --image-src remote --platform "$platform" --scanners vuln \
+              --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${IMAGE}@${DIGEST}"
+          done
+
+  # Everything that makes the release visible. The `release` environment is
+  # the place for required reviewers: configure it in the repository settings
+  # to put a manual approval in front of this job.
+  publish:
+    needs: [plan, binaries, image, scan]
+    if: needs.plan.outputs.dry-run != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write # create the tag and the release
+      packages: write # tag the image
+      id-token: write # keyless signing and attestations
+      attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      LAST: ${{ needs.plan.outputs.last }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Install git-cliff
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${GIT_CLIFF_VERSION#v}"
+          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
+          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
+
+      - name: Sign the image
+        run: |
+          if cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null 2>&1; then
+            echo "skip: ${IMAGE}@${DIGEST} is signed"
+          else
+            cosign sign --yes "${IMAGE}@${DIGEST}"
+          fi
+
+      # SLSA provenance of the image, stored in the registry next to it.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          # The version comes from the plan job, not from a git tag: the tag
+          # is created last. {{major}} is omitted by the action while it is 0.
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}},value=${{ needs.plan.outputs.version }}
+            type=raw,value=latest,enable=${{ !contains(needs.plan.outputs.version, '-') }}
+
+      - name: Tag the image
+        env:
+          TAGS_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          mapfile -t tags < <(jq -r '.tags[]' <<<"$TAGS_JSON")
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "$t"); done
+          docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
+          for t in "${tags[@]}"; do
+            current="$(docker buildx imagetools inspect "$t" --format '{{json .Manifest}}' | jq -r .digest)"
+            test "$current" = "$DIGEST"
+            echo "tagged: ${t} -> ${DIGEST}"
+          done
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+
+      # SPDX SBOM of the module graph the binaries are built from.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/wardend_${{ needs.plan.outputs.version }}_sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz *.spdx.json > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
+            dist/SHA256SUMS
+
+      - name: Write the release notes
+        run: |
+          {
+            if [ -n "$LAST" ]; then
+              git-cliff --tag "$VERSION" --strip all "${LAST}..${GITHUB_SHA}"
+            else
+              git-cliff --tag "$VERSION" --strip all "${GITHUB_SHA}"
+            fi
+            echo
+            echo "## Artifacts"
+            echo
+            echo "| Artifact | Reference |"
+            echo "| --- | --- |"
+            echo "| Image | \`${IMAGE}:${VERSION}\` (\`${DIGEST}\`), linux/amd64 and linux/arm64 |"
+            echo "| Binaries | static linux/amd64 and linux/arm64 archives, \`SHA256SUMS\`, SPDX SBOM |"
+            echo
+            echo "Verify the image:"
+            echo
+            echo '```sh'
+            echo "cosign verify ${IMAGE}@${DIGEST} \\"
+            echo "  --certificate-identity ${CERT_IDENTITY} \\"
+            echo "  --certificate-oidc-issuer ${CERT_OIDC_ISSUER}"
+            echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GITHUB_REPOSITORY}"
+            echo '```'
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Last: the tag is created by the release, on the commit that was built.
+      - name: Create the release
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "skip: release ${VERSION} exists"
+          else
+            gh release create "$VERSION" dist/* --title "$VERSION" \
+              --notes-file notes.md --target "$GITHUB_SHA" --latest
+          fi
+
+      - name: Verify the published artifacts
+        run: |
+          cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY"
+          gh release download "$VERSION" -D verify --clobber
+          for f in verify/*.tar.gz verify/*.spdx.json verify/SHA256SUMS; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          done
+          (cd verify && sha256sum -c --strict SHA256SUMS)
+          echo "verified: ${VERSION}"

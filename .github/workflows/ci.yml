@@ -1,0 +1,489 @@
+---
+# Pull-request CI. Jobs run the Makefile targets where one exists, so
+# `make <target>` reproduces them locally. `ci-ok` aggregates every job: it is
+# the single required check of the main ruleset, so adding a job here needs no
+# ruleset change. No path filters: every job reports on every pull request.
+name: CI
+
+"on":
+  # No branch filter: stacked pull requests target other branches.
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege by default; jobs that need more say so.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=github-releases depName=hadolint/hadolint
+  HADOLINT_VERSION: v2.16.1
+  # renovate: datasource=github-releases depName=rhysd/actionlint
+  ACTIONLINT_VERSION: v1.7.12
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
+  # renovate: datasource=npm depName=@bitwarden/cli
+  BW_CLI_VERSION: 2026.11.1
+  # renovate: datasource=github-releases depName=zizmorcore/zizmor
+  ZIZMOR_VERSION: v1.33.1
+  # The TLS proxy of the e2e job. Pinned by digest of the multi-arch index;
+  # the renovate-docker manager in renovate.json bumps tag and digest together.
+  # renovate-docker: depName=caddy
+  CADDY_IMAGE: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+
+jobs:
+  # gofmt and go vet.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fmt
+      - run: make vet
+
+  # golangci-lint runs through `go run`, i.e. built with the project's own Go
+  # toolchain: a prebuilt binary can lag behind the go.mod version.
+  golangci-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+      - name: Coverage summary
+        run: |
+          {
+            echo "### Coverage"
+            echo
+            echo '```'
+            go tool cover -func=coverage.out | tail -n 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14
+
+  # Short smoke run of every Fuzz* function; long fuzzing is not a PR gate.
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=20s
+      # A failing input is written to testdata/fuzz/<Name>/; keep it.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+          retention-days: 14
+
+  govulncheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make vuln
+
+  # go mod verify checks the module cache against go.sum; tidy must be a no-op.
+  modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make tidy
+
+  # Native cross-compilation, CGO off: the binary must be fully static.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build linux/${{ matrix.goarch }}
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: make build
+      - name: Check the binary is static
+        shell: bash
+        run: |
+          info="$(file bin/wardend)"
+          echo "$info"
+          [[ "$info" == *"statically linked"* ]]
+
+  hadolint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install hadolint
+        # Verified against the SHA-256 digest GitHub records for the asset.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          asset=hadolint-linux-x86_64
+          gh release download "$HADOLINT_VERSION" -R hadolint/hadolint -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/hadolint/hadolint/releases/tags/$HADOLINT_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/$asset" "$bin/hadolint"
+      - run: make hadolint
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${ACTIONLINT_VERSION#v}"
+          asset="actionlint_${v}_linux_amd64.tar.gz"
+          gh release download "$ACTIONLINT_VERSION" -R rhysd/actionlint -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/rhysd/actionlint/releases/tags/$ACTIONLINT_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" actionlint
+      # The runner image ships shellcheck, which actionlint uses for run: steps.
+      - run: actionlint -color
+
+  # Static analysis of the workflows themselves (injection, unpinned actions,
+  # excessive permissions). Findings are printed, not uploaded as SARIF, so no
+  # security-events permission is needed.
+  zizmor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: ${{ env.ZIZMOR_VERSION }}
+          advanced-security: false
+          # Online audits (known-vulnerable actions, impostor commits) need a token.
+          token: ${{ github.token }}
+
+  # Pull requests only: blocks new dependencies with known vulnerabilities or
+  # disallowed licenses. Skipped (counts as passed) on pushes to main.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  # Builds the image natively per architecture (the Dockerfile cross-compiles,
+  # so even the arm64 build needs no QEMU) and scans it. Nothing is pushed.
+  image:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            trivy-os: Linux-64bit
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            trivy-os: Linux-ARM64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: wardend:ci
+          build-args: |
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=ci-${{ matrix.arch }}
+          cache-to: type=gha,scope=ci-${{ matrix.arch }},mode=max
+      - name: Install trivy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIVY_OS: ${{ matrix.trivy-os }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_${TRIVY_OS}.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/$asset" trivy
+      # Fails on a fixable HIGH or CRITICAL finding: the Go toolchain, a
+      # module, or the web vault's bundled files.
+      - name: Trivy scan
+        run: |
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 wardend:ci
+      - name: Image properties
+        run: |
+          user="$(docker image inspect wardend:ci --format '{{.Config.User}}')"
+          test "$user" = "65532:65532"
+          docker image inspect wardend:ci --format '{{json .Config.Entrypoint}} {{json .Config.Healthcheck.Test}}'
+
+  # Drives the built container with the official Bitwarden CLI. bw refuses
+  # plain-http servers, so a Caddy container terminates TLS in front of
+  # wardend with a throwaway CA generated in the job. Both containers share a
+  # docker network; only Caddy publishes a port (on loopback).
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # A throwaway test account on a throwaway container: not a secret.
+      BW_PASSWORD: e2e-Passw0rd-not-a-secret
+      E2E_EMAIL: e2e@example.invalid
+      E2E_URL: https://localhost:8443
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: wardend:e2e
+          build-args: |
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=ci-amd64
+      - name: Install the Bitwarden CLI
+        run: npm install --global "@bitwarden/cli@${BW_CLI_VERSION}"
+      # A throwaway CA and a leaf certificate for localhost, valid for a day.
+      # Written to the runner temp directory, never to the workspace.
+      - name: Create a test CA and certificate
+        run: |
+          set -euo pipefail
+          pki="$RUNNER_TEMP/pki" && mkdir -p "$pki"
+          cd "$pki"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj "/CN=wardend e2e test CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout ca.key -out ca.pem
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -subj "/CN=localhost" -keyout server.key -out server.csr
+          printf '%s\n' \
+            "basicConstraints=critical,CA:FALSE" \
+            "keyUsage=critical,digitalSignature" \
+            "extendedKeyUsage=serverAuth" \
+            "subjectAltName=DNS:localhost,IP:127.0.0.1" > server.ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 \
+            -extfile server.ext -out server.pem
+          openssl verify -CAfile ca.pem server.pem
+          # The Caddy container runs as root, but keep the key readable anyway.
+          chmod 0644 server.key
+          cat > Caddyfile <<'CADDY'
+          {
+          	admin off
+          	auto_https off
+          }
+          https://localhost:8443 {
+          	tls /pki/server.pem /pki/server.key
+          	reverse_proxy wardend:8080
+          }
+          CADDY
+          cat Caddyfile
+      # Locked down like a production deployment: read-only root filesystem,
+      # no capabilities, no privilege escalation. /data is a fresh volume.
+      # WARDEND_DOMAIN carries the public https origin, so links and origins
+      # match what the clients see; signups are on for the test account.
+      - name: Start wardend and the TLS proxy
+        run: |
+          docker network create wardend-e2e
+          docker volume create wardend-e2e-data
+          docker run -d --name wardend --network wardend-e2e \
+            --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            -v wardend-e2e-data:/data \
+            -e "WARDEND_DOMAIN=${E2E_URL}" \
+            -e WARDEND_SIGNUPS_ALLOWED=true \
+            wardend:e2e
+          # The image HEALTHCHECK runs `wardend healthcheck`; waiting for it
+          # to turn healthy tests that subcommand too.
+          healthy=false
+          for _ in $(seq 1 60); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' wardend)"
+            if [ "$status" = healthy ]; then healthy=true; break; fi
+            sleep 1
+          done
+          if [ "$healthy" != true ]; then
+            echo "wardend did not become healthy (last status: ${status})" >&2
+            docker logs wardend >&2
+            exit 1
+          fi
+          docker run -d --name proxy --network wardend-e2e \
+            --cap-drop=ALL --security-opt no-new-privileges \
+            -v "$RUNNER_TEMP/pki:/pki:ro" \
+            -v "$RUNNER_TEMP/pki/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -p 127.0.0.1:8443:8443 \
+            "$CADDY_IMAGE"
+          for _ in $(seq 1 30); do
+            if curl -fsS --cacert "$RUNNER_TEMP/pki/ca.pem" "${E2E_URL}/alive" >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          echo "the TLS proxy does not reach wardend" >&2
+          docker logs proxy >&2
+          docker logs wardend >&2
+          exit 1
+      - name: Probe /alive over TLS
+        run: curl -fsS --cacert "$RUNNER_TEMP/pki/ca.pem" "${E2E_URL}/alive"
+      # The Bitwarden CLI cannot register an account; cmd/wardend-e2e does the
+      # client-side key derivation and key generation and exits 0 only when
+      # the account exists and can log in. Go trusts the test CA through
+      # SSL_CERT_FILE (added to the system roots on Linux).
+      - name: Register the test account
+        run: |
+          SSL_CERT_FILE="$RUNNER_TEMP/pki/ca.pem" go run ./cmd/wardend-e2e register \
+            --server "$E2E_URL" \
+            --email "$E2E_EMAIL" \
+            --password-env BW_PASSWORD
+      - name: Drive the server with bw
+        env:
+          BW_NOINTERACTION: "true"
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/pki/ca.pem"
+          export BITWARDENCLI_APPDATA_DIR="$RUNNER_TEMP/bw-data"
+          mkdir -p "$BITWARDENCLI_APPDATA_DIR"
+          bw config server "$E2E_URL"
+          # The password is passed by environment variable, never on the command line.
+          BW_SESSION="$(bw login "$E2E_EMAIL" --passwordenv BW_PASSWORD --raw)"
+          export BW_SESSION
+          bw sync
+          folder_id="$(bw get template folder | jq '.name = "e2e folder"' | bw encode | bw create folder | jq -r .id)"
+          test -n "$folder_id" && test "$folder_id" != null
+          bw list folders | jq -e --arg id "$folder_id" 'map(select(.id == $id and .name == "e2e folder")) | length == 1'
+          login="$(bw get template item.login | jq '.username = "alice" | .password = "s3cret" | .uris = []')"
+          bw get template item \
+            | jq --argjson login "$login" --arg folder "$folder_id" \
+                '.type = 1 | .name = "e2e item" | .folderId = $folder | .login = $login' \
+            | bw encode | bw create item > created.json
+          id="$(jq -r .id created.json)"
+          test -n "$id" && test "$id" != null
+          bw list items | jq -e --arg id "$id" 'map(select(.id == $id)) | length == 1'
+          bw get item "$id" | jq -e --arg folder "$folder_id" '.name == "e2e item" and .login.username == "alice" and .folderId == $folder'
+          test "$(bw get password "$id")" = s3cret
+          # Lock and unlock with the master password, then read it back.
+          bw lock
+          BW_SESSION="$(bw unlock --passwordenv BW_PASSWORD --raw)"
+          export BW_SESSION
+          bw sync
+          test "$(bw get password "$id")" = s3cret
+          bw logout
+      - name: Container logs
+        if: failure()
+        run: |
+          echo "::group::wardend"
+          docker logs wardend || true
+          echo "::endgroup::"
+          echo "::group::proxy"
+          docker logs proxy || true
+          echo "::endgroup::"
+
+  # The single required check. Skipped jobs (dependency-review on pushes)
+  # count as passed; a failed or cancelled one fails this job.
+  ci-ok:
+    if: always()
+    needs:
+      - lint
+      - golangci-lint
+      - test
+      - fuzz
+      - govulncheck
+      - modules
+      - build
+      - hadolint
+      - actionlint
+      - zizmor
+      - dependency-review
+      - image
+      - e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the needed jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
+          if [ -n "$bad" ]; then
+            echo "$bad" >&2
+            exit 1
+          fi
+          echo "all jobs passed or were skipped"

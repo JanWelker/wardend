@@ -1,0 +1,73 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>JanWelker/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "The web vault must match what the server implements, and its tags are dates (v2026.10.1) that read as a semver major: a human reviews every bump and merges it together with the checksum.",
+      "matchDepNames": [
+        "dani-garcia/bw_web_builds"
+      ],
+      "automerge": false,
+      "reviewers": [
+        "JanWelker"
+      ]
+    },
+    {
+      "description": "The Go image and the go directive in go.mod move together: one PR per Go release.",
+      "matchDatasources": [
+        "docker",
+        "golang-version"
+      ],
+      "matchDepNames": [
+        "golang",
+        "go"
+      ],
+      "groupName": "go toolchain"
+    },
+    {
+      "description": "Bitwarden CLI releases are date-versioned; the e2e job should follow them without waiting for a human.",
+      "matchDepNames": [
+        "@bitwarden/cli"
+      ],
+      "automerge": true
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Tool versions pinned by env in the workflows, each under a `# renovate:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/",
+        "/^Makefile$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+extractVersion=(?<extractVersion>\\S+))?\\s*\\n\\s*[A-Z0-9_]+\\s*(?:\\?=|=|:)\\s*[\"']?(?<currentValue>[^\"'\\s]+)[\"']?"
+      ]
+    },
+    {
+      "description": "The web vault release and the SHA-256 of its tarball in the Dockerfile: Renovate looks the digest up from the release asset and rewrites both lines.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s*\\nARG WEB_VAULT_VERSION=(?<currentValue>\\S+)\\s*\\nARG WEB_VAULT_SHA256=(?<currentDigest>[a-f0-9]{64})"
+      ],
+      "autoReplaceStringTemplate": "# renovate: datasource={{{datasource}}} depName={{{depName}}}\nARG WEB_VAULT_VERSION={{{newValue}}}\nARG WEB_VAULT_SHA256={{{newDigest}}}"
+    },
+    {
+      "description": "The Caddy image of the e2e job, pinned by tag and digest in CADDY_IMAGE under a `# renovate-docker:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-docker:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*CADDY_IMAGE:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-docker: depName={{{depName}}}\n  CADDY_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    }
+  ]
+}

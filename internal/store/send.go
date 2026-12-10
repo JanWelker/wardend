@@ -1,0 +1,180 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/JanWelker/wardend/internal/model"
+)
+
+const sendCols = `uuid, user_uuid, name, notes, atype, auth_type, data, akey, password_hash, password_salt,
+	password_iter, max_access_count, access_count, emails, creation_date, revision_date, expiration_date,
+	deletion_date, disabled, hide_email`
+
+func scanSend(r rowScanner) (*model.Send, error) {
+	s := &model.Send{}
+	err := r.Scan(&s.ID, &s.UserID, &s.Name, &s.Notes, &s.Type, &s.AuthType, &s.Data, &s.AKey, &s.PasswordHash,
+		&s.PasswordSalt, &s.PasswordIter, &s.MaxAccessCount, &s.AccessCount, &s.Emails, ts(&s.CreationDate),
+		ts(&s.RevisionDate), nts(&s.ExpirationDate), ts(&s.DeletionDate), &s.Disabled, &s.HideEmail)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return s, nil
+}
+
+func sendArgs(s *model.Send) []any {
+	return []any{s.ID, s.UserID, s.Name, s.Notes, s.Type, s.AuthType, s.Data, s.AKey, s.PasswordHash, s.PasswordSalt,
+		s.PasswordIter, s.MaxAccessCount, s.AccessCount, s.Emails, tv(s.CreationDate), tv(s.RevisionDate),
+		ntv(s.ExpirationDate), tv(s.DeletionDate), s.Disabled, s.HideEmail}
+}
+
+// CreateSend inserts s.
+func (s *Store) CreateSend(ctx context.Context, send *model.Send) error {
+	_, err := s.exec(ctx, `INSERT INTO sends (`+sendCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sendArgs(send)...)
+	if err != nil {
+		return fmt.Errorf("create send: %w", err)
+	}
+	return nil
+}
+
+// UpdateSend writes the owner-editable columns of send (not the access
+// count, which only RegisterSendAccess changes, so an edit never rolls back
+// concurrent accesses). The row must belong to send.UserID.
+func (s *Store) UpdateSend(ctx context.Context, send *model.Send) error {
+	n, err := s.exec(ctx, `UPDATE sends SET name=?, notes=?, auth_type=?, data=?, akey=?, password_hash=?,
+		password_salt=?, password_iter=?, max_access_count=?, emails=?, revision_date=?, expiration_date=?,
+		deletion_date=?, disabled=?, hide_email=? WHERE uuid=? AND user_uuid=?`,
+		send.Name, send.Notes, send.AuthType, send.Data, send.AKey, send.PasswordHash, send.PasswordSalt,
+		send.PasswordIter, send.MaxAccessCount, send.Emails, tv(send.RevisionDate), ntv(send.ExpirationDate),
+		tv(send.DeletionDate), send.Disabled, send.HideEmail, send.ID, send.UserID)
+	if err != nil {
+		return fmt.Errorf("update send: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetSend returns the send with id, whoever owns it. Only for anonymous
+// access paths; owner endpoints use GetSendForUser.
+func (s *Store) GetSend(ctx context.Context, id string) (*model.Send, error) {
+	return scanSend(s.q.QueryRowContext(ctx, `SELECT `+sendCols+` FROM sends WHERE uuid=?`, id))
+}
+
+// GetSendForUser returns the send with id if it belongs to userID.
+func (s *Store) GetSendForUser(ctx context.Context, id, userID string) (*model.Send, error) {
+	return scanSend(s.q.QueryRowContext(ctx, `SELECT `+sendCols+` FROM sends WHERE uuid=? AND user_uuid=?`, id, userID))
+}
+
+// ListSends returns the sends of a user, oldest first.
+func (s *Store) ListSends(ctx context.Context, userID string) ([]*model.Send, error) {
+	return collect(ctx, s, scanSend, `SELECT `+sendCols+` FROM sends WHERE user_uuid=? ORDER BY creation_date, uuid`, userID)
+}
+
+// DeleteSend removes the send (and its OTP rows by cascade). Returns
+// ErrNotFound if it does not exist.
+func (s *Store) DeleteSend(ctx context.Context, id string) error {
+	n, err := s.exec(ctx, `DELETE FROM sends WHERE uuid=?`, id)
+	if err != nil {
+		return fmt.Errorf("delete send: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RegisterSendAccess counts one access in a single statement that also
+// re-checks everything that makes a send accessible (not disabled, not
+// expired, not past its deletion date, below max_access_count). Because the
+// check and the increment cannot be separated, concurrent requests can never
+// push access_count past max_access_count. Returns false if the access was
+// refused.
+func (s *Store) RegisterSendAccess(ctx context.Context, id string, now time.Time) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE sends SET access_count=access_count+1, revision_date=?
+		WHERE uuid=? AND disabled=0
+		AND (max_access_count IS NULL OR access_count < max_access_count)
+		AND (expiration_date IS NULL OR expiration_date > ?)
+		AND deletion_date > ?`, tv(now), id, tv(now), tv(now))
+	if err != nil {
+		return false, fmt.Errorf("register send access: %w", err)
+	}
+	return n == 1, nil
+}
+
+// SendFileBytes returns the total size of the file sends of a user, taken
+// from the size recorded in each send's data.
+func (s *Store) SendFileBytes(ctx context.Context, userID string) (int64, error) {
+	var total int64
+	err := s.q.QueryRowContext(ctx, `SELECT COALESCE(SUM(CAST(json_extract(data,'$.size') AS INTEGER)),0)
+		FROM sends WHERE user_uuid=? AND atype=1 AND json_valid(data)`, userID).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("send file bytes: %w", err)
+	}
+	return total, nil
+}
+
+// ListSendsToPurge returns sends past their deletion date plus file sends
+// whose upload never completed (data.validated=false) and that were created
+// before staleBefore.
+func (s *Store) ListSendsToPurge(ctx context.Context, now, staleBefore time.Time) ([]*model.Send, error) {
+	return collect(ctx, s, scanSend, `SELECT `+sendCols+` FROM sends WHERE deletion_date < ?
+		OR (atype=1 AND creation_date < ? AND json_valid(data) AND json_extract(data,'$.validated')=0)`,
+		tv(now), tv(staleBefore))
+}
+
+// ---- Email OTP ----
+
+// UpsertSendOTP stores (replaces) the hashed code for send and email.
+func (s *Store) UpsertSendOTP(ctx context.Context, o *model.SendOTP) error {
+	_, err := s.exec(ctx, `INSERT INTO sends_otp (send_uuid, email, code, creation_date, revision_date, expiration_date)
+		VALUES (?,?,?,?,?,?) ON CONFLICT (send_uuid, email) DO UPDATE SET code=excluded.code,
+		revision_date=excluded.revision_date, expiration_date=excluded.expiration_date`,
+		o.SendID, o.Email, o.CodeHash, tv(o.CreationDate), tv(o.RevisionDate), tv(o.ExpirationDate))
+	if err != nil {
+		return fmt.Errorf("upsert send otp: %w", err)
+	}
+	return nil
+}
+
+// GetSendOTP returns the pending code of send and email.
+func (s *Store) GetSendOTP(ctx context.Context, sendID, email string) (*model.SendOTP, error) {
+	o := &model.SendOTP{}
+	err := s.q.QueryRowContext(ctx, `SELECT send_uuid, email, code, creation_date, revision_date, expiration_date
+		FROM sends_otp WHERE send_uuid=? AND email=?`, sendID, email).
+		Scan(&o.SendID, &o.Email, &o.CodeHash, ts(&o.CreationDate), ts(&o.RevisionDate), ts(&o.ExpirationDate))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return o, nil
+}
+
+// ConsumeSendOTP deletes the code of send and email and reports whether a
+// row existed, so a code is single use even under concurrent requests.
+func (s *Store) ConsumeSendOTP(ctx context.Context, sendID, email string) (bool, error) {
+	n, err := s.exec(ctx, `DELETE FROM sends_otp WHERE send_uuid=? AND email=?`, sendID, email)
+	return n == 1, err
+}
+
+// DeleteExpiredSendOTPs removes codes past their expiry.
+func (s *Store) DeleteExpiredSendOTPs(ctx context.Context, now time.Time) error {
+	_, err := s.exec(ctx, `DELETE FROM sends_otp WHERE expiration_date < ?`, tv(now))
+	return err
+}
+
+// SetSendData replaces only the data column of a send owned by userID (used
+// when an upload completes, so a concurrent edit of other columns is not
+// overwritten).
+func (s *Store) SetSendData(ctx context.Context, id, userID, data string, now time.Time) error {
+	n, err := s.exec(ctx, `UPDATE sends SET data=?, revision_date=? WHERE uuid=? AND user_uuid=?`, data, tv(now), id, userID)
+	if err != nil {
+		return fmt.Errorf("set send data: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

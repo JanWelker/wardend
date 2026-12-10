@@ -1,0 +1,313 @@
+package sends
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"strings"
+
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/httpx"
+	"github.com/JanWelker/wardend/internal/model"
+	"github.com/JanWelker/wardend/internal/storage"
+	"github.com/JanWelker/wardend/internal/store"
+)
+
+func filePath(sendID, fileID string) string { return sendID + "/" + fileID }
+
+func newFileID() string { return strings.ToLower(crypto.RandomAlnum(32)) }
+
+// fileData builds the stored data of a file send from the client's file
+// object. validated is false until the upload finished.
+func fileData(raw json.RawMessage, fileID string, size int64, validated bool) (string, error) {
+	var m map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil || m == nil {
+		return "", httpx.BadRequest("Send data not provided")
+	}
+	m = lowerFirstKeysMap(m)
+	if n, _ := m["fileName"].(string); n == "" {
+		return "", httpx.BadRequest("Send data not provided")
+	}
+	delete(m, "response")
+	m["id"] = fileID
+	m["size"] = size
+	m["sizeName"] = displaySize(size)
+	m["validated"] = validated
+	b, _ := json.Marshal(m)
+	return string(b), nil
+}
+
+func uploadResponse(s *model.Send, fileID string) map[string]any {
+	return map[string]any{
+		"fileUploadType": 0, // 0 = direct, 1 = Azure
+		"object":         "send-fileUpload",
+		"url":            "/sends/" + s.ID + "/file/" + fileID,
+		"sendResponse":   ownerView(s),
+	}
+}
+
+func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
+	var req sendRequest
+	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	if req.Type != typeFile {
+		return httpx.BadRequest("Send content is not a file")
+	}
+	length, err := parseFileLength(&req)
+	if err != nil {
+		return err
+	}
+	if length > h.d.Config.MaxSendFileSize {
+		return httpx.BadRequest("Send storage limit exceeded with this file")
+	}
+	ctx := r.Context()
+	u := auth.User(ctx)
+	s := h.newSend(u.ID, typeFile)
+	if err := h.apply(&req, s, true); err != nil {
+		return err
+	}
+	if err := h.enforcePolicy(ctx, u.ID, s); err != nil {
+		return err
+	}
+	fileID := newFileID()
+	if s.Data, err = fileData(req.File, fileID, length, false); err != nil {
+		return err
+	}
+	// Quota check and insert in one transaction, so parallel creations
+	// cannot both fit into the last bytes.
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		limit, err := h.uploadLimit(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if err := fileSizeErr(length, limit); err != nil {
+			return err
+		}
+		return tx.CreateSend(ctx, s)
+	})
+	if err != nil {
+		return asHTTP(err)
+	}
+	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
+	return httpx.JSON(w, uploadResponse(s, fileID))
+}
+
+func asHTTP(err error) error {
+	var he *httpx.Error
+	if errors.As(err, &he) {
+		return he
+	}
+	return httpx.Internal(err)
+}
+
+func (h *handler) renewUpload(w http.ResponseWriter, r *http.Request) error {
+	s, err := h.requireSend(r)
+	if err != nil {
+		return err
+	}
+	meta := fileMetaOf(parseData(s.Data))
+	if s.Type != typeFile || meta.ID != r.PathValue("file_id") || meta.Validated {
+		return errNotFound
+	}
+	return httpx.JSON(w, uploadResponse(s, meta.ID))
+}
+
+// streamPart stores the multipart part under the send's file path.
+func (h *handler) streamPart(ctx context.Context, part io.Reader, sendID, fileID string, limit int64) (int64, error) {
+	n, err := h.d.Files.Put(ctx, storage.Sends, filePath(sendID, fileID), part, limit)
+	if errors.Is(err, storage.ErrTooLarge) {
+		return 0, httpx.BadRequest("Send file size does not match.")
+	}
+	if err != nil {
+		return 0, httpx.Internal(err)
+	}
+	return n, nil
+}
+
+// nextPart returns the next multipart part named name, skipping others.
+func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
+	for {
+		p, err := mr.NextPart()
+		if err != nil {
+			return nil, httpx.BadRequest("Invalid multipart request.").WithErr(err)
+		}
+		if p.FormName() == name {
+			return p, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(p, 1<<20)) // skipping an unwanted part; a read error surfaces on NextPart
+	}
+}
+
+// upload receives the file of a file send created with /file/v2. The send is
+// bound to exactly one file id chosen by the server, the file can be
+// uploaded once, and its size must match what was announced (+-1 MiB).
+// Anything else removes the send, like upstream, so a bad upload cannot leave
+// a half-usable send behind.
+func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id, fileID := r.PathValue("id"), r.PathValue("file_id")
+	if !crypto.IsUUID(id) {
+		return errNotFound
+	}
+	unlock := h.locks.lock(id)
+	defer unlock()
+
+	s, err := h.requireSend(r)
+	if err != nil {
+		return err
+	}
+	if s.Type != typeFile {
+		return httpx.BadRequest("Send is not a file type send.")
+	}
+	if err := h.enforcePolicy(ctx, s.UserID, s); err != nil {
+		return err
+	}
+	meta := fileMetaOf(parseData(s.Data))
+	if meta.ID == "" || meta.ID != fileID {
+		return httpx.BadRequest("Send file does not match send data.")
+	}
+	if _, err := h.d.Files.Size(storage.Sends, filePath(s.ID, meta.ID)); err == nil || meta.Validated {
+		return httpx.BadRequest("File has already been uploaded.")
+	}
+
+	limit := min(meta.Size+fileSizeLeeway, h.d.Config.MaxSendFileSize)
+	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return httpx.BadRequest("Invalid multipart request.").WithErr(err)
+	}
+	part, err := nextPart(mr, "data")
+	if err != nil {
+		return err
+	}
+	n, err := h.streamPart(ctx, part, s.ID, meta.ID, limit)
+	if err == nil && (n < 1 || n < meta.Size-fileSizeLeeway || n > meta.Size+fileSizeLeeway) {
+		err = httpx.BadRequest("Send file size does not match.")
+	}
+	if err != nil {
+		var he *httpx.Error
+		if errors.As(err, &he) && he.Status == http.StatusBadRequest {
+			// Wrong size: drop the send (upstream does the same).
+			_ = h.removeSend(ctx, s, deviceID(ctx))
+		}
+		return err
+	}
+
+	data, err := fileData(mustRaw(parseData(s.Data)), meta.ID, n, true)
+	if err != nil {
+		return err
+	}
+	if err := h.d.Store.SetSendData(ctx, s.ID, s.UserID, data, h.d.Now()); err != nil {
+		_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
+		return httpx.Internal(err)
+	}
+	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
+	return httpx.NoContent(w)
+}
+
+func mustRaw(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// createFileLegacy is the one-request upload of older clients: a multipart
+// body with a "model" part (the JSON send) followed by the "data" file part.
+func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	u := auth.User(ctx)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return httpx.BadRequest("Invalid multipart request.").WithErr(err)
+	}
+	mp, err := nextPart(mr, "model")
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(mp, h.d.Config.MaxJSONBody+1))
+	if err != nil || int64(len(body)) > h.d.Config.MaxJSONBody {
+		return httpx.BadRequest("Invalid send.")
+	}
+	var req sendRequest
+	if err := httpx.DecodeJSONBytes(body, &req); err != nil {
+		return err
+	}
+	if req.Type != typeFile {
+		return httpx.BadRequest("Send content is not a file")
+	}
+	s := h.newSend(u.ID, typeFile)
+	if err := h.apply(&req, s, true); err != nil {
+		return err
+	}
+	if err := h.enforcePolicy(ctx, u.ID, s); err != nil {
+		return err
+	}
+	limit, err := h.uploadLimit(ctx, h.d.Store, u.ID)
+	if err != nil {
+		return asHTTP(err)
+	}
+	dp, err := nextPart(mr, "data")
+	if err != nil {
+		return err
+	}
+	fileID := newFileID()
+	n, err := h.streamPart(ctx, dp, s.ID, fileID, limit)
+	if err != nil {
+		return err
+	}
+	cleanup := func() { _ = h.d.Files.DeleteDir(storage.Sends, s.ID) }
+	if n < 1 {
+		cleanup()
+		return httpx.BadRequest("No file data.")
+	}
+	if s.Data, err = fileData(req.File, fileID, n, true); err != nil {
+		cleanup()
+		return err
+	}
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		limit, err := h.uploadLimit(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if err := fileSizeErr(n, limit); err != nil {
+			return err
+		}
+		return tx.CreateSend(ctx, s)
+	})
+	if err != nil {
+		cleanup()
+		return asHTTP(err)
+	}
+	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
+	return httpx.JSON(w, ownerView(s))
+}
+
+// ---- Download ----
+
+// download serves a send file for a token issued by the access endpoints.
+// The token binds send id and file id, so a token for one send never opens
+// another send's file.
+func (h *handler) download(w http.ResponseWriter, r *http.Request) error {
+	id, fileID := r.PathValue("id"), r.PathValue("file_id")
+	var c auth.SubjectClaims
+	if !crypto.IsUUID(id) || h.d.Auth.Verify(auth.KindSend, r.URL.Query().Get("t"), &c) != nil ||
+		!crypto.ConstantTimeEqual(c.Subject, filePath(id, fileID)) {
+		return errNotFound
+	}
+	// The file only exists for validated, undeleted sends.
+	f, size, err := h.d.Files.Open(storage.Sends, filePath(id, fileID))
+	if err != nil {
+		return errNotFound
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "", time0, f)
+	_ = size
+	return nil
+}

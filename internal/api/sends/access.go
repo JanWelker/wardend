@@ -1,0 +1,372 @@
+package sends
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/httpx"
+	"github.com/JanWelker/wardend/internal/model"
+	"github.com/JanWelker/wardend/internal/store"
+)
+
+// inaccessibleMsg is the one message for every reason a send cannot be
+// reached (missing, disabled, expired, exhausted, deleted), so recipients
+// and attackers cannot tell them apart.
+const inaccessibleMsg = "Send does not exist or is no longer available"
+
+var errInaccessible = httpx.NotFound(inaccessibleMsg)
+
+// Machine readable reasons of the send_access grant.
+const (
+	reasonSendIDInvalid   = "send_id_invalid"
+	reasonSendIDRequired  = "send_id_required"
+	reasonPwRequired      = "password_hash_b64_required"
+	reasonPwInvalid       = "password_hash_b64_invalid"
+	reasonEmailRequired   = "email_required"
+	reasonEmailAndOTPReqd = "email_and_otp_required"
+)
+
+type failKind int
+
+const (
+	failNone failKind = iota
+	failUnavailable
+	failPasswordRequired
+	failPasswordInvalid
+	failEmailRequired
+	failOTPRequired
+	failRateLimited
+)
+
+// accessible reports whether the send may be accessed now. The access
+// counter is re-checked atomically by RegisterSendAccess; this is for the
+// paths that do not count.
+func accessible(s *model.Send, now time.Time) bool {
+	if s.Disabled || !now.Before(s.DeletionDate) {
+		return false
+	}
+	if s.ExpirationDate != nil && !now.Before(*s.ExpirationDate) {
+		return false
+	}
+	if s.MaxAccessCount != nil && s.AccessCount >= *s.MaxAccessCount {
+		return false
+	}
+	if s.Type == typeFile && !fileMetaOf(parseData(s.Data)).Validated {
+		return false
+	}
+	return true
+}
+
+type credentials struct {
+	password *string
+	email    string
+	otp      string
+}
+
+// authorize checks the send's protection against cred. Wrong passwords and
+// wrong codes are charged to a per-send limiter and refused outright once it
+// runs dry, so a short password cannot be guessed at line speed.
+func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials, allowEmail bool) failKind {
+	if s.AuthType == authEmail {
+		if !allowEmail || s.Emails == nil || *s.Emails == "" || !h.d.Config.MailEnabled() {
+			return failUnavailable
+		}
+		return h.authorizeEmail(ctx, s, cred)
+	}
+	if len(s.PasswordHash) == 0 {
+		return failNone
+	}
+	key := "send:" + s.ID
+	if h.failures.Blocked(key) {
+		return failRateLimited
+	}
+	if cred.password == nil {
+		return failPasswordRequired
+	}
+	if !checkPassword(s, *cred.password) {
+		h.failures.Allow(key)
+		return failPasswordInvalid
+	}
+	return failNone
+}
+
+func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred credentials) failKind {
+	email := strings.ToLower(strings.TrimSpace(cred.email))
+	if email == "" {
+		return failEmailRequired
+	}
+	// An address that is not on the list gets the same answer as one that is,
+	// without a mail, so the list cannot be probed.
+	if !emailListed(*s.Emails, email) {
+		return failOTPRequired
+	}
+	now := h.d.Now()
+	if cred.otp == "" {
+		cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
+		if err == nil && now.Add(time.Minute).Before(cur.ExpirationDate) {
+			return failOTPRequired // the last code is still good for a minute
+		}
+		code := crypto.RandomDigits(6)
+		otp := &model.SendOTP{SendID: s.ID, Email: email, CodeHash: crypto.HashToken(code),
+			CreationDate: now, RevisionDate: now, ExpirationDate: now.Add(otpTTL)}
+		if err := h.d.Store.UpsertSendOTP(ctx, otp); err != nil {
+			h.d.Log.Error("store send otp", "err", err)
+			return failUnavailable
+		}
+		if err := h.d.Mailer.SendSendOTP(ctx, email, code); err != nil {
+			h.d.Log.Error("send otp mail", "err", err)
+			_, _ = h.d.Store.ConsumeSendOTP(ctx, s.ID, email)
+			return failUnavailable
+		}
+		return failOTPRequired
+	}
+	key := "sendotp:" + s.ID + ":" + email
+	if h.failures.Blocked(key) {
+		return failRateLimited
+	}
+	cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
+	if err != nil || !now.Before(cur.ExpirationDate) || !crypto.TokenMatchesHash(strings.TrimSpace(cred.otp), cur.CodeHash) {
+		h.failures.Allow(key)
+		return failOTPRequired
+	}
+	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {
+		return failOTPRequired // lost a race with a parallel request: the code is single use
+	}
+	return failNone
+}
+
+// ---- send_access grant ----
+
+func grantErr(status int, code, desc, reason string) *httpx.Error {
+	return &httpx.Error{Status: status, Message: desc, Body: map[string]any{
+		"error":                  code,
+		"error_description":      desc,
+		"send_access_error_type": reason,
+	}}
+}
+
+type accessClaims struct {
+	auth.Base
+	Email string `json:"email,omitempty"`
+}
+
+func (h *handler) sendAccessGrant(w http.ResponseWriter, r *http.Request, f httpx.Form) error {
+	if !h.d.Limits.Unauth.AllowIP(r) {
+		return httpx.TooManyRequests()
+	}
+	ctx := r.Context()
+	if f.Get("client_id") == "" {
+		return grantErr(400, "invalid_request", "client_id cannot be blank", "")
+	}
+	ref := f.Get("send_id")
+	if ref == "" {
+		return grantErr(400, "invalid_request", "send_id cannot be blank", reasonSendIDRequired)
+	}
+	gone := grantErr(400, "invalid_grant", "send_id is invalid.", reasonSendIDInvalid)
+	id, ok := parseSendRef(ref)
+	if !ok {
+		return gone
+	}
+	s, err := h.d.Store.GetSend(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return gone
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !accessible(s, h.d.Now()) {
+		return gone
+	}
+	cred := credentials{email: f.Get("email"), otp: f.Get("otp")}
+	if pw, ok := f.Lookup("password_hash_b64"); ok {
+		cred.password = &pw
+	}
+	switch h.authorize(ctx, s, cred, true) {
+	case failNone:
+	case failUnavailable:
+		return gone
+	case failRateLimited:
+		return httpx.TooManyRequests()
+	case failPasswordRequired:
+		return grantErr(400, "invalid_request", "password_hash_b64 is required.", reasonPwRequired)
+	case failPasswordInvalid:
+		return grantErr(400, "invalid_grant", "password_hash_b64 is invalid.", reasonPwInvalid)
+	case failEmailRequired:
+		return grantErr(400, "invalid_request", "email is required.", reasonEmailRequired)
+	default:
+		return grantErr(400, "invalid_request", "email and otp are required.", reasonEmailAndOTPReqd)
+	}
+	c := &accessClaims{Email: strings.ToLower(strings.TrimSpace(cred.email))}
+	c.Subject = s.ID
+	tok, err := h.d.Auth.Sign(auth.KindSendAccess, c, accessTokenTTL)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	return httpx.JSON(w, map[string]any{
+		"access_token": tok,
+		"expires_in":   int(accessTokenTTL.Seconds()),
+		"token_type":   "Bearer",
+		"scope":        "api.send.access",
+	})
+}
+
+type ctxKey struct{}
+
+// requireSendAccess authenticates the bearer token of the send_access grant
+// and stores the send id in the context.
+func (h *handler) requireSendAccess(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		var c accessClaims
+		if !ok || h.d.Auth.Verify(auth.KindSendAccess, tok, &c) != nil || !crypto.IsUUID(c.Subject) {
+			httpx.WriteError(w, r, nil, httpx.Unauthorized("Invalid token."))
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c.Subject)))
+	})
+}
+
+func (h *handler) tokenAccess(w http.ResponseWriter, r *http.Request) error {
+	id, _ := r.Context().Value(ctxKey{}).(string)
+	return h.accessText(w, r, id)
+}
+
+func (h *handler) tokenAccessFile(w http.ResponseWriter, r *http.Request) error {
+	id, _ := r.Context().Value(ctxKey{}).(string)
+	return h.accessFile(w, r, id, r.PathValue("file_id"))
+}
+
+// ---- legacy endpoints (password in the body) ----
+
+type legacyBody struct {
+	Password *string `json:"password"`
+}
+
+func (h *handler) legacyLoad(w http.ResponseWriter, r *http.Request, ref string) (string, error) {
+	id, ok := parseSendRef(ref)
+	if !ok {
+		return "", errInaccessible
+	}
+	var body legacyBody
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		return "", httpx.BadRequest("Could not read request body.")
+	}
+	if strings.TrimSpace(string(raw)) != "" {
+		if err := httpx.DecodeJSONBytes(raw, &body); err != nil {
+			return "", err
+		}
+	}
+	ctx := r.Context()
+	s, err := h.d.Store.GetSend(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errInaccessible
+	}
+	if err != nil {
+		return "", httpx.Internal(err)
+	}
+	if !accessible(s, h.d.Now()) {
+		return "", errInaccessible
+	}
+	switch h.authorize(ctx, s, credentials{password: body.Password}, false) {
+	case failNone:
+		return s.ID, nil
+	case failPasswordRequired:
+		return "", httpx.Unauthorized("Password not provided.")
+	case failPasswordInvalid:
+		return "", httpx.BadRequest("Invalid password.")
+	case failRateLimited:
+		return "", httpx.TooManyRequests()
+	default:
+		return "", errInaccessible
+	}
+}
+
+func (h *handler) legacyAccess(w http.ResponseWriter, r *http.Request) error {
+	id, err := h.legacyLoad(w, r, r.PathValue("access_id"))
+	if err != nil {
+		return err
+	}
+	return h.accessText(w, r, id)
+}
+
+func (h *handler) legacyAccessFile(w http.ResponseWriter, r *http.Request) error {
+	id, err := h.legacyLoad(w, r, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return h.accessFile(w, r, id, r.PathValue("file_id"))
+}
+
+// ---- shared access logic ----
+
+// accessText returns the send to a recipient. Text sends count the access
+// here; file sends count when the download link is requested.
+func (h *handler) accessText(w http.ResponseWriter, r *http.Request, id string) error {
+	ctx := r.Context()
+	s, err := h.d.Store.GetSend(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return errInaccessible
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !accessible(s, h.d.Now()) {
+		return errInaccessible
+	}
+	if s.Type == typeText {
+		ok, err := h.d.Store.RegisterSendAccess(ctx, s.ID, h.d.Now())
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		if !ok {
+			return errInaccessible
+		}
+		s.AccessCount++
+		h.touch(ctx, s, app.SyncSendUpdate, "")
+	}
+	creator := ""
+	if s.HideEmail != nil && !*s.HideEmail {
+		if u, err := h.d.Store.GetUser(ctx, s.UserID); err == nil {
+			creator = u.Email
+		}
+	}
+	return httpx.JSON(w, accessView(s, creator))
+}
+
+func (h *handler) accessFile(w http.ResponseWriter, r *http.Request, id, fileID string) error {
+	ctx := r.Context()
+	s, err := h.d.Store.GetSend(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return errInaccessible
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if s.Type != typeFile || !accessible(s, h.d.Now()) || fileMetaOf(parseData(s.Data)).ID != fileID {
+		return errInaccessible
+	}
+	ok, err := h.d.Store.RegisterSendAccess(ctx, s.ID, h.d.Now())
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !ok {
+		return errInaccessible
+	}
+	h.touch(ctx, s, app.SyncSendUpdate, "")
+	c := &auth.SubjectClaims{}
+	c.Subject = filePath(s.ID, fileID)
+	tok, err := h.d.Auth.Sign(auth.KindSend, c, downloadTTL)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	url := strings.TrimRight(h.d.Config.Domain, "/") + "/api/sends/" + s.ID + "/" + fileID + "?t=" + tok
+	return httpx.JSON(w, map[string]any{"object": "send-fileDownload", "id": fileID, "url": url})
+}

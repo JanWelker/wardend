@@ -1,0 +1,9 @@
+{{template "head" .}}
+<h1>{{.Title}}</h1>
+<p class="error">{{.Message}}</p>
+<form method="post" action="{{.Action}}" class="inline">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" class="danger">Yes, delete</button>
+</form>
+<a href="{{.Back}}">Cancel</a>
+{{template "foot" .}}

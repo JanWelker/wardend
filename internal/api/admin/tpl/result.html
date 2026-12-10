@@ -1,0 +1,5 @@
+{{template "head" .}}
+<h1>{{.Title}}</h1>
+<p class="{{if .Failed}}error{{else}}ok{{end}}" role="status">{{.Message}}</p>
+<p><a href="{{.Back}}">Back</a></p>
+{{template "foot" .}}

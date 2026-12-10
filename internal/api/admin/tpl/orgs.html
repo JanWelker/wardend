@@ -1,0 +1,16 @@
+{{template "head" .}}
+<h1>Organizations ({{len .Orgs}})</h1>
+<table>
+<thead><tr><th>Name</th><th>Billing email</th><th>Id</th><th>Members</th><th>Collections</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
+<tbody>
+{{range .Orgs}}
+<tr>
+<td>{{.Name}}</td><td>{{.BillingEmail}}</td><td><code>{{.ID}}</code></td><td>{{.Members}}</td><td>{{.Collections}}</td><td>{{.Ciphers}}</td><td>{{.Size}}</td>
+<td class="actions"><a class="button danger" href="{{$.Base}}/organizations/{{.ID}}/delete">Delete</a></td>
+</tr>
+{{else}}
+<tr><td colspan="8">No organizations.</td></tr>
+{{end}}
+</tbody>
+</table>
+{{template "foot" .}}

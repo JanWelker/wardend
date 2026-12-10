@@ -1,0 +1,9 @@
+/data/
+/dist/
+/wardend
+*.db
+*.db-wal
+*.db-shm
+.env
+coverage.out
+/web-vault/

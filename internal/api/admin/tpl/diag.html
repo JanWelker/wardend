@@ -1,0 +1,24 @@
+{{template "head" .}}
+<h1>Diagnostics</h1>
+<table class="kv">
+{{range .Info}}<tr><th>{{.Key}}</th><td>{{.Value}}</td></tr>
+{{end}}</table>
+<p>Update checks are deliberately not performed: the server never contacts GitHub or Docker Hub, so the admin page does not leak your instance to third parties.</p>
+<h2>Configuration (read-only, secrets redacted)</h2>
+<p>Configuration comes from <code>WARDEND_*</code> environment variables and cannot be changed at runtime.</p>
+<table class="kv">
+{{range .Config}}<tr><th>{{.Key}}</th><td>{{.Value}}</td></tr>
+{{end}}</table>
+<h2>Test email</h2>
+<form method="post" action="{{.Base}}/test/smtp" class="row">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Send to <input type="email" name="email" required maxlength="256"></label>
+<button type="submit">Send test mail</button>
+</form>
+<h2>Database backup</h2>
+<p>Writes a consistent copy of the database into <code>backups/</code> in the data directory (mode 0600). The copy contains password hashes and encrypted vaults; protect it like the database itself.</p>
+<form method="post" action="{{.Base}}/config/backup_db" class="inline">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit">Create backup</button>
+</form>
+{{template "foot" .}}

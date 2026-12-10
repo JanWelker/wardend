@@ -1,0 +1,470 @@
+// Package identity implements the /identity endpoints: the OAuth token
+// endpoint (password, refresh_token and client_credentials grants), prelogin
+// and registration.
+package identity
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/httpx"
+	"github.com/JanWelker/wardend/internal/model"
+	"github.com/JanWelker/wardend/internal/store"
+)
+
+const (
+	verifyResendInterval = 10 * time.Minute
+	verifyResendLimit    = 6
+)
+
+type handler struct{ d *app.Deps }
+
+// Register adds the identity routes.
+func Register(r *httpx.Router, d *app.Deps) error {
+	h := &handler{d: d}
+	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))
+
+	// The token endpoint rate-limits inside each grant (per IP and per account).
+	r.Handle("POST /identity/connect/token", h.token)
+
+	unauth.Handle("POST /identity/accounts/prelogin", h.prelogin)
+	unauth.Handle("POST /identity/accounts/prelogin/password", h.prelogin)
+	unauth.Handle("POST /api/accounts/prelogin", h.prelogin)
+
+	unauth.Handle("POST /identity/accounts/register/send-verification-email", h.sendVerificationEmail)
+	unauth.Handle("POST /identity/accounts/register/verification-email-clicked", h.verificationEmailClicked)
+	unauth.Handle("POST /identity/accounts/register/finish", h.registerFinish)
+	// Legacy one-step registration of older clients.
+	unauth.Handle("POST /identity/accounts/register", h.registerLegacy)
+	unauth.Handle("POST /api/accounts/register", h.registerLegacy)
+	return nil
+}
+
+// ---- prelogin ----
+
+type preloginReq struct {
+	Email string `json:"email"`
+}
+
+// unknownKDFs are plausible settings returned for emails without an account,
+// picked deterministically per email so repeated requests agree. The default
+// appears twice to weigh it like upstream does. Every entry must be a value
+// accounts.ValidateKDF accepts, or answering with it would prove that no
+// account exists (TestUnknownKDFsAreValid).
+func unknownKDFs(defIter int) []accounts.KDF {
+	i := func(v int) *int { return &v }
+	return []accounts.KDF{
+		{Type: model.KDFPBKDF2, Iterations: defIter},
+		{Type: model.KDFPBKDF2, Iterations: defIter},
+		{Type: model.KDFPBKDF2, Iterations: min(2*defIter, 2_000_000)},
+		{Type: model.KDFPBKDF2, Iterations: min(defIter+400_000, 2_000_000)},
+		{Type: model.KDFArgon2id, Iterations: 3, Memory: i(64), Parallelism: i(4)},
+		{Type: model.KDFArgon2id, Iterations: 6, Memory: i(32), Parallelism: i(4)},
+	}
+}
+
+func (h *handler) prelogin(w http.ResponseWriter, r *http.Request) error {
+	var req preloginReq
+	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	email := store.NormalizeEmail(req.Email)
+	var k accounts.KDF
+	u, err := h.d.Store.GetUserByEmail(r.Context(), email)
+	switch {
+	case err == nil:
+		k = accounts.UserKDF(u)
+	case errors.Is(err, store.ErrNotFound):
+		list := unknownKDFs(h.d.Config.ClientKDFIter)
+		k = list[h.d.Auth.PreloginKDFIndex(email, len(list))]
+	default:
+		return httpx.Internal(err)
+	}
+	return httpx.JSON(w, map[string]any{
+		"kdf":            k.Type,
+		"kdfIterations":  k.Iterations,
+		"kdfMemory":      k.Memory,
+		"kdfParallelism": k.Parallelism,
+		"kdfSettings": map[string]any{
+			"kdfType": k.Type, "iterations": k.Iterations, "memory": k.Memory, "parallelism": k.Parallelism,
+		},
+		"salt": nil,
+	})
+}
+
+// ---- registration ----
+
+type sendVerificationReq struct {
+	Email string  `json:"email"`
+	Name  *string `json:"name"`
+}
+
+// registerTokenLifetime bounds how long a registration token is usable.
+const registerTokenLifetime = 30 * time.Minute
+
+func (h *handler) signupAllowed(ctx context.Context, email string) (bool, error) {
+	d := h.d
+	if d.Config.SignupAllowedFor(email) {
+		return true, nil
+	}
+	if ok, err := d.Store.HasInvitation(ctx, email); err != nil || ok {
+		return ok, err
+	}
+	return d.Hooks.RegistrationAllowed(ctx, email)
+}
+
+func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	d := h.d
+	var req sendVerificationReq
+	if err := httpx.DecodeJSON(w, r, d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	email := store.NormalizeEmail(req.Email)
+	if !accounts.ValidEmail(email) {
+		return httpx.BadRequest("The Email field is not a valid e-mail address.")
+	}
+	if req.Name != nil && len([]rune(*req.Name)) > accounts.MaxNameLen {
+		return httpx.BadRequest("The field Name must be a string with a maximum length of 50.")
+	}
+	allowed, err := h.signupAllowed(ctx, email)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !allowed {
+		return httpx.BadRequest("Registration not allowed or user already exists")
+	}
+	sendMail := d.Config.MailEnabled() && d.Config.SignupsVerify
+	c := &auth.RegisterVerifyClaims{Name: req.Name, Verified: sendMail}
+	c.Subject = email
+	tok, err := d.Auth.Sign(auth.KindRegisterVerify, c, registerTokenLifetime)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if sendMail {
+		u, err := d.Store.GetUserByEmail(ctx, email)
+		if err == nil && u.HasMasterPassword() {
+			// Do not tell the caller the account exists; take about as long
+			// as sending a mail would.
+			time.Sleep(time.Duration(900+rand.IntN(200)) * time.Millisecond) //nolint:gosec // G404: timing jitter only, not security-relevant randomness
+		} else if err := d.Mailer.SendRegisterVerifyEmail(ctx, email, tok); err != nil {
+			return httpx.Internal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	// Without mail verification the token comes back directly; clients ask
+	// for JSON or text.
+	if accepts := r.Header.Get("Accept"); accepts != "" {
+		if mt, _, _ := mime.ParseMediaType(strings.Split(accepts, ",")[0]); mt == "application/json" {
+			return httpx.JSON(w, tok)
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(tok))
+	return nil
+}
+
+type emailClickedReq struct {
+	Email                  string `json:"email"`
+	EmailVerificationToken string `json:"emailVerificationToken"`
+}
+
+func (h *handler) verificationEmailClicked(w http.ResponseWriter, r *http.Request) error {
+	var req emailClickedReq
+	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	expired := httpx.BadRequest("Expired link. Please restart registration or try logging in. You may already have an account")
+	c := &auth.RegisterVerifyClaims{}
+	if err := h.d.Auth.Verify(auth.KindRegisterVerify, req.EmailVerificationToken, c); err != nil ||
+		!c.Verified || c.Subject != store.NormalizeEmail(req.Email) {
+		return expired
+	}
+	u, err := h.d.Store.GetUserByEmail(r.Context(), c.Subject)
+	if err == nil && (u.HasMasterPassword() || u.PrivateKey != nil) {
+		return expired
+	}
+	return httpx.NoContent(w)
+}
+
+// registerReq covers the legacy body (masterPasswordHash, key, kdf* flat)
+// and the current one (masterPasswordAuthentication / masterPasswordUnlock).
+type registerReq struct {
+	Email string  `json:"email"`
+	Name  *string `json:"name"`
+
+	// legacy
+	MasterPasswordHash string `json:"masterPasswordHash"`
+	Key                string `json:"key"`
+	UserSymmetricKey   string `json:"userSymmetricKey"`
+	accounts.KDFJSON
+
+	// current
+	MasterPasswordAuthentication *struct {
+		Kdf                              accounts.KDFJSON `json:"kdf"`
+		Salt                             string           `json:"salt"`
+		MasterPasswordAuthenticationHash string           `json:"masterPasswordAuthenticationHash"`
+	} `json:"masterPasswordAuthentication"`
+	MasterPasswordUnlock *struct {
+		Kdf                     accounts.KDFJSON `json:"kdf"`
+		Salt                    string           `json:"salt"`
+		MasterKeyWrappedUserKey string           `json:"masterKeyWrappedUserKey"`
+		ContainedKeyID          *string          `json:"containedKeyId"`
+	} `json:"masterPasswordUnlock"`
+
+	Keys               *accounts.KeysJSON        `json:"keys"`
+	UserAsymmetricKeys *accounts.KeysJSON        `json:"userAsymmetricKeys"`
+	AccountKeys        *accounts.AccountKeysJSON `json:"accountKeys"`
+	MasterPasswordHint *string                   `json:"masterPasswordHint"`
+
+	EmailVerificationToken           *string `json:"emailVerificationToken"`
+	OrganizationUserID               *string `json:"organizationUserId"`
+	OrgInviteToken                   *string `json:"orgInviteToken"`
+	Token                            *string `json:"token"`
+	AcceptEmergencyAccessID          *string `json:"acceptEmergencyAccessId"`
+	AcceptEmergencyAccessInviteToken *string `json:"acceptEmergencyAccessInviteToken"`
+}
+
+type registerData struct {
+	hash, key string
+	kdf       accounts.KDF
+	keyID     *string
+}
+
+func (q *registerReq) normalize(email string) (registerData, error) {
+	if q.MasterPasswordAuthentication != nil || q.MasterPasswordUnlock != nil {
+		a, u := q.MasterPasswordAuthentication, q.MasterPasswordUnlock
+		if a == nil || u == nil {
+			return registerData{}, httpx.BadRequest("Registration is missing required parameters")
+		}
+		ak, ok1 := a.Kdf.KDF()
+		uk, ok2 := u.Kdf.KDF()
+		if !ok1 || !ok2 || !ak.Equal(uk) || a.Salt != email || u.Salt != email {
+			return registerData{}, &httpx.Error{Status: http.StatusUnprocessableEntity, Message: "Unexpected RegisterData format"}
+		}
+		return registerData{hash: a.MasterPasswordAuthenticationHash, key: u.MasterKeyWrappedUserKey, kdf: ak, keyID: u.ContainedKeyID}, nil
+	}
+	k, ok := q.KDF()
+	if !ok {
+		return registerData{}, httpx.BadRequest("Registration is missing KDF parameters")
+	}
+	key := q.Key
+	if key == "" {
+		key = q.UserSymmetricKey
+	}
+	return registerData{hash: q.MasterPasswordHash, key: key, kdf: k}, nil
+}
+
+func (h *handler) registerFinish(w http.ResponseWriter, r *http.Request) error {
+	return h.register(w, r, false)
+}
+
+func (h *handler) registerLegacy(w http.ResponseWriter, r *http.Request) error {
+	return h.register(w, r, true)
+}
+
+func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) error {
+	ctx := r.Context()
+	d := h.d
+	var req registerReq
+	if err := httpx.DecodeJSON(w, r, d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	email := store.NormalizeEmail(req.Email)
+	if !accounts.ValidEmail(email) {
+		return httpx.BadRequest("The Email field is not a valid e-mail address.")
+	}
+	data, err := req.normalize(email)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(data.hash) == "" || len(data.hash) > 1024 {
+		return httpx.BadRequest("The MasterPasswordHash field is required.")
+	}
+	if !accounts.ValidEncString(data.key, accounts.MaxEncStringLen) {
+		return httpx.BadRequest("The Key field is required.")
+	}
+	if err := accounts.ValidateKDF(d.Config, data.kdf); err != nil {
+		return err
+	}
+	orgToken := req.OrgInviteToken
+	if orgToken == nil {
+		orgToken = req.Token
+	}
+
+	// Which proof of email ownership did the client bring?
+	var name *string
+	info := app.RegistrationInfo{}
+	switch {
+	case req.EmailVerificationToken != nil && req.OrganizationUserID == nil && req.AcceptEmergencyAccessID == nil:
+		c := &auth.RegisterVerifyClaims{}
+		if err := d.Auth.Verify(auth.KindRegisterVerify, *req.EmailVerificationToken, c); err != nil || c.Subject != email {
+			return httpx.BadRequest("Email verification token is invalid or does not match the email")
+		}
+		name, info.EmailVerified = c.Name, c.Verified
+	case req.OrganizationUserID != nil && orgToken != nil && req.EmailVerificationToken == nil:
+		c := &auth.InviteClaims{}
+		if err := d.Auth.Verify(auth.KindInvite, *orgToken, c); err != nil ||
+			store.NormalizeEmail(c.Email) != email || c.MemberID != *req.OrganizationUserID {
+			return httpx.BadRequest("Invitation token is invalid or does not match")
+		}
+		info.OrgMemberID, info.EmailVerified = c.MemberID, true
+	case req.AcceptEmergencyAccessID != nil && req.AcceptEmergencyAccessInviteToken != nil:
+		if !d.Config.EmergencyAccessAllowed {
+			return httpx.BadRequest("Emergency access is not enabled.")
+		}
+		c := &auth.EmergencyInviteClaims{}
+		if err := d.Auth.Verify(auth.KindEmergencyInvite, *req.AcceptEmergencyAccessInviteToken, c); err != nil ||
+			store.NormalizeEmail(c.Email) != email || c.EmergencyID != *req.AcceptEmergencyAccessID {
+			return httpx.BadRequest("Emergency access invitation is invalid or does not match")
+		}
+		info.EmergencyAccessID, info.EmailVerified = c.EmergencyID, true
+	case legacy:
+		// Old clients register without a token; the email stays unverified.
+		name = req.Name
+	default:
+		return httpx.BadRequest("Registration is missing required parameters")
+	}
+	if name != nil && len([]rune(*name)) > accounts.MaxNameLen {
+		return httpx.BadRequest("The field Name must be a string with a maximum length of 50.")
+	}
+	hint := accounts.CleanHint(req.MasterPasswordHint)
+	if err := accounts.CheckHint(d.Config, hint); err != nil {
+		return err
+	}
+	legacyKeys := req.Keys
+	if legacyKeys == nil {
+		legacyKeys = req.UserAsymmetricKeys
+	}
+	keys, err := accounts.ValidateAccountKeys(req.AccountKeys, legacyKeys)
+	if err != nil {
+		return err
+	}
+
+	notAllowed := httpx.BadRequest("Registration not allowed or user already exists")
+	var u *model.User
+	isNew := false
+	// Hash before the transaction: the transaction holds SQLite's write lock,
+	// and an unauthenticated caller must not be able to hold it for the
+	// length of a PBKDF2 run.
+	pw := &model.User{}
+	accounts.SetPassword(d.Config, pw, data.hash)
+	err = d.Store.Tx(ctx, func(tx *store.Store) error {
+		existing, err := tx.GetUserByEmail(ctx, email)
+		switch {
+		case err == nil:
+			// An invited placeholder user (no password yet) may complete
+			// registration; a real account may not be overwritten.
+			if existing.HasMasterPassword() {
+				return notAllowed
+			}
+			if info.OrgMemberID == "" && info.EmergencyAccessID == "" {
+				taken, err := tx.TakeInvitation(ctx, email)
+				if err != nil {
+					return err
+				}
+				info.InvitationTaken = taken
+				if !taken {
+					ok, err := h.signupAllowed(ctx, email)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return notAllowed
+					}
+				}
+			}
+			u = existing
+		case errors.Is(err, store.ErrNotFound):
+			// The invitation check comes first: an admin may invite anyone,
+			// regardless of signup restrictions.
+			taken, err := tx.TakeInvitation(ctx, email)
+			if err != nil {
+				return err
+			}
+			info.InvitationTaken = taken
+			if !taken && info.EmergencyAccessID == "" && info.OrgMemberID == "" {
+				ok, err := h.signupAllowed(ctx, email)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return notAllowed
+				}
+			}
+			u = accounts.NewUser(d, email)
+			isNew = true
+		default:
+			return err
+		}
+		if _, err := tx.TakeInvitation(ctx, email); err != nil {
+			return err
+		}
+
+		now := d.Now()
+		accounts.ApplyKDF(u, data.kdf)
+		u.Salt, u.PasswordHash, u.PasswordIterations = pw.Salt, pw.PasswordHash, pw.PasswordIterations
+		u.AKey = data.key
+		u.SecurityStamp = crypto.NewUUID()
+		u.PasswordHint = hint
+		if name != nil && strings.TrimSpace(*name) != "" {
+			u.Name = strings.TrimSpace(*name)
+		}
+		if keys.V2 != nil {
+			u.KeyID = data.keyID
+		}
+		if info.EmailVerified {
+			u.VerifiedAt = &now
+		}
+		if d.Config.MailEnabled() && d.Config.SignupsVerify && !info.EmailVerified {
+			u.LastVerifyingAt = &now
+		}
+		u.UpdatedAt = now
+		if isNew {
+			if err := tx.CreateUser(ctx, u); err != nil {
+				if errors.Is(err, store.ErrConflict) {
+					return notAllowed
+				}
+				return err
+			}
+		}
+		if err := keys.Apply(ctx, tx, u, now); err != nil {
+			return err
+		}
+		if err := tx.UpdateUser(ctx, u); err != nil {
+			return err
+		}
+		return tx.RevokeRefreshTokens(ctx, u.ID)
+	})
+	if err != nil {
+		return err
+	}
+
+	if d.Config.MailEnabled() {
+		if d.Config.SignupsVerify && !info.EmailVerified {
+			if tok, err := accounts.VerifyEmailToken(d, u); err == nil {
+				if err := d.Mailer.SendWelcomeMustVerify(ctx, u.Email, u.ID, tok); err != nil {
+					d.Log.Error("sending welcome mail", "err", err)
+				}
+			}
+		} else if err := d.Mailer.SendWelcome(ctx, u.Email); err != nil {
+			d.Log.Error("sending welcome mail", "err", err)
+		}
+	}
+	if err := d.Hooks.AfterRegister(ctx, u, info); err != nil {
+		d.Log.Error("after-register hooks", "user", u.ID, "err", err)
+	}
+	d.Log.Info("user registered", "user", u.ID, "ip", httpx.ClientIPString(ctx))
+	return httpx.JSON(w, map[string]any{"object": "registerFinish"})
+}

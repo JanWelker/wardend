@@ -1,0 +1,298 @@
+package mail
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/model"
+)
+
+var _ app.Mailer = (*Mailer)(nil)
+
+const ignoreIfNotYou = "If you did not expect this message, you can ignore it."
+
+// link builds baseURL + "/#/" + route + "?" + encoded query. Tokens travel in
+// the fragment route's query (as the web vault expects), never in the path
+// the server sees.
+func (m *Mailer) link(route string, q url.Values) string {
+	u := m.s.baseURL() + "/#/" + route
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	return u
+}
+
+func fmtTime(t time.Time) string { return t.UTC().Format("Monday, January 2, 2006 at 15:04:05 UTC") }
+
+func deviceDetails(ip string, at time.Time, name string, typ int) []detail {
+	d := []detail{{"Date:", fmtTime(at)}, {"IP address:", cleanText(ip)}}
+	if name != "" || typ >= 0 {
+		d = append(d, detail{"Device name:", cleanText(name)}, detail{"Device type:", model.DeviceTypeName(typ)})
+	}
+	return d
+}
+
+func (m *Mailer) SendWelcome(_ context.Context, to string) error {
+	return m.enqueue("Welcome", to, content{
+		Subject: "Welcome to " + product, Title: "Welcome",
+		Paras:       []string{"Your account has been created. You can now sign in to the web vault."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendWelcomeMustVerify(_ context.Context, to, userID, token string) error {
+	return m.enqueue("WelcomeMustVerify", to, content{
+		Subject: "Welcome to " + product + ": verify your email", Title: "Welcome",
+		Paras:       []string{"Your account has been created. Please verify your email address to finish setting it up."},
+		ActionLabel: "Verify email address", ActionURL: m.link("verify-email/", url.Values{"userId": {userID}, "token": {token}}),
+		Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendVerifyEmail(_ context.Context, to, userID, token string) error {
+	return m.enqueue("VerifyEmail", to, content{
+		Subject: "Verify your email address", Title: "Verify your email address",
+		Paras:       []string{"Use the button below to verify the email address of your account."},
+		ActionLabel: "Verify email address", ActionURL: m.link("verify-email/", url.Values{"userId": {userID}, "token": {token}}),
+		Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendRegisterVerifyEmail(_ context.Context, to, token string) error {
+	return m.enqueue("RegisterVerifyEmail", to, content{
+		Subject: "Verify your email to create an account", Title: "Finish creating your account",
+		Paras:       []string{"Use the button below to verify this email address and continue creating your account."},
+		ActionLabel: "Continue", ActionURL: m.link("finish-signup/", url.Values{"email": {to}, "token": {token}, "fromEmail": {"true"}}),
+		Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendPasswordHint(_ context.Context, to string, hint *string) error {
+	c := content{Subject: "Your master password hint", Title: "Master password hint", ActionLabel: "Open the web vault", ActionURL: m.s.baseURL()}
+	if hint != nil && *hint != "" {
+		c.Paras = []string{"Someone, hopefully you, asked for the hint of your master password. The hint is:"}
+		c.Details = []detail{{"Hint:", cleanText(*hint)}}
+	} else {
+		c.Paras = []string{"Someone, hopefully you, asked for the hint of your master password, but none is set for this account."}
+	}
+	c.Footer = ignoreIfNotYou
+	return m.enqueue("PasswordHint", to, c)
+}
+
+func (m *Mailer) SendDeleteAccount(_ context.Context, to, userID, token string) error {
+	return m.enqueue("DeleteAccount", to, content{
+		Subject: "Confirm account deletion", Title: "Delete your account",
+		Paras:       []string{"Use the button below to permanently delete your account and all its data."},
+		ActionLabel: "Delete account", ActionURL: m.link("verify-recover-delete", url.Values{"userId": {userID}, "token": {token}, "email": {to}}),
+		Footer: "If you did not request this, do not click the link; your account stays as it is.",
+	})
+}
+
+func (m *Mailer) SendChangeEmail(_ context.Context, to, token string) error {
+	return m.enqueue("ChangeEmail", to, content{
+		Subject: "Your email change code", Title: "Confirm your new email address",
+		Paras: []string{"Enter this code in the web vault to confirm that this address should become your account email."},
+		Code:  token, Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendChangeEmailExisting(_ context.Context, to, acting string) error {
+	return m.enqueue("ChangeEmailExisting", to, content{
+		Subject: "Email change requested", Title: "Someone tried to use your address",
+		Paras:  []string{"A " + product + " user asked to change their account email to this address, which already belongs to an account here (requested by " + cleanText(acting) + "). Nothing was changed."},
+		Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendNewDeviceLoggedIn(_ context.Context, to, ip string, at time.Time, name string, typ int) error {
+	return m.enqueue("NewDeviceLoggedIn", to, content{
+		Subject: "New device logged in", Title: "New device logged in",
+		Paras:       []string{"Your account was just signed in to from a device we have not seen before."},
+		Details:     deviceDetails(ip, at, name, typ),
+		Footer:      "If this was not you, change your master password and deauthorize your sessions in the web vault under Settings, My account.",
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendTwoFactorEmail(_ context.Context, to, token string) error {
+	return m.enqueue("TwoFactorEmail", to, content{
+		Subject: "Your login verification code", Title: "Login verification code",
+		Paras: []string{"Enter this code to finish signing in."},
+		Code:  token, Footer: "If you did not try to sign in, someone may know your master password. Change it now.",
+	})
+}
+
+func (m *Mailer) SendIncompleteTwoFactorLogin(_ context.Context, to, ip string, at time.Time, name string, typ int) error {
+	return m.enqueue("IncompleteTwoFactorLogin", to, content{
+		Subject: "Sign-in attempt without two-step login", Title: "Incomplete sign-in attempt",
+		Paras:   []string{"Someone entered your correct master password but did not complete two-step login."},
+		Details: deviceDetails(ip, at, name, typ),
+		Footer:  "If this was not you, change your master password.",
+	})
+}
+
+func (m *Mailer) SendRecoverTwoFactor(_ context.Context, to, ip string, at time.Time) error {
+	return m.enqueue("RecoverTwoFactor", to, content{
+		Subject: "Two-step login was disabled with a recovery code", Title: "Recovery code used",
+		Paras:   []string{"A recovery code was used to turn off two-step login on your account."},
+		Details: deviceDetails(ip, at, "", -1),
+		Footer:  "If this was not you, secure your account immediately.",
+	})
+}
+
+func (m *Mailer) SendProtectedActionToken(_ context.Context, to, token string) error {
+	return m.enqueue("ProtectedActionToken", to, content{
+		Subject: "Your verification code", Title: "Verification code",
+		Paras: []string{"Enter this code in the web vault to confirm the action you started."},
+		Code:  token, Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendOrgInvite(_ context.Context, inv app.OrgInvite) error {
+	if inv.OrgID == app.AdminInviteID || inv.MemberID == app.AdminInviteID {
+		// An admin invitation: the invitation row lets the address register
+		// even with signups closed, so the mail just points at the signup
+		// page (an accept-organization link would fail for a fake org).
+		return m.enqueue("OrgInvite", inv.To, content{
+			Subject: "You are invited to " + product, Title: "You have been invited",
+			Paras:       []string{"An administrator invited you to create an account on " + m.s.baseURL() + "."},
+			ActionLabel: "Create account", ActionURL: m.link("signup", url.Values{"email": {inv.To}}),
+			Footer: ignoreIfNotYou,
+		})
+	}
+	q := url.Values{
+		"email": {inv.To}, "organizationName": {inv.OrgName}, "organizationId": {inv.OrgID},
+		"organizationUserId": {inv.MemberID}, "token": {inv.Token},
+		"initOrganization": {"false"}, "orgUserHasExistingUser": {fmt.Sprint(inv.ExistingUser)},
+	}
+	return m.enqueue("OrgInvite", inv.To, content{
+		Subject: "Invitation to join " + cleanText(inv.OrgName), Title: "You have been invited",
+		Paras:       []string{"You have been invited to join the organization " + cleanText(inv.OrgName) + "."},
+		ActionLabel: "Join organization", ActionURL: m.link("accept-organization/", q),
+		Footer: "If you do not want to join, you can ignore this message.",
+	})
+}
+
+func (m *Mailer) SendOrgInviteAccepted(_ context.Context, to, newUser, org string) error {
+	return m.enqueue("OrgInviteAccepted", to, content{
+		Subject: "Invitation accepted", Title: "Invitation accepted",
+		Paras:       []string{cleanText(newUser) + " accepted the invitation to " + cleanText(org) + ". Confirm the member in the web vault to give them access."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendOrgInviteConfirmed(_ context.Context, to, org string) error {
+	return m.enqueue("OrgInviteConfirmed", to, content{
+		Subject: "You have joined " + cleanText(org), Title: "Membership confirmed",
+		Paras:       []string{"You are now a confirmed member of " + cleanText(org) + "."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendTwoFactorRemovedFromOrg(_ context.Context, to, org string) error {
+	return m.enqueue("TwoFactorRemovedFromOrg", to, content{
+		Subject: "Removed from " + cleanText(org), Title: "Removed from an organization",
+		Paras: []string{"You were removed from " + cleanText(org) + " because two-step login is required there and is not enabled on your account. Turn it on and ask an admin to invite you again."},
+	})
+}
+
+func (m *Mailer) SendSingleOrgRemovedFromOrg(_ context.Context, to, org string) error {
+	return m.enqueue("SingleOrgRemovedFromOrg", to, content{
+		Subject: "Removed from " + cleanText(org), Title: "Removed from an organization",
+		Paras: []string{"You were removed from " + cleanText(org) + " because another organization requires that its members belong to no other organization."},
+	})
+}
+
+func (m *Mailer) SendAdminResetPassword(_ context.Context, to, userName, org string) error {
+	return m.enqueue("AdminResetPassword", to, content{
+		Subject: "Your master password was reset", Title: "Master password reset",
+		Paras:       []string{"An administrator of " + cleanText(org) + " reset the master password of the account for " + cleanText(userName) + ". Sign in with the new password you were given and change it in your account settings."},
+		ActionLabel: "Account settings", ActionURL: m.link("settings/account", nil),
+	})
+}
+
+func (m *Mailer) SendEmergencyInvite(_ context.Context, to, _, emergencyID, grantorName, grantorEmail, token string) error {
+	q := url.Values{"id": {emergencyID}, "name": {grantorName}, "email": {to}, "token": {token}}
+	return m.enqueue("EmergencyInvite", to, content{
+		Subject: "Emergency access invitation", Title: "Emergency access invitation",
+		Paras:       []string{cleanText(grantorName) + " (" + cleanText(grantorEmail) + ") named you as an emergency contact. Accept to be able to request access to their vault later."},
+		ActionLabel: "Accept invitation", ActionURL: m.link("accept-emergency/", q), Footer: ignoreIfNotYou,
+	})
+}
+
+func (m *Mailer) SendEmergencyInviteAccepted(_ context.Context, to, grantee string) error {
+	return m.enqueue("EmergencyInviteAccepted", to, content{
+		Subject: "Emergency contact accepted", Title: "Emergency contact accepted",
+		Paras:       []string{cleanText(grantee) + " accepted your emergency access invitation. Confirm them in the web vault to complete the setup."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendEmergencyInviteConfirmed(_ context.Context, to, grantor string) error {
+	return m.enqueue("EmergencyInviteConfirmed", to, content{
+		Subject: "Emergency access confirmed", Title: "Emergency access confirmed",
+		Paras:       []string{cleanText(grantor) + " confirmed you as an emergency contact. You can request access from the web vault."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendEmergencyRecoveryInitiated(_ context.Context, to, grantee, typ string, waitDays int) error {
+	return m.enqueue("EmergencyRecoveryInitiated", to, content{
+		Subject: "Emergency access requested", Title: "Emergency access requested",
+		Paras: []string{cleanText(grantee) + " requested emergency access (" + cleanText(typ) + ") to your account. Approve or reject the request in the web vault.",
+			fmt.Sprintf("If you do nothing, the request is approved automatically after %d day(s).", waitDays)},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendEmergencyRecoveryApproved(_ context.Context, to, grantor string) error {
+	return m.enqueue("EmergencyRecoveryApproved", to, content{
+		Subject: "Emergency access approved", Title: "Emergency access approved",
+		Paras:       []string{cleanText(grantor) + " approved your emergency access request. You can now use it from the web vault."},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendEmergencyRecoveryRejected(_ context.Context, to, grantor string) error {
+	return m.enqueue("EmergencyRecoveryRejected", to, content{
+		Subject: "Emergency access rejected", Title: "Emergency access rejected",
+		Paras: []string{cleanText(grantor) + " rejected your emergency access request."},
+	})
+}
+
+func (m *Mailer) SendEmergencyRecoveryReminder(_ context.Context, to, grantee, typ string, daysLeft int) error {
+	return m.enqueue("EmergencyRecoveryReminder", to, content{
+		Subject: "Emergency access request pending", Title: "Emergency access request pending",
+		Paras: []string{cleanText(grantee) + " requested emergency access (" + cleanText(typ) + ") to your account.",
+			fmt.Sprintf("The request is approved automatically in %d day(s) unless you reject it in the web vault.", daysLeft)},
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
+func (m *Mailer) SendEmergencyRecoveryTimedOut(_ context.Context, to, grantee, typ string) error {
+	return m.enqueue("EmergencyRecoveryTimedOut", to, content{
+		Subject: "Emergency access granted", Title: "Emergency access granted",
+		Paras: []string{"The waiting time ended and " + cleanText(grantee) + " now has emergency access (" + cleanText(typ) + ") to your account."},
+	})
+}
+
+func (m *Mailer) SendSendOTP(_ context.Context, to, code string) error {
+	return m.enqueue("SendOTP", to, content{
+		Subject: "Your verification code", Title: "Verification code",
+		Paras: []string{"Enter this code to view the shared item."},
+		Code:  code, Footer: ignoreIfNotYou,
+	})
+}
+
+// SendTest delivers synchronously and returns the SMTP error, for the admin
+// "send test mail" button. It is the only Send* method that reports delivery.
+func (m *Mailer) SendTest(ctx context.Context, to string) error {
+	return m.sendNow(ctx, to, content{
+		Subject: product + " test mail", Title: "Test mail",
+		Paras: []string{"If you can read this, outgoing mail from " + strings.TrimPrefix(strings.TrimPrefix(m.s.baseURL(), "https://"), "http://") + " works."},
+	})
+}

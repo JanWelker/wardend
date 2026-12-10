@@ -9,8 +9,8 @@
 # exists, so re-running a failed run finishes the release.
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
-# main, nothing is tagged or released (images are still pushed by digest only,
-# without a tag).
+# main, nothing is pushed, tagged or released: the image is built and
+# discarded, and the scan, sign and publish steps are skipped.
 #
 # No long-lived secrets: the GITHUB_TOKEN and the OIDC token only.
 name: Release
@@ -139,6 +139,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Release builds never restore a shared cache: a cache entry can be
+          # written by any workflow run on main, including the AI agent's job.
+          cache: false
       - run: make fmt vet lint test vuln
 
   # Static binaries, cross-compiled natively. Byte-reproducible: trimpath, no
@@ -157,6 +160,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Release builds never restore a shared cache: a cache entry can be
+          # written by any workflow run on main, including the AI agent's job.
+          cache: false
       - name: Build and archive
         env:
           GOOS: linux
@@ -190,12 +196,17 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+    # Push only for a real release from main. A dry run or a run on another
+    # ref builds the image without pushing it, so nothing reaches GHCR.
+    env:
+      PUSH: ${{ needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -207,18 +218,21 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }},rewrite-timestamp=true
           build-args: |
             VERSION=${{ needs.plan.outputs.version }}
             COMMIT=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ needs.plan.outputs.source-date-epoch }}
           provenance: mode=max
           sbom: true
-          cache-from: type=gha,scope=release
-          cache-to: type=gha,scope=release,mode=max
+          # No cache-from/cache-to: the release image is built from scratch,
+          # never from a shared Actions cache another run could have written.
+          no-cache: true
 
+  # Scans the pushed digest, so it runs only when the image job pushed.
   scan:
     needs: [plan, image]
+    if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -257,7 +271,7 @@ jobs:
   # to put a manual approval in front of this job.
   publish:
     needs: [plan, binaries, image, scan]
-    if: needs.plan.outputs.dry-run != 'true'
+    if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release

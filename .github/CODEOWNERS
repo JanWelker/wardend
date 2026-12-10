@@ -1,0 +1,12 @@
+# Pipeline, release and repository configuration need the owner's review.
+# Enable "Require review from Code Owners" in the default branch's ruleset for
+# this file to have an effect (see docs/upstream-sync.md).
+/.github/            @JanWelker
+/.upstream/          @JanWelker
+/scripts/upstream/   @JanWelker
+/CLAUDE.md           @JanWelker
+/Makefile            @JanWelker
+/cliff.toml          @JanWelker
+/Dockerfile          @JanWelker
+/go.mod              @JanWelker
+/renovate.json       @JanWelker

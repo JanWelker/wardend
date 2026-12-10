@@ -104,7 +104,7 @@ func LoadPaths(path string) (*Paths, error) {
 }
 
 func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: operator-supplied path of a CLI flag
 	if err != nil {
 		return err
 	}
@@ -122,5 +122,5 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	b = append(b, '\n')
-	return os.WriteFile(path, b, 0o644)
+	return os.WriteFile(path, b, 0o600)
 }

@@ -52,7 +52,7 @@ func setOutput(kv ...string) {
 	if p == "" {
 		return
 	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) //nolint:gosec // G304: GITHUB_OUTPUT is set by the Actions runner
 	if err != nil {
 		return
 	}
@@ -114,7 +114,8 @@ func cmdCollect(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, u := range idx.Upstreams {
+	for ui := range idx.Upstreams {
+		u := &idx.Upstreams[ui]
 		fmt.Printf("%-12s mode=%-13s scanned=%d relevant=%d included=%d truncated=%v next=%s\n",
 			u.Name, u.Mode, u.ScannedCount, u.RelevantTotal, len(u.Commits), u.Truncated, short(u.NextSHA))
 	}
@@ -139,11 +140,11 @@ func cmdFinalize(args []string) error {
 		if len(b) > 200_000 {
 			b = b[:200_000]
 		}
-		if err := os.WriteFile(filepath.Join(*out, "summary.md"), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(*out, "summary.md"), b, 0o600); err != nil { //nolint:gosec // G703: -out is an operator-supplied directory
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(*out, "finalize.txt"), []byte(fmt.Sprintf("has_patch=%v\n", has)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(*out, "finalize.txt"), []byte(fmt.Sprintf("has_patch=%v\n", has)), 0o600); err != nil {
 		return err
 	}
 	fmt.Printf("has_patch=%v\n", has)

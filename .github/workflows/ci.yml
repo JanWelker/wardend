@@ -26,8 +26,6 @@ env:
   ACTIONLINT_VERSION: v1.7.12
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
-  # renovate: datasource=npm depName=@bitwarden/cli
-  BW_CLI_VERSION: 2026.11.1
   # renovate: datasource=github-releases depName=zizmorcore/zizmor
   ZIZMOR_VERSION: v1.33.1
   # The TLS proxy of the e2e job. Pinned by digest of the multi-arch index;
@@ -323,7 +321,9 @@ jobs:
             COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=ci-amd64
       - name: Install the Bitwarden CLI
-        run: npm install --global "@bitwarden/cli@${BW_CLI_VERSION}"
+        run: |
+          npm ci --ignore-scripts --prefix .github/bw-cli
+          echo "$GITHUB_WORKSPACE/.github/bw-cli/node_modules/.bin" >> "$GITHUB_PATH"
       # A throwaway CA and a leaf certificate for localhost, valid for a day.
       # Written to the runner temp directory, never to the workspace.
       - name: Create a test CA and certificate

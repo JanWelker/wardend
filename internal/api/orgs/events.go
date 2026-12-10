@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -98,7 +99,7 @@ func (h *handler) storeEvent(ctx context.Context, e app.Event, at time.Time) {
 		ev.IPAddress = nz(e.IP.String())
 	}
 	if err := h.d.Store.CreateEvent(ctx, ev); err != nil {
-		h.d.Log.Error("store event", "type", e.Type, "err", err)
+		h.d.Log.Error("store event", "type", strconv.Itoa(e.Type), "err", httpx.LogSafe(err.Error()))
 	}
 }
 

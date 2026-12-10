@@ -27,7 +27,8 @@ func (g gitRunner) cmd(ctx context.Context, args ...string) *exec.Cmd {
 		"-c", "diff.external=",
 		"-c", "protocol.version=2",
 	}
-	c := exec.CommandContext(ctx, "git", append(base, args...)...)
+	// The subcommand and arguments are built by this program, never by a shell.
+	c := exec.CommandContext(ctx, "git", append(base, args...)...) //nolint:gosec // G204: fixed binary, arguments are not shell-interpreted
 	c.Dir = g.dir
 	proto := g.allowProtos
 	if proto == "" {
@@ -88,12 +89,12 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// runCapped is like run but keeps only the first max bytes of stdout.
-func (g gitRunner) runCapped(max int, args ...string) (string, bool, error) {
+// runCapped is like run but keeps only the first limit bytes of stdout.
+func (g gitRunner) runCapped(limit int, args ...string) (text string, truncated bool, err error) {
 	ctx, cancel := g.ctx()
 	defer cancel()
 	c := g.cmd(ctx, args...)
-	out := &capped{max: max}
+	out := &capped{max: limit}
 	var errb bytes.Buffer
 	c.Stdout, c.Stderr = out, &errb
 	if err := c.Run(); err != nil {

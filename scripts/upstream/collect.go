@@ -80,7 +80,7 @@ type Collector struct {
 
 // Collect builds the work package for the selected upstream names.
 func (c *Collector) Collect(state *State, paths *Paths, names []string) (*Index, error) {
-	if err := os.MkdirAll(filepath.Join(c.OutDir, "commits"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(c.OutDir, "commits"), 0o750); err != nil {
 		return nil, err
 	}
 	idx := &Index{
@@ -139,14 +139,15 @@ func (c *Collector) collectOne(name string, up Upstream, filter *Filter, budget 
 		protos = "https:file"
 		if st, err := os.Stat(src); err == nil && st.IsDir() {
 			abs, _ := filepath.Abs(src)
-			src = "file://" + abs // file:// so that shallow options apply
+			// Use a file:// URL so that shallow options apply.
+			src = "file://" + abs
 		}
 	}
 	dir := filepath.Join(c.WorkDir, name)
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, "", err
 	}
-	if err := os.MkdirAll(c.WorkDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.WorkDir, 0o750); err != nil {
 		return nil, "", err
 	}
 	args := []string{"clone", "--quiet", "--no-checkout", "--filter=blob:none", "--single-branch", "--branch", up.Branch}
@@ -231,7 +232,7 @@ func (c *Collector) collectOne(name string, up Upstream, filter *Filter, budget 
 		}
 		*budget -= len(text)
 		*seq++
-		if err := os.WriteFile(filepath.Join(c.OutDir, ci.File), []byte(text), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(c.OutDir, ci.File), []byte(text), 0o600); err != nil {
 			return nil, "", err
 		}
 		res.Commits = append(res.Commits, ci)

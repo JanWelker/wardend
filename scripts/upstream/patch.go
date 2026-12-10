@@ -13,7 +13,7 @@ const maxPatchBytes = 5 << 20
 // with a prebuilt binary, never with code from the (agent-modified) checkout.
 // The work directory and everything under .upstream-work is excluded.
 func Finalize(repo, outDir, workDirName string) (hasPatch bool, err error) {
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return false, err
 	}
 	g := gitRunner{dir: repo}
@@ -43,7 +43,7 @@ func Finalize(repo, outDir, workDirName string) (hasPatch bool, err error) {
 	if patch == "" {
 		return false, nil
 	}
-	return true, os.WriteFile(filepath.Join(outDir, "changes.patch"), []byte(patch), 0o644)
+	return true, os.WriteFile(filepath.Join(outDir, "changes.patch"), []byte(patch), 0o600)
 }
 
 // ApplyResult is what prepare-pr reports to the workflow.
@@ -79,7 +79,7 @@ func Prepare(repo, indexPath, patchPath, summaryPath, outDir string, date string
 	}
 	g := gitRunner{dir: repo}
 	if out, err := g.run("status", "--porcelain"); err != nil || strings.TrimSpace(out) != "" {
-		return nil, fmt.Errorf("checkout is not clean (err=%v)", err)
+		return nil, fmt.Errorf("checkout is not clean (err=%w)", err)
 	}
 
 	res := &ApplyResult{Labels: []string{"upstream-sync"}}
@@ -123,7 +123,7 @@ func Prepare(repo, indexPath, patchPath, summaryPath, outDir string, date string
 	res.Title = fmt.Sprintf("Upstream sync %s: %s", date, countsLine(&idx))
 
 	summary := "_The agent wrote no summary; see the commit list below._"
-	if b, err := os.ReadFile(summaryPath); err == nil && strings.TrimSpace(string(b)) != "" {
+	if b, err := os.ReadFile(summaryPath); err == nil && strings.TrimSpace(string(b)) != "" { //nolint:gosec // G304: operator-supplied path of a CLI flag
 		summary = SanitizeBody(string(b), 40_000)
 	}
 	var body strings.Builder
@@ -138,20 +138,21 @@ func Prepare(repo, indexPath, patchPath, summaryPath, outDir string, date string
 		body.WriteString("> CI was not triggered automatically because this PR was opened with `GITHUB_TOKEN`. Close and reopen it to run the checks (or configure `UPSTREAM_SYNC_TOKEN`, see docs/upstream-sync.md).\n\n")
 	}
 	body.WriteString("## Analysis\n\n" + summary + "\n\n## Upstream commits analysed\n" + CommitLinks(&idx) + "\n")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "pr-body.md"), []byte(body.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "pr-body.md"), []byte(body.String()), 0o600); err != nil {
 		return nil, err
 	}
 	var cm strings.Builder
 	cm.WriteString(res.Title + "\n\n")
-	for _, u := range idx.Upstreams {
+	for ui := range idx.Upstreams {
+		u := &idx.Upstreams[ui]
 		if len(u.Commits) > 0 {
 			fmt.Fprintf(&cm, "%s: %s..%s\n", u.Name, short(u.BaseSHA), short(u.NextSHA))
 		}
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "commit-msg.txt"), []byte(cm.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "commit-msg.txt"), []byte(cm.String()), 0o600); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -166,7 +167,8 @@ func short(s string) string {
 
 func countsLine(idx *Index) string {
 	var parts []string
-	for _, u := range idx.Upstreams {
+	for ui := range idx.Upstreams {
+		u := &idx.Upstreams[ui]
 		if len(u.Commits) > 0 {
 			parts = append(parts, fmt.Sprintf("%d from %s", len(u.Commits), u.Name))
 		}
@@ -177,7 +179,8 @@ func countsLine(idx *Index) string {
 // branchSuffix is the 7-char sha of the newest analysed upstream commit.
 func branchSuffix(idx *Index) string {
 	best, bestDate := "", ""
-	for _, u := range idx.Upstreams {
+	for ui := range idx.Upstreams {
+		u := &idx.Upstreams[ui]
 		if len(u.Commits) == 0 {
 			continue
 		}

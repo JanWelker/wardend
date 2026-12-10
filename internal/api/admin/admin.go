@@ -192,7 +192,7 @@ func (h *handler) guard(rt routeDef) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		if mutating {
 			if !h.sameOrigin(r) {
-				h.d.Log.Warn("admin request from foreign origin refused", "path", r.URL.Path, "ip", app.ClientIP(r))
+				h.d.Log.Warn("admin request from foreign origin refused", "path", httpx.LogSafe(r.URL.Path), "ip", httpx.LogSafe(app.ClientIP(r)))
 				return httpx.Forbidden("Cross-site request refused.")
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, h.d.Config.MaxJSONBody)
@@ -224,7 +224,7 @@ func (h *handler) guard(rt routeDef) httpx.HandlerFunc {
 				got = r.Header.Get("X-CSRF-Token")
 			}
 			if !tokenEqual(got, s.csrf) {
-				h.d.Log.Warn("admin request without valid CSRF token", "path", r.URL.Path, "ip", app.ClientIP(r))
+				h.d.Log.Warn("admin request without valid CSRF token", "path", httpx.LogSafe(r.URL.Path), "ip", httpx.LogSafe(app.ClientIP(r)))
 				return httpx.Forbidden("Invalid or missing CSRF token. Reload the page and try again.")
 			}
 		}
@@ -380,7 +380,7 @@ func (h *handler) result(w http.ResponseWriter, s *session, status int, title, m
 }
 
 func (h *handler) audit(r *http.Request, action, target string) {
-	h.d.Log.Info("admin action", "action", action, "target", target, "ip", app.ClientIP(r))
+	h.d.Log.Info("admin action", "action", httpx.LogSafe(action), "target", httpx.LogSafe(target), "ip", httpx.LogSafe(app.ClientIP(r)))
 }
 
 func (h *handler) css(w http.ResponseWriter, _ *http.Request, _ *session) error {

@@ -28,24 +28,24 @@ func cleanText(s string) string {
 	}, s)
 }
 
-// truncateBytes cuts s to at most max bytes at a line boundary when possible,
+// truncateBytes cuts s to at most limit bytes at a line boundary when possible,
 // never in the middle of a UTF-8 sequence. It reports whether it cut.
-func truncateBytes(s string, max int) (string, bool) {
-	if len(s) <= max {
+func truncateBytes(s string, limit int) (string, bool) {
+	if len(s) <= limit {
 		return s, false
 	}
-	cut := s[:max]
-	if i := strings.LastIndexByte(cut, '\n'); i > max/2 {
+	cut := s[:limit]
+	if i := strings.LastIndexByte(cut, '\n'); i > limit/2 {
 		cut = cut[:i]
 	}
-	for len(cut) > 0 && !utf8.ValidString(cut) {
+	for cut != "" && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut, true
 }
 
-func oneLine(s string, max int) string {
+func oneLine(s string, limit int) string {
 	s = strings.Join(strings.Fields(cleanText(s)), " ")
-	s, _ = truncateBytes(s, max)
+	s, _ = truncateBytes(s, limit)
 	return s
 }

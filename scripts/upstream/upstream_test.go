@@ -552,7 +552,7 @@ func setupRepo(t *testing.T, base string) string {
 	return d
 }
 
-func sampleIndex(t *testing.T, dir, base, next string) string {
+func sampleIndex(_ *testing.T, dir, base, next string) string {
 	st := stateAt(base, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ns := st.Clone()
 	ns.Upstreams["u"] = Upstream{Repo: "o/r", Branch: "main", LastSHA: next, LastDate: "2026-02-01T00:00:00Z"}

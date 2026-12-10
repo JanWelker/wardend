@@ -271,7 +271,8 @@ func (h *handler) fetchOnce(ctx context.Context, client, domain, name string) (o
 			h.fetchAndStore(fctx, domain, name)
 			h.mu.Lock()
 			delete(h.flights, domain)
-			if h.perIP[client]--; h.perIP[client] <= 0 {
+			h.perIP[client]--
+			if h.perIP[client] <= 0 {
 				delete(h.perIP, client)
 			}
 			h.mu.Unlock()

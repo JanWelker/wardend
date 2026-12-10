@@ -317,9 +317,9 @@ func safeNext(s string) string {
 
 // ---- session ----
 
-func (h *handler) cookie(name, value, path string, maxAge int, expires time.Time) *http.Cookie {
+func (h *handler) cookie(name, value, cookiePath string, maxAge int, expires time.Time) *http.Cookie {
 	return &http.Cookie{ //nolint:gosec // G124: Secure follows the configured scheme on purpose so plain-HTTP dev setups still log in; HttpOnly and SameSite=Strict are always set
-		Name: name, Value: value, Path: path, MaxAge: maxAge, Expires: expires,
+		Name: name, Value: value, Path: cookiePath, MaxAge: maxAge, Expires: expires,
 		HttpOnly: true, Secure: h.d.Config.IsHTTPS(), SameSite: http.SameSiteStrictMode,
 	}
 }

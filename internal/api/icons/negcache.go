@@ -45,10 +45,11 @@ func registrable(domain string) string {
 }
 
 func (c *negCache) removeLocked(el *list.Element) {
-	e := el.Value.(*negEntry)
+	e, _ := el.Value.(*negEntry)
 	c.ll.Remove(el)
 	delete(c.items, e.domain)
-	if c.count[e.reg]--; c.count[e.reg] <= 0 {
+	c.count[e.reg]--
+	if c.count[e.reg] <= 0 {
 		delete(c.count, e.reg)
 	}
 }
@@ -57,7 +58,7 @@ func (c *negCache) removeLocked(el *list.Element) {
 func (c *negCache) expireLocked() {
 	now := c.now()
 	for el := c.ll.Back(); el != nil; el = c.ll.Back() {
-		if now.Sub(el.Value.(*negEntry).at) < c.ttl {
+		if e, _ := el.Value.(*negEntry); now.Sub(e.at) < c.ttl {
 			return
 		}
 		c.removeLocked(el)

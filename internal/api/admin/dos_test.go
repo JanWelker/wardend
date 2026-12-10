@@ -32,7 +32,7 @@ func TestSessionBoundToAdminToken(t *testing.T) {
 
 func postLogin(h http.Handler, i int, token string) *httptest.ResponseRecorder {
 	form := url.Values{"csrf": {"x"}, "token": {token}}
-	r := httptest.NewRequest("POST", "/admin", strings.NewReader(form.Encode()))
+	r := httptest.NewRequest(http.MethodPost, "/admin", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.AddCookie(&http.Cookie{Name: "wardend_admin_login", Value: "x"}) // attacker picks both halves of the double-submit
 	r.RemoteAddr = fmt.Sprintf("[2001:db8:%x::1]:1234", i)             // one /64 per request

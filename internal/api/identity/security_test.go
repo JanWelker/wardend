@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,83 @@ func TestSendVerificationEmailUniform(t *testing.T) {
 	if _, ok := srv.Mailer.Last("RegisterVerifyEmail", "new@example.com"); !ok {
 		t.Fatal("no verification mail for a new address")
 	}
+}
+
+func refreshWith(c *testutil.Client, tok string) (int, string) {
+	st, out := c.Token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok}, "client_id": {"web"}})
+	s, _ := out["refresh_token"].(string)
+	return st, s
+}
+
+// L2 regression (was PoC TestPoCRefreshPingPong): a stolen refresh token
+// and the legitimate client could both keep refreshing forever. Now a
+// superseded token outside the grace window revokes the device's chain.
+func TestRefreshTokenReuseRevokesChain(t *testing.T) {
+	srv := testutil.NewServer(t)
+	v := srv.NewUser("v@example.com")
+	stolen := v.RefreshToken
+	st, victimTok := refreshWith(v, v.RefreshToken)
+	if st != http.StatusOK {
+		t.Fatalf("victim refresh %d", st)
+	}
+	srv.Clock.Advance(2 * time.Minute)
+	if st, _ := refreshWith(v, stolen); st != http.StatusBadRequest {
+		t.Fatalf("stolen previous generation accepted after the grace window: %d", st)
+	}
+	if st, _ := refreshWith(v, victimTok); st != http.StatusBadRequest {
+		t.Fatalf("chain not revoked after reuse: %d", st)
+	}
+	// A fresh login starts a new chain.
+	v.MustLogin()
+	if st, _ := refreshWith(v, v.RefreshToken); st != http.StatusOK {
+		t.Fatalf("refresh after re-login: %d", st)
+	}
+}
+
+// Two client processes refreshing with the same token within the grace
+// window get the same successor; the chain does not fork.
+func TestRefreshGraceDoesNotFork(t *testing.T) {
+	srv := testutil.NewServer(t)
+	v := srv.NewUser("v@example.com")
+	t0 := v.RefreshToken
+	st1, a := refreshWith(v, t0)
+	srv.Clock.Advance(10 * time.Second)
+	st2, b := refreshWith(v, t0)
+	if st1 != http.StatusOK || st2 != http.StatusOK || a == "" || a != b {
+		t.Fatalf("concurrent refresh: %d %d, same successor %v", st1, st2, a == b)
+	}
+	st, c := refreshWith(v, a)
+	if st != http.StatusOK {
+		t.Fatalf("refresh with successor: %d", st)
+	}
+	// Two generations back is reuse even inside the window.
+	if st, _ := refreshWith(v, t0); st != http.StatusBadRequest {
+		t.Fatalf("grandparent token accepted: %d", st)
+	}
+	if st, _ := refreshWith(v, c); st != http.StatusBadRequest {
+		t.Fatalf("chain survived reuse: %d", st)
+	}
+}
+
+// The chain has an absolute lifetime however often it is refreshed.
+func TestRefreshChainLifetime(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) {
+		c.RefreshChainLifetime = 48 * time.Hour
+	})
+	v := srv.NewUser("v@example.com")
+	tok := v.RefreshToken
+	for range 3 {
+		srv.Clock.Advance(20 * time.Hour)
+		var st int
+		st, tok = refreshWith(v, tok)
+		if tok == "" {
+			if st != http.StatusBadRequest {
+				t.Fatalf("status %d", st)
+			}
+			return
+		}
+	}
+	t.Fatal("refresh chain outlived its absolute lifetime")
 }
 
 // The per-account backstop still caps a widely distributed guess, but a

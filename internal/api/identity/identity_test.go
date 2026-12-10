@@ -58,18 +58,23 @@ func TestRegisterPreloginLoginRefreshProfile(t *testing.T) {
 	}
 	c.MustGetJSON("/api/accounts/profile", nil)
 
-	// The previous generation is still accepted once (concurrent refresh),
-	// two generations back is not.
+	// The previous generation is accepted shortly after the rotation
+	// (concurrent refresh) and gets the same successor; after the grace
+	// window it is reuse and ends the chain.
 	newest := c.RefreshToken
 	c.RefreshToken = oldRefresh
-	if st, _ := c.Refresh(); st != http.StatusOK {
-		t.Fatalf("previous generation rejected: %d", st)
+	if st, _ := c.Refresh(); st != http.StatusOK || c.RefreshToken != newest {
+		t.Fatalf("previous generation in the grace window: %d, same successor %v", st, c.RefreshToken == newest)
 	}
+	srv.Clock.Advance(2 * time.Minute)
 	c.RefreshToken = oldRefresh
 	if st, out := c.Refresh(); st != http.StatusBadRequest || out["error"] != "invalid_grant" {
 		t.Fatalf("stale refresh token accepted: %d %v", st, out)
 	}
-	_ = newest
+	c.RefreshToken = newest
+	if st, _ := c.Refresh(); st != http.StatusBadRequest {
+		t.Fatalf("chain survived reuse: %d", st)
+	}
 }
 
 func TestWrongPasswordAndUnknownUserIndistinguishable(t *testing.T) {

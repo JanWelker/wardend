@@ -86,21 +86,35 @@ func TestDeviceRefreshGenerations(t *testing.T) {
 	if !ok {
 		t.Fatal("rotate current failed")
 	}
-	// h1 is now the previous generation: still accepted once.
-	if dv, err := s.GetDeviceByRefreshHash(ctx, "h1"); err != nil || dv.ID != d.ID {
+	// h1 is now the previous generation: found (the caller applies the
+	// grace window), but the chain never rotates from it.
+	if dv, err := s.GetDeviceByRefreshHash(ctx, "h1"); err != nil || dv.ID != d.ID || dv.RefreshRotatedAt == nil {
 		t.Fatalf("prev lookup: %v", err)
 	}
-	ok, _ = s.RotateRefreshToken(ctx, d.ID, u.ID, "h1", "h3", exp, now)
-	if !ok {
-		t.Fatal("rotate prev failed")
+	if ok, _ := s.RotateRefreshToken(ctx, d.ID, u.ID, "h1", "hx", exp, now); ok {
+		t.Fatal("rotated from the previous generation")
 	}
-	// Now current=h3, prev=h2; h1 is gone.
+	ok, _ = s.RotateRefreshToken(ctx, d.ID, u.ID, "h2", "h3", exp, now)
+	if !ok {
+		t.Fatal("rotate current failed")
+	}
+	// Now current=h3, prev=h2; h1 is retired and recognisable.
 	if _, err := s.GetDeviceByRefreshHash(ctx, "h1"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("two generations back still valid")
+	}
+	if dev, uid, err := s.RetiredRefreshOwner(ctx, "h1"); err != nil || dev != d.ID || uid != u.ID {
+		t.Fatalf("retired h1 not recognised: %v", err)
 	}
 	if ok, _ := s.RotateRefreshToken(ctx, d.ID, u.ID, "h1", "h4", exp, now); ok {
 		t.Fatal("rotated with dead token")
 	}
+	// A new login forgets the retired generations.
+	s.SetRefreshToken(ctx, d.ID, u.ID, "h9", "password", u.SecurityStamp, exp, now)
+	if _, _, err := s.RetiredRefreshOwner(ctx, "h1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("retired generations kept across logins")
+	}
+	s.RotateRefreshToken(ctx, d.ID, u.ID, "h9", "h2", exp, now)
+	s.RotateRefreshToken(ctx, d.ID, u.ID, "h2", "h3", exp, now)
 	if _, err := s.GetDeviceByRefreshHash(ctx, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("empty hash matched")
 	}

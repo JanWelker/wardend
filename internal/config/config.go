@@ -132,10 +132,13 @@ type Config struct {
 	AccessTokenLifetime        time.Duration
 	RefreshTokenLifetime       time.Duration
 	MobileRefreshTokenLifetime time.Duration
-	TwoFactorRememberLifetime  time.Duration
-	InvitationLifetime         time.Duration
-	EmailTokenLifetime         time.Duration // verify-email, delete-account, change-email codes
-	Disable2FARemember         bool
+	// RefreshChainLifetime is the absolute lifetime of a refresh token chain:
+	// however often it is refreshed, the device logs in again after it.
+	RefreshChainLifetime      time.Duration
+	TwoFactorRememberLifetime time.Duration
+	InvitationLifetime        time.Duration
+	EmailTokenLifetime        time.Duration // verify-email, delete-account, change-email codes
+	Disable2FARemember        bool
 
 	HTTPReadHeaderTimeout time.Duration
 	HTTPReadTimeout       time.Duration
@@ -307,6 +310,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.AccessTokenLifetime = r.Duration("WARDEND_ACCESS_TOKEN_LIFETIME", 2*time.Hour, 5*time.Minute+time.Second, 24*time.Hour)
 	c.RefreshTokenLifetime = r.Duration("WARDEND_REFRESH_TOKEN_LIFETIME", 30*day, time.Hour, 365*day)
 	c.MobileRefreshTokenLifetime = r.Duration("WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME", 90*day, time.Hour, 365*day)
+	c.RefreshChainLifetime = r.Duration("WARDEND_REFRESH_CHAIN_LIFETIME", 90*day, time.Hour, 3650*day)
 	c.TwoFactorRememberLifetime = r.Duration("WARDEND_2FA_REMEMBER_LIFETIME", 30*day, time.Hour, 365*day)
 	c.InvitationLifetime = r.Duration("WARDEND_INVITATION_LIFETIME", 5*day, time.Hour, 90*day)
 	c.EmailTokenLifetime = r.Duration("WARDEND_EMAIL_TOKEN_LIFETIME", 24*time.Hour, 5*time.Minute, 7*day)
@@ -384,6 +388,9 @@ func (c *Config) validate() error {
 	case "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "fly-client-ip":
 	default:
 		fail("WARDEND_CLIENT_IP_HEADER: unsupported header %q", c.ClientIPHeader)
+	}
+	if c.RefreshChainLifetime < c.AccessTokenLifetime {
+		fail("WARDEND_REFRESH_CHAIN_LIFETIME must not be shorter than the access token lifetime")
 	}
 	if c.RefreshTokenLifetime < c.AccessTokenLifetime {
 		fail("WARDEND_REFRESH_TOKEN_LIFETIME must not be shorter than the access token lifetime")

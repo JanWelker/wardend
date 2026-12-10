@@ -68,6 +68,7 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |
 | `WARDEND_REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime (1h to 8760h). May not be shorter than the access token lifetime. |
 | `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `2160h` | Refresh token lifetime for mobile clients (1h to 8760h). |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
 
 ## Organizations
 

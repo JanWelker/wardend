@@ -403,6 +403,15 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 	hash := crypto.HashToken(tok)
 	dev, err := d.Store.GetDeviceByRefreshHash(ctx, hash)
 	if errors.Is(err, store.ErrNotFound) {
+		// A superseded generation: a copy of the chain is in other hands.
+		devID, userID, rerr := d.Store.RetiredRefreshOwner(ctx, hash)
+		if rerr == nil {
+			h.revokeChain(ctx, devID, userID, "retired generation")
+			return invalidGrant("Invalid refresh token")
+		}
+		if !errors.Is(rerr, store.ErrNotFound) {
+			return httpx.Internal(rerr)
+		}
 		ip, _ := httpx.ClientIP(ctx)
 		// Unknown refresh tokens are cheap to try; rate limit guessing.
 		if !d.Limits.Unauth.Allow(httpx.IPKey(ip)) {
@@ -415,6 +424,15 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 	}
 	now := d.Now()
 	if dev.RefreshExpiresAt == nil || !now.Before(*dev.RefreshExpiresAt) {
+		return invalidGrant("Refresh token expired")
+	}
+	// Absolute chain lifetime. Chains from before it was recorded count
+	// from the device's creation.
+	started := dev.CreatedAt
+	if dev.RefreshChainStartedAt != nil {
+		started = *dev.RefreshChainStartedAt
+	}
+	if !now.Before(started.Add(d.Config.RefreshChainLifetime)) {
 		return invalidGrant("Refresh token expired")
 	}
 	u, err := d.Store.GetUser(ctx, dev.UserID)
@@ -433,18 +451,42 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 	if dev.RefreshScope != nil && *dev.RefreshScope != "" {
 		method = *dev.RefreshScope
 	}
-	newTok, newHash := auth.NewRefreshToken()
-	life := d.Config.RefreshTokenLifetime
-	if model.IsMobileDevice(dev.Type) {
-		life = d.Config.MobileRefreshTokenLifetime
-	}
-	// Sliding expiry, bounded by the per-token lifetime.
-	rotated, err := d.Store.RotateRefreshToken(ctx, dev.ID, u.ID, hash, newHash, now.Add(life), now)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	if !rotated {
-		return invalidGrant("Invalid refresh token")
+	// The successor of a token is derived from it under a server secret, so
+	// every refresh with one token yields the same successor: two client
+	// processes refreshing concurrently end up with the same token instead
+	// of forking the chain.
+	newTok := crypto.DeriveToken(d.CodeKey, crypto.PurposeRefreshRotation, tok)
+	newHash := crypto.HashToken(newTok)
+	if !crypto.ConstantTimeEqual(dev.RefreshTokenHash, hash) {
+		// The previous generation: accepted only within the grace window
+		// after the rotation that superseded it, and only while its
+		// successor is still current; then it gets that same successor
+		// without another rotation. Later it is reuse.
+		if dev.RefreshRotatedAt == nil || now.Sub(*dev.RefreshRotatedAt) > refreshGrace {
+			h.revokeChain(ctx, dev.ID, dev.UserID, "previous generation after the grace window")
+			return invalidGrant("Invalid refresh token")
+		}
+		if !crypto.ConstantTimeEqual(dev.RefreshTokenHash, newHash) {
+			return invalidGrant("Invalid refresh token")
+		}
+	} else {
+		life := d.Config.RefreshTokenLifetime
+		if model.IsMobileDevice(dev.Type) {
+			life = d.Config.MobileRefreshTokenLifetime
+		}
+		// Sliding expiry, bounded by the per-token lifetime.
+		rotated, err := d.Store.RotateRefreshToken(ctx, dev.ID, u.ID, hash, newHash, now.Add(life), now)
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		if !rotated {
+			// A concurrent refresh with the same token rotated first; it
+			// stored this same successor unless the chain moved on.
+			cur, err := d.Store.GetDevice(ctx, dev.ID, u.ID)
+			if err != nil || !crypto.ConstantTimeEqual(cur.RefreshTokenHash, newHash) {
+				return invalidGrant("Invalid refresh token")
+			}
+		}
 	}
 	at, err := d.Auth.IssueAccessToken(u, dev, method, f.Get("client_id"), d.EmailVerified(u), d.Config.AccessTokenLifetime)
 	if err != nil {
@@ -457,6 +499,22 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 		"refresh_token": newTok,
 		"scope":         auth.ScopeFor(method),
 	})
+}
+
+// refreshGrace is how long after a rotation the previous refresh token is
+// still accepted (two client processes refreshing at the same moment).
+const refreshGrace = 60 * time.Second
+
+// revokeChain ends a device's refresh chain after a superseded token was
+// presented: either the legitimate client or a thief holds a copy, and the
+// server cannot tell which, so both must log in again.
+func (h *handler) revokeChain(ctx context.Context, deviceID, userID, why string) {
+	if err := h.d.Store.RevokeDeviceRefreshToken(ctx, deviceID, userID); err != nil {
+		h.d.Log.Error("revoking refresh chain", "user", userID, "device", deviceID, "err", err)
+		return
+	}
+	h.d.Log.Warn("refresh token reuse detected, device session revoked", "user", userID, "device", deviceID,
+		"reason", why, "ip", httpx.ClientIPString(ctx))
 }
 
 // ---- client credentials (API keys) ----

@@ -95,23 +95,27 @@ type Invitation struct {
 
 // Device is a row of devices. ID is chosen by the client; the primary key is (ID, UserID).
 type Device struct {
-	ID                  string
-	UserID              string
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	Name                string
-	Type                int
-	PushUUID            *string
-	PushToken           *string
-	RefreshTokenHash    string // "" when no refresh token is valid
-	RefreshTokenPrev    string // hash of the previous generation, still accepted once
-	RefreshExpiresAt    *time.Time
-	RefreshScope        *string
-	RefreshStamp        string  // users.security_stamp when the refresh chain started
-	TwoFactorRemember   *string // SHA-256 of the remember token
-	EncryptedPrivateKey *string
-	EncryptedPublicKey  *string
-	EncryptedUserKey    *string
+	ID               string
+	UserID           string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Name             string
+	Type             int
+	PushUUID         *string
+	PushToken        *string
+	RefreshTokenHash string // "" when no refresh token is valid
+	RefreshTokenPrev string // hash of the previous generation, accepted only in the grace window after RefreshRotatedAt
+	RefreshExpiresAt *time.Time
+	RefreshScope     *string
+	RefreshStamp     string // users.security_stamp when the refresh chain started
+	// RefreshRotatedAt is when the current generation replaced the previous
+	// one; RefreshChainStartedAt when the chain started (login).
+	RefreshRotatedAt      *time.Time
+	RefreshChainStartedAt *time.Time
+	TwoFactorRemember     *string // SHA-256 of the remember token
+	EncryptedPrivateKey   *string
+	EncryptedPublicKey    *string
+	EncryptedUserKey      *string
 }
 
 // IsTrusted reports whether the device holds trusted-device encryption keys.

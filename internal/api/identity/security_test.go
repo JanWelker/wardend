@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
@@ -138,6 +142,105 @@ func TestRegisterRefusedBeforeHashing(t *testing.T) {
 	}
 	if took := time.Since(start); took > oneHash/2 {
 		t.Fatalf("refused registration took %v, one PBKDF2 run takes %v: it hashed first", took, oneHash)
+	}
+}
+
+// L9: with mail enabled, a bare admin invitation row no longer lets anyone
+// who knows the address register it; the invitee uses the mailed link.
+func TestInvitationNeedsProofWithMail(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) {
+		c.SignupsAllowed = false
+		c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com"
+	})
+	if err := srv.Deps.Store.AddInvitation(t.Context(), "gina@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	attacker := srv.NewClient("gina@example.com")
+	if st, _ := attacker.Register(); st != http.StatusBadRequest {
+		t.Fatalf("bare invitation registered without proof: %d", st)
+	}
+	// The invitee's admin invite link still works.
+	c := &auth.InviteClaims{Email: "gina@example.com", OrgID: app.AdminInviteID, MemberID: app.AdminInviteID}
+	c.Subject = "gina@example.com"
+	tok, err := srv.Deps.Auth.Sign(auth.KindInvite, c, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gina := srv.NewClient("gina@example.com")
+	body := gina.RegisterBody("")
+	delete(body, "emailVerificationToken")
+	body["orgInviteToken"], body["organizationUserId"] = tok, app.AdminInviteID
+	if st := gina.PostJSON("/identity/accounts/register/finish", body, nil); st != http.StatusOK {
+		t.Fatalf("admin invite registration: %d", st)
+	}
+	gina.MustLogin()
+	// Once used (row gone, account has a password), the token is dead.
+	other := srv.NewClient("gina@example.com")
+	body = other.RegisterBody("")
+	delete(body, "emailVerificationToken")
+	body["orgInviteToken"], body["organizationUserId"] = tok, app.AdminInviteID
+	if st := other.PostJSON("/identity/accounts/register/finish", body, nil); st != http.StatusBadRequest {
+		t.Fatalf("admin invite reused: %d", st)
+	}
+}
+
+// L9: an org invite token whose membership was revoked (deleted) or never
+// existed must not register the address.
+func TestOrgInviteTokenNeedsLiveMembership(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) { c.SignupsAllowed = false })
+	placeholder := srv.NewClient("hal@example.com")
+	c := &auth.InviteClaims{Email: "hal@example.com", OrgID: crypto.NewUUID(), MemberID: crypto.NewUUID()}
+	c.Subject = crypto.NewUUID()
+	tok, err := srv.Deps.Auth.Sign(auth.KindInvite, c, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := placeholder.RegisterBody("")
+	delete(body, "emailVerificationToken")
+	body["orgInviteToken"], body["organizationUserId"] = tok, c.MemberID
+	if st := placeholder.PostJSON("/identity/accounts/register/finish", body, nil); st != http.StatusBadRequest {
+		t.Fatalf("invite token without membership: %d", st)
+	}
+
+	// A live invitation: placeholder user plus invited membership.
+	ctx := t.Context()
+	st := srv.Deps.Store
+	u := accounts.NewUser(srv.Deps, "hal@example.com")
+	if err := st.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	org := &model.Organization{ID: crypto.NewUUID(), Name: "o", BillingEmail: "o@example.com"}
+	if err := st.CreateOrganization(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	m := &model.Membership{ID: crypto.NewUUID(), UserID: u.ID, OrgID: org.ID, Status: model.MembershipInvited, Type: model.MembershipUser}
+	if err := st.CreateMembership(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	c = &auth.InviteClaims{Email: "hal@example.com", OrgID: org.ID, MemberID: m.ID}
+	c.Subject = u.ID
+	tok, err = srv.Deps.Auth.Sign(auth.KindInvite, c, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := func() int {
+		body := placeholder.RegisterBody("")
+		delete(body, "emailVerificationToken")
+		body["orgInviteToken"], body["organizationUserId"] = tok, m.ID
+		return placeholder.PostJSON("/identity/accounts/register/finish", body, nil)
+	}
+	// Revoked (membership deleted) before use: refused.
+	if err := st.DeleteMembership(ctx, m.ID, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := finish(); code != http.StatusBadRequest {
+		t.Fatalf("invite token after the membership was deleted: %d", code)
+	}
+	if err := st.CreateMembership(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if code := finish(); code != http.StatusOK {
+		t.Fatalf("live org invitation: %d", code)
 	}
 }
 

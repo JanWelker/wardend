@@ -110,15 +110,62 @@ type sendVerificationReq struct {
 // registerTokenLifetime bounds how long a registration token is usable.
 const registerTokenLifetime = 30 * time.Minute
 
-func (h *handler) signupAllowed(ctx context.Context, email string) (bool, error) {
+// signupAllowed reports whether email may register through the signup
+// rules. An admin invitation row counts only when withInvitation is set
+// (see invitationCounts).
+func (h *handler) signupAllowed(ctx context.Context, email string, withInvitation bool) (bool, error) {
 	d := h.d
 	if d.Config.SignupAllowedFor(email) {
 		return true, nil
 	}
-	if ok, err := d.Store.HasInvitation(ctx, email); err != nil || ok {
-		return ok, err
+	if withInvitation {
+		if ok, err := d.Store.HasInvitation(ctx, email); err != nil || ok {
+			return ok, err
+		}
 	}
 	return d.Hooks.RegistrationAllowed(ctx, email)
+}
+
+// invitationCounts reports whether a bare admin invitation row may let a
+// registration through. The row says nothing about who registers: with
+// mail enabled the invitee got an invite link, and anyone else who knows
+// or guesses the invited address must not take the account over by
+// registering first, so the row counts only together with proof of the
+// address (a mailed verification token). Without mail there is no proof
+// to ask for and the row is the admin's explicit permission, as before.
+func (h *handler) invitationCounts(emailVerified bool) bool {
+	return !h.d.Config.MailEnabled() || emailVerified
+}
+
+// checkInviteToken verifies that an org invitation token (already checked
+// for signature, email and member id) still refers to a live invitation:
+// the membership must exist, still be in the invited state and belong to
+// the placeholder user of email. A revoked or already accepted invitation
+// must not let anyone register. The admin invitation (app.AdminInviteID)
+// needs its invitation row or the passwordless placeholder user.
+func (h *handler) checkInviteToken(ctx context.Context, email string, c *auth.InviteClaims) (bool, error) {
+	d := h.d
+	existing, err := d.Store.GetUserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	if c.OrgID == app.AdminInviteID && c.MemberID == app.AdminInviteID {
+		if err == nil && !existing.HasMasterPassword() {
+			return true, nil
+		}
+		return d.Store.HasInvitation(ctx, email)
+	}
+	if err != nil || !crypto.IsUUID(c.OrgID) || !crypto.IsUUID(c.MemberID) {
+		return false, nil
+	}
+	m, err := d.Store.GetMembership(ctx, c.MemberID, c.OrgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return m.Status == model.MembershipInvited && m.UserID == existing.ID && c.Subject == existing.ID, nil
 }
 
 // registrationPossible mirrors the checks of the registration transaction
@@ -136,7 +183,7 @@ func (h *handler) registrationPossible(ctx context.Context, email string, info a
 	if info.OrgMemberID != "" || info.EmergencyAccessID != "" {
 		return true, nil
 	}
-	return h.signupAllowed(ctx, email)
+	return h.signupAllowed(ctx, email, h.invitationCounts(info.EmailVerified))
 }
 
 func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) error {
@@ -153,14 +200,15 @@ func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) 
 	if req.Name != nil && len([]rune(*req.Name)) > accounts.MaxNameLen {
 		return httpx.BadRequest("The field Name must be a string with a maximum length of 50.")
 	}
-	allowed, err := h.signupAllowed(ctx, email)
+	sendMail := d.Config.MailEnabled() && d.Config.SignupsVerify
+	// A mailed token proves the address, so an invitation counts then.
+	allowed, err := h.signupAllowed(ctx, email, h.invitationCounts(sendMail))
 	if err != nil {
 		return httpx.Internal(err)
 	}
 	if !allowed {
 		return httpx.BadRequest("Registration not allowed or user already exists")
 	}
-	sendMail := d.Config.MailEnabled() && d.Config.SignupsVerify
 	c := &auth.RegisterVerifyClaims{Name: req.Name, Verified: sendMail}
 	c.Subject = email
 	tok, err := d.Auth.Sign(auth.KindRegisterVerify, c, registerTokenLifetime)
@@ -340,6 +388,11 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 			store.NormalizeEmail(c.Email) != email || c.MemberID != *req.OrganizationUserID {
 			return httpx.BadRequest("Invitation token is invalid or does not match")
 		}
+		if ok, err := h.checkInviteToken(ctx, email, c); err != nil {
+			return httpx.Internal(err)
+		} else if !ok {
+			return httpx.BadRequest("Invitation token is invalid or does not match")
+		}
 		info.OrgMemberID, info.EmailVerified = c.MemberID, true
 	case req.AcceptEmergencyAccessID != nil && req.AcceptEmergencyAccessInviteToken != nil:
 		if !d.Config.EmergencyAccessAllowed {
@@ -404,8 +457,8 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 					return err
 				}
 				info.InvitationTaken = taken
-				if !taken {
-					ok, err := h.signupAllowed(ctx, email)
+				if !taken || !h.invitationCounts(info.EmailVerified) {
+					ok, err := h.signupAllowed(ctx, email, false)
 					if err != nil {
 						return err
 					}
@@ -423,8 +476,8 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 				return err
 			}
 			info.InvitationTaken = taken
-			if !taken && info.EmergencyAccessID == "" && info.OrgMemberID == "" {
-				ok, err := h.signupAllowed(ctx, email)
+			if (!taken || !h.invitationCounts(info.EmailVerified)) && info.EmergencyAccessID == "" && info.OrgMemberID == "" {
+				ok, err := h.signupAllowed(ctx, email, false)
 				if err != nil {
 					return err
 				}

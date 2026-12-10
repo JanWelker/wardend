@@ -49,7 +49,7 @@ password/KDF/email change, deletion, API key, devices), `vault` (ciphers, folder
 attachments, key rotation), `sends`, `orgs` (organizations, collections, groups, policies,
 events), `twofactor` (2FA providers, passkey login), `emergency`, `admin`, `icons`, `web`
 (web vault static files, /api/config, /alive). `accounts` exports `Profile`, `UserDecryption`,
-`AccountKeys`, `PublicKeys`, `DeleteUser`, `CheckPassword`, `CheckSecret` (password or
+`AccountKeys`, `PublicKeys`, `DeleteUser`, `CheckPassword`, `CheckPasswordLimited` (use on authenticated endpoints: per-user and global hashing caps), `CheckSecret` (password or
 protected-action OTP), `SaveWithNewStamp`; `identity` exports `CompleteLogin`, `LookupDevice` and
 `CheckClientVersion`; `vault` exports `AttachmentJSON`, `DownloadURL`, `ReadOnlyCipherJSON`; `orgs` exports
 `DeleteOrganization` (the one org-delete cascade, also used by admin). Cipher and collection

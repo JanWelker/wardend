@@ -123,6 +123,10 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	if err != nil {
 		return fail(err)
 	}
+	codeKey, err := auth.LoadOrCreateCodeKey(cfg.DataDir)
+	if err != nil {
+		return fail(err)
+	}
 	s.files, err = storage.Open(cfg.DataDir)
 	if err != nil {
 		return fail(err)
@@ -139,6 +143,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		Config:     cfg,
 		Store:      store.New(sqlDB),
 		Auth:       auth.New(key, cfg.DomainOrigin, clk),
+		CodeKey:    codeKey,
 		Log:        log,
 		Clock:      clk,
 		Mailer:     mailer,

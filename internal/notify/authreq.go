@@ -150,7 +150,7 @@ func (a *authRequestAPI) create(w http.ResponseWriter, r *http.Request) error {
 
 	req := &model.AuthRequest{
 		ID: crypto.NewUUID(), UserID: u.ID, RequestDeviceIdentifier: dev.ID, DeviceType: devType,
-		RequestIP: ip, AccessCodeHash: crypto.HashToken(in.AccessCode), PublicKey: in.PublicKey,
+		RequestIP: ip, AccessCodeHash: crypto.HashCode(a.d.CodeKey, crypto.PurposeAuthRequestCode, in.AccessCode), PublicKey: in.PublicKey,
 		CreationDate: a.d.Now().UTC(),
 	}
 	if err := a.d.Store.CreateAuthRequest(ctx, req); err != nil {
@@ -280,11 +280,11 @@ func (a *authRequestAPI) response(w http.ResponseWriter, r *http.Request) error 
 		return httpx.Internal(err)
 	}
 	// Always compare, also for unknown ids, so timing does not tell them apart.
-	stored := crypto.HashToken("dummy")
+	stored := crypto.HashCode(a.d.CodeKey, crypto.PurposeAuthRequestCode, "dummy")
 	if req != nil {
 		stored = req.AccessCodeHash
 	}
-	codeOK := crypto.TokenMatchesHash(code, stored)
+	codeOK := crypto.CodeMatches(a.d.CodeKey, crypto.PurposeAuthRequestCode, code, stored)
 	if req == nil || !codeOK || req.CreationDate.Before(a.cutoff()) ||
 		req.DeviceType != deviceTypeHeader(r) || req.RequestIP != app.ClientIP(r) {
 		return notFound
@@ -303,11 +303,11 @@ var _ app.AuthRequests = loginVerifier{}
 // requests still cost one hash comparison.
 func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode string, ip netip.Addr) error {
 	req, err := v.d.Store.GetAuthRequestForUser(ctx, id, userID)
-	stored := crypto.HashToken("dummy")
+	stored := crypto.HashCode(v.d.CodeKey, crypto.PurposeAuthRequestCode, "dummy")
 	if err == nil {
 		stored = req.AccessCodeHash
 	}
-	codeOK := crypto.TokenMatchesHash(accessCode, stored)
+	codeOK := crypto.CodeMatches(v.d.CodeKey, crypto.PurposeAuthRequestCode, accessCode, stored)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return app.ErrAuthRequestInvalid

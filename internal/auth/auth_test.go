@@ -241,6 +241,32 @@ func TestLoadOrCreateKey(t *testing.T) {
 	}
 }
 
+func TestLoadOrCreateCodeKey(t *testing.T) {
+	dir := t.TempDir()
+	k1, err := LoadOrCreateCodeKey(dir)
+	if err != nil || len(k1) != 32 {
+		t.Fatalf("create: %d bytes, %v", len(k1), err)
+	}
+	path := filepath.Join(dir, CodeKeyFile)
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("code key file mode %v, %v", st.Mode(), err)
+	}
+	k2, err := LoadOrCreateCodeKey(dir)
+	if err != nil || string(k1) != string(k2) {
+		t.Fatalf("reload: %v", err)
+	}
+	os.Chmod(path, 0o640)
+	if _, err := LoadOrCreateCodeKey(dir); err == nil {
+		t.Fatal("group-readable code key accepted")
+	}
+	os.Chmod(path, 0o600)
+	os.WriteFile(path, []byte("abcd\n"), 0o600)
+	if _, err := LoadOrCreateCodeKey(dir); err == nil {
+		t.Fatal("short code key accepted")
+	}
+}
+
 func TestBearerToken(t *testing.T) {
 	cases := map[string]string{"Bearer abc": "abc", "bearer  abc ": "abc", "Basic abc": "", "": "", "Bearer": ""}
 	for h, want := range cases {

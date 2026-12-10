@@ -76,9 +76,11 @@ func ConstantTimeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// HashToken returns the hex SHA-256 of a high-entropy token. Refresh tokens,
-// API keys and emailed tokens are stored this way: they are random, so a fast
-// hash suffices to make a database leak useless.
+// HashToken returns the hex SHA-256 of a high-entropy, server-generated
+// token. Refresh tokens, API keys, recovery codes and remember tokens are
+// stored this way: they are long and random, so a fast hash suffices to make
+// a database leak useless. Short or client-chosen codes use HashCode instead
+// (see code.go).
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])

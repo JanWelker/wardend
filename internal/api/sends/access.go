@@ -125,7 +125,7 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 			return failOTPRequired // the last code is still good for a minute
 		}
 		code := crypto.RandomDigits(6)
-		otp := &model.SendOTP{SendID: s.ID, Email: email, CodeHash: crypto.HashToken(code),
+		otp := &model.SendOTP{SendID: s.ID, Email: email, CodeHash: crypto.HashCode(h.d.CodeKey, crypto.PurposeSendOTP, code),
 			CreationDate: now, RevisionDate: now, ExpirationDate: now.Add(otpTTL)}
 		if err := h.d.Store.UpsertSendOTP(ctx, otp); err != nil {
 			h.d.Log.Error("store send otp", "err", err)
@@ -144,7 +144,7 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 		return failRateLimited
 	}
 	cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
-	if err != nil || !now.Before(cur.ExpirationDate) || !crypto.TokenMatchesHash(strings.TrimSpace(cred.otp), cur.CodeHash) {
+	if err != nil || !now.Before(cur.ExpirationDate) || !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeSendOTP, strings.TrimSpace(cred.otp), cur.CodeHash) {
 		return failOTPRequired
 	}
 	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {

@@ -14,6 +14,7 @@ import (
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/clock"
 	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/storage"
@@ -64,7 +65,10 @@ type Deps struct {
 	Config *config.Config
 	Store  *store.Store
 	Auth   *auth.Auth
-	Log    *slog.Logger
+	// CodeKey keys crypto.HashCode for low-entropy codes (mailed 2FA codes,
+	// OTPs, access codes). Loaded from the data dir, never in the database.
+	CodeKey crypto.CodeKey
+	Log     *slog.Logger
 	Clock  clock.Clock
 	Mailer Mailer
 	// KeepMailer is set when the embedder injected Mailer (tests record

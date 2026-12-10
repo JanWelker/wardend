@@ -61,7 +61,7 @@ func (h *handler) requestOTP(w http.ResponseWriter, r *http.Request) error {
 	}
 	code := crypto.RandomDigits(h.s.emailTokenSize)
 	tf := &model.TwoFactor{ID: crypto.NewUUID(), UserID: u.ID, Type: typeProtectedActions, Enabled: true,
-		Data: protectedData{TokenHash: crypto.HashToken(code), TokenSent: now.Unix()}.json()}
+		Data: protectedData{TokenHash: crypto.HashCode(h.d.CodeKey, crypto.PurposeProtectedAction, code), TokenSent: now.Unix()}.json()}
 	if err := h.d.Store.UpsertTwoFactor(ctx, tf); err != nil {
 		return httpx.Internal(err)
 	}
@@ -138,7 +138,7 @@ func (h *handler) checkProtectedOTP(ctx context.Context, u *model.User, otp stri
 		}
 		return expired
 	}
-	if !crypto.TokenMatchesHash(strings.TrimSpace(otp), p.TokenHash) {
+	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeProtectedAction, strings.TrimSpace(otp), p.TokenHash) {
 		next := p
 		next.Attempts++
 		if _, err := h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, tf.Data, next.json()); err != nil {

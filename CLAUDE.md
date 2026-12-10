@@ -120,7 +120,9 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   notify 0900-0999, mail 1000-1099. Any missing version is applied, in order, at startup.
 - **Tokens.** `d.Auth.Sign(auth.KindX, claims, ttl)` / `d.Auth.Verify(auth.KindX, tok, claims)`
   with a claims struct embedding `auth.Base`. Kinds are declared in `internal/auth/jwt.go`.
-  Stored secrets use `crypto.HashToken` and `crypto.TokenMatchesHash`.
+  Stored secrets use `crypto.HashToken` and `crypto.TokenMatchesHash` only when they are long and
+  server-generated; short or client-chosen codes (mailed digits, OTPs, access codes) use
+  `crypto.HashCode(d.CodeKey, purpose, code)` and `crypto.CodeMatches`.
 - **Hooks** (`d.Hooks`, set from Register, defaults are permissive no-ops):
   `SetTwoFactor` (login 2FA step + `twoFactorEnabled`), `SetProfileOrgs` (profile/sync
   organizations), `SetPolicies` (policy checks, master password policy, revoking memberships

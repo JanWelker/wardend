@@ -58,7 +58,7 @@ func obscureEmail(email string) string {
 // one) and mails it.
 func (h *handler) issueEmailCode(ctx context.Context, tf *model.TwoFactor, ed emailData) error {
 	code := crypto.RandomDigits(h.s.emailTokenSize)
-	ed.TokenHash, ed.TokenSent, ed.Attempts = crypto.HashToken(code), h.d.Now().Unix(), 0
+	ed.TokenHash, ed.TokenSent, ed.Attempts = crypto.HashCode(h.d.CodeKey, crypto.PurposeEmail2FA, code), h.d.Now().Unix(), 0
 	tf.Data = ed.json()
 	if err := h.d.Store.UpsertTwoFactor(ctx, tf); err != nil {
 		return httpx.Internal(err)
@@ -88,7 +88,7 @@ func (h *handler) consumeEmailCode(ctx context.Context, tf *model.TwoFactor, cod
 		_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, next.json())
 		return false, err
 	}
-	if !crypto.TokenMatchesHash(strings.TrimSpace(code), ed.TokenHash) {
+	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmail2FA, strings.TrimSpace(code), ed.TokenHash) {
 		failed := ed
 		failed.Attempts++
 		if failed.Attempts >= h.s.emailAttempts {

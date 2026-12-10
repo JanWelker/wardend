@@ -512,7 +512,7 @@ func (h *handler) postEmailToken(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("Email domain not allowed")
 	}
 	token := crypto.RandomDigits(6)
-	hash := crypto.HashToken(token)
+	hash := crypto.HashCode(h.d.CodeKey, crypto.PurposeEmailChange, token)
 	exp := h.d.Now().Add(h.d.Config.EmailTokenLifetime)
 	u.EmailNew, u.EmailNewToken, u.EmailNewTokenExpiresAt = &newEmail, &hash, &exp
 	if err := h.d.Store.UpdateUser(ctx, u); err != nil {
@@ -553,7 +553,7 @@ func (h *handler) postEmail(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("Email change mismatch")
 	}
 	if u.EmailNewTokenExpiresAt == nil || !h.d.Now().Before(*u.EmailNewTokenExpiresAt) ||
-		!crypto.TokenMatchesHash(strings.TrimSpace(string(req.Token)), *u.EmailNewToken) {
+		!crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmailChange, strings.TrimSpace(string(req.Token)), *u.EmailNewToken) {
 		// One attempt per code: a wrong guess voids it, so the 6 digits
 		// cannot be brute-forced. (Upstream keeps the code until used.)
 		u.EmailNew, u.EmailNewToken, u.EmailNewTokenExpiresAt = nil, nil, nil

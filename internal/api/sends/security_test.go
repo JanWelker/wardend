@@ -208,7 +208,7 @@ func (f *fixture) fileLink(c *testutil.Client, k sendKey, extra map[string]any) 
 	return s["id"].(string), "/api/sends/" + rest
 }
 
-func (f *fixture) get(path string) (int, string) {
+func (f *fixture) get(path string) (status int, body string) {
 	f.t.Helper()
 	r, err := f.srv.Client().Get(f.srv.URL + path)
 	if err != nil {

@@ -50,7 +50,13 @@ func requireFields(f httpx.Form, names ...string) error {
 }
 
 func (h *handler) token(w http.ResponseWriter, r *http.Request) error {
-	f, err := httpx.DecodeForm(w, r, h.d.Config.MaxJSONBody)
+	// Every request is charged to the client IP before its body is read, so
+	// an unlimited stream of requests cannot make the server buffer and
+	// parse bodies first; the grants apply their own limits on top.
+	if !h.d.Limits.Unauth.AllowIP(r) {
+		return tooMany()
+	}
+	f, err := httpx.DecodeForm(w, r, httpx.MaxUnauthBody)
 	if err != nil {
 		return err
 	}

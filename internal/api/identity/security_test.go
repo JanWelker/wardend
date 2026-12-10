@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/config"
@@ -60,6 +61,31 @@ func TestLoginFailuresDoNotLockOutOwner(t *testing.T) {
 	nd.ExtraHeaders.Set("X-Forwarded-For", "198.51.100.8")
 	if st, out := nd.Login(); st != http.StatusOK {
 		t.Fatalf("owner locked out on a new device: %d %v", st, out)
+	}
+}
+
+// M3: the token endpoint charges the client IP before reading the body and
+// unauthenticated bodies are capped far below MaxJSONBody.
+func TestTokenEndpointLimitsBeforeDecoding(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) {
+		c.UnauthRateLimit = config.RateLimit{PerMinute: 1, Burst: 3}
+	})
+	post := func(ct string, body string) int {
+		resp, err := srv.Client().Post(srv.URL+"/identity/connect/token", ct, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	big := "grant_type=password&x=" + strings.Repeat("a", 70<<10)
+	if st := post("application/x-www-form-urlencoded", big); st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("70 KiB token body: %d", st)
+	}
+	post("text/plain", "junk")
+	post("text/plain", "junk")
+	if st := post("text/plain", "junk"); st != http.StatusTooManyRequests {
+		t.Fatalf("undecodable requests not charged to the IP: %d", st)
 	}
 }
 

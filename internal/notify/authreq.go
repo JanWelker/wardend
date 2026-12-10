@@ -100,7 +100,7 @@ type createReq struct {
 func (a *authRequestAPI) create(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var in createReq
-	if err := httpx.DecodeJSON(w, r, a.d.Config.MaxJSONBody, &in); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &in); err != nil {
 		return err
 	}
 	email := store.NormalizeEmail(in.Email)

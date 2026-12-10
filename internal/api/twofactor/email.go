@@ -275,7 +275,7 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		AuthRequestAccessCode   string `json:"authRequestAccessCode"`
 		SsoEmail2FaSessionToken string `json:"ssoEmail2FaSessionToken"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	if !h.s.emailEnabled {

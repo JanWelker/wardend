@@ -613,7 +613,7 @@ func (h *handler) postVerifyEmailToken(w http.ResponseWriter, r *http.Request) e
 		UserID string `json:"userId"`
 		Token  string `json:"token"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	ctx := r.Context()
@@ -639,7 +639,7 @@ func (h *handler) postDeleteRecover(w http.ResponseWriter, r *http.Request) erro
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	if !h.d.Config.MailEnabled() {
@@ -697,7 +697,7 @@ func (h *handler) postDeleteRecoverToken(w http.ResponseWriter, r *http.Request)
 		UserID string `json:"userId"`
 		Token  string `json:"token"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	ctx := r.Context()
@@ -759,7 +759,7 @@ func (h *handler) passwordHint(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Email string `json:"email"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	ctx := r.Context()

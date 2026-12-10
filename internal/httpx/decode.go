@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +11,78 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultMaxBody is used when a limit of 0 is passed.
 const DefaultMaxBody = 4 << 20
+
+// Body limits for unauthenticated endpoints. Anyone can send these requests,
+// so they get far less than Config.MaxJSONBody: the largest legitimate
+// bodies (a login form, a prelogin, an auth request) are a few KiB, a
+// registration with its keys under 16 KiB.
+const (
+	MaxUnauthBody   = 64 << 10  // token, prelogin, hint, auth requests, verification, recover
+	MaxRegisterBody = 256 << 10 // registration (carries encrypted keys)
+)
+
+type bodyTimeoutKey struct{}
+
+// BodyReadTimeout is middleware that bounds how long DecodeJSON and
+// DecodeForm may spend reading a request body: a deadline of d is set on the
+// connection right before the body is read and lifted once it is read. The
+// server's ReadTimeout stays long because streamed uploads (which never go
+// through Decode*) need it; this keeps a client that trickles a small JSON or
+// form body from holding a connection and a buffer for that long. A route
+// that decodes a legitimately large body over slow links opts out with
+// LongBodyRead.
+func BodyReadTimeout(d time.Duration) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if d > 0 {
+				r = r.WithContext(context.WithValue(r.Context(), bodyTimeoutKey{}, d))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// LongBodyRead is route middleware that opts a route out of
+// BodyReadTimeout, so its body may take as long as the server's
+// ReadTimeout (WARDEND_HTTP_READ_TIMEOUT). Use it for routes that decode
+// large bodies with DecodeJSON (imports, key rotation):
+//
+//	a.Handle("POST /api/ciphers/import", h.importCiphers, httpx.LongBodyRead)
+func LongBodyRead(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), bodyTimeoutKey{}, time.Duration(0))))
+	})
+}
+
+// readBody reads at most limit bytes of the body under the BodyReadTimeout
+// deadline, if one is configured for the request. The deadline is lifted
+// only after a complete read: on failure it stays, because net/http tries to
+// drain the unread rest of the body before answering, and that drain must
+// not wait for a client that stopped sending.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	d, _ := r.Context().Value(bodyTimeoutKey{}).(time.Duration)
+	if d <= 0 {
+		return io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	}
+	rc := http.NewResponseController(w)
+	// Not every ResponseWriter supports deadlines (recorders in tests); the
+	// server's ReadTimeout still applies then.
+	if rc.SetReadDeadline(time.Now().Add(d)) != nil {
+		return io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		w.Header().Set("Connection", "close")
+		return b, err
+	}
+	_ = rc.SetReadDeadline(time.Time{})
+	return b, nil
+}
 
 // maxJSONDepth bounds nesting so a small body cannot cause deep recursion.
 const maxJSONDepth = 64
@@ -30,7 +99,7 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) erro
 	if r.ContentLength > limit {
 		return &Error{Status: http.StatusRequestEntityTooLarge, Message: "Request body too large."}
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	body, err := readBody(w, r, limit)
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
@@ -124,9 +193,16 @@ func DecodeForm(w http.ResponseWriter, r *http.Request, limit int64) (Form, erro
 	if ct != "application/x-www-form-urlencoded" {
 		return nil, BadRequest("Expected a form body.")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if r.ContentLength > limit {
+		return nil, &Error{Status: http.StatusRequestEntityTooLarge, Message: "Request body too large."}
+	}
+	body, err := readBody(w, r, limit)
 	if err != nil {
-		return nil, &Error{Status: http.StatusRequestEntityTooLarge, Message: "Request body too large.", Err: err}
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return nil, &Error{Status: http.StatusRequestEntityTooLarge, Message: "Request body too large.", Err: err}
+		}
+		return nil, BadRequest("Could not read request body.").WithErr(err)
 	}
 	// Parse pairs in body order so that "first occurrence wins" is
 	// deterministic even when differently spelled keys normalize to the same

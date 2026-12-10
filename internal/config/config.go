@@ -134,8 +134,11 @@ type Config struct {
 
 	HTTPReadHeaderTimeout time.Duration
 	HTTPReadTimeout       time.Duration
-	HTTPIdleTimeout       time.Duration
-	HTTPMaxHeaderBytes    int
+	// HTTPBodyReadTimeout bounds reading a JSON or form body (httpx.BodyReadTimeout);
+	// streamed uploads keep HTTPReadTimeout.
+	HTTPBodyReadTimeout time.Duration
+	HTTPIdleTimeout     time.Duration
+	HTTPMaxHeaderBytes  int
 }
 
 // MailEnabled reports whether SMTP is configured.
@@ -304,6 +307,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 
 	c.HTTPReadHeaderTimeout = r.Duration("WARDEND_HTTP_READ_HEADER_TIMEOUT", 10*time.Second, time.Second, 5*time.Minute)
 	c.HTTPReadTimeout = r.Duration("WARDEND_HTTP_READ_TIMEOUT", 10*time.Minute, 10*time.Second, 24*time.Hour)
+	c.HTTPBodyReadTimeout = r.Duration("WARDEND_HTTP_BODY_READ_TIMEOUT", 30*time.Second, time.Second, time.Hour)
 	c.HTTPIdleTimeout = r.Duration("WARDEND_HTTP_IDLE_TIMEOUT", 2*time.Minute, time.Second, time.Hour)
 	c.HTTPMaxHeaderBytes = r.Int("WARDEND_HTTP_MAX_HEADER_BYTES", 64<<10, 4<<10, 1<<20)
 

@@ -74,7 +74,7 @@ func unknownKDFs(defIter int) []accounts.KDF {
 
 func (h *handler) prelogin(w http.ResponseWriter, r *http.Request) error {
 	var req preloginReq
-	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	email := store.NormalizeEmail(req.Email)
@@ -126,7 +126,7 @@ func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	d := h.d
 	var req sendVerificationReq
-	if err := httpx.DecodeJSON(w, r, d.Config.MaxJSONBody, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	email := store.NormalizeEmail(req.Email)
@@ -182,7 +182,7 @@ type emailClickedReq struct {
 
 func (h *handler) verificationEmailClicked(w http.ResponseWriter, r *http.Request) error {
 	var req emailClickedReq
-	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	expired := httpx.BadRequest("Expired link. Please restart registration or try logging in. You may already have an account")
@@ -278,7 +278,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 	ctx := r.Context()
 	d := h.d
 	var req registerReq
-	if err := httpx.DecodeJSON(w, r, d.Config.MaxJSONBody, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxRegisterBody, &req); err != nil {
 		return err
 	}
 	email := store.NormalizeEmail(req.Email)

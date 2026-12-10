@@ -348,7 +348,7 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 		MasterPasswordHash string `json:"masterPasswordHash"`
 		RecoveryCode       string `json:"recoveryCode"`
 	}
-	if err := h.decode(w, r, &req); err != nil {
+	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
 	}
 	const msg = "Username, password or recovery code is incorrect. Try again."

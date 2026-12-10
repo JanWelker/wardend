@@ -183,6 +183,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	s.Handler = httpx.Chain(h,
 		httpx.Recover(log),
 		httpx.NewIPResolver(cfg.TrustedProxies, cfg.ClientIPHeader).Middleware(),
+		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
 		httpx.Logging(log),
 		httpx.SecurityHeaders(httpx.HeaderOptions{
 			HTTPS:                  cfg.IsHTTPS(),

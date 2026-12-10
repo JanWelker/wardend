@@ -112,6 +112,7 @@ the proxy and shares one bucket.
 | `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
 | `WARDEND_HTTP_READ_TIMEOUT` | `10m` | Time allowed to read a whole request, including uploads (10s to 24h). |
+| `WARDEND_HTTP_BODY_READ_TIMEOUT` | `30s` | Time allowed to read a JSON or form request body (1s to 1h). Streamed uploads (attachments, file sends) and routes that opt out keep `WARDEND_HTTP_READ_TIMEOUT`. Unauthenticated endpoints also accept at most 64 KiB (256 KiB for registration), whatever `WARDEND_MAX_JSON_BODY` says. |
 | `WARDEND_HTTP_IDLE_TIMEOUT` | `2m` | Keep-alive idle timeout (1s to 1h). |
 | `WARDEND_HTTP_MAX_HEADER_BYTES` | `65536` | Largest request header block (4096 to 1048576). |
 

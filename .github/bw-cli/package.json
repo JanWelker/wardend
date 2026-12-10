@@ -4,5 +4,8 @@
   "description": "Pins the official Bitwarden CLI that the e2e job drives, with a lockfile (renovate bumps it).",
   "dependencies": {
     "@bitwarden/cli": "2026.11.1"
+  },
+  "overrides": {
+    "multer": "2.5.0"
   }
 }

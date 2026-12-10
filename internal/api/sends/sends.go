@@ -6,8 +6,9 @@
 // Differences from upstream, all towards stricter behaviour:
 //   - the stored password hash is never returned to the owner (a placeholder
 //     marks "has a password");
-//   - wrong send passwords and wrong email codes are rate limited per send,
-//     not only per IP, and codes are stored hashed and are single use;
+//   - send password and email code attempts are rate limited per send
+//     (charged before the check, so parallel guesses are limited too), not
+//     only per IP, and codes are stored hashed and are single use;
 //   - the access counter is incremented by one SQL statement that also
 //     re-checks max access count, expiry, deletion date and disabled, so
 //     parallel requests cannot exceed the limit;
@@ -28,6 +29,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/storage"
@@ -54,16 +56,28 @@ const (
 
 type handler struct {
 	d *app.Deps
-	// failures charges wrong passwords / codes per send. Only failures are
-	// charged, so legitimate recipients are not slowed down.
-	failures *httpx.Limiter
+	// passwords and otps charge every password / email code attempt per
+	// send (otps per send and address). Each is its own limiter instance with
+	// its own key bound, so floods of other limited keys (IPs, logins) cannot
+	// evict their buckets, and buckets are only created for existing,
+	// protected sends.
+	passwords, otps *httpx.Limiter
 	// locks serialise uploads of one send.
 	locks keyedMutex
 }
 
 // Register adds the sends routes and installs its hooks.
 func Register(r *httpx.Router, d *app.Deps) error {
-	h := &handler{d: d, failures: httpx.NewLimiter(3, 5, d.Config.RateLimitMaxKeys, d.Clock.Now)}
+	cr := config.NewReader(d.Config.Lookup)
+	perMinute := cr.Int("WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE", 3, 1, 1000)
+	burst := cr.Int("WARDEND_SEND_ACCESS_ATTEMPTS_BURST", 5, 1, 1000)
+	if err := cr.Err(); err != nil {
+		return err
+	}
+	h := &handler{d: d,
+		passwords: httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		otps:      httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+	}
 	a := r.With(d.RequireAuth())
 	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))
 	sendTok := unauth.With(h.requireSendAccess)

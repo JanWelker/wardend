@@ -70,9 +70,11 @@ type credentials struct {
 	otp      string
 }
 
-// authorize checks the send's protection against cred. Wrong passwords and
-// wrong codes are charged to a per-send limiter and refused outright once it
-// runs dry, so a short password cannot be guessed at line speed.
+// authorize checks the send's protection against cred. Every password or
+// code attempt is charged to a per-send limiter before it is checked and
+// refused outright once the limiter runs dry, so a short password cannot be
+// guessed at line speed, not even with parallel requests. Successful
+// attempts are charged too (the limiter has no refund).
 func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials, allowEmail bool) failKind {
 	if s.AuthType == authEmail {
 		if !allowEmail || s.Emails == nil || *s.Emails == "" || !h.d.Config.MailEnabled() {
@@ -83,15 +85,18 @@ func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials
 	if len(s.PasswordHash) == 0 {
 		return failNone
 	}
-	key := "send:" + s.ID
-	if h.failures.Blocked(key) {
+	if h.passwords.Blocked(s.ID) {
 		return failRateLimited
 	}
 	if cred.password == nil {
 		return failPasswordRequired
 	}
+	// Charge the attempt before the (slow) check, so parallel guesses cannot
+	// all pass an empty-bucket check before the first failure is charged.
+	if !h.passwords.Allow(s.ID) {
+		return failRateLimited
+	}
 	if !checkPassword(s, *cred.password) {
-		h.failures.Allow(key)
 		return failPasswordInvalid
 	}
 	return failNone
@@ -127,13 +132,13 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 		}
 		return failOTPRequired
 	}
-	key := "sendotp:" + s.ID + ":" + email
-	if h.failures.Blocked(key) {
+	// Charged before the check, like passwords; only listed addresses of an
+	// existing email-protected send get a bucket.
+	if !h.otps.Allow(s.ID + ":" + email) {
 		return failRateLimited
 	}
 	cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
 	if err != nil || !now.Before(cur.ExpirationDate) || !crypto.TokenMatchesHash(strings.TrimSpace(cred.otp), cur.CodeHash) {
-		h.failures.Allow(key)
 		return failOTPRequired
 	}
 	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {

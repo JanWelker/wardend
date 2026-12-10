@@ -40,13 +40,26 @@ func memberArgs(m *model.Membership) []any {
 }
 
 // CreateMembership inserts m. ErrConflict when the user is already a member.
+// Direct collection assignments left over from an earlier membership of the
+// same user in the same organization (users_collections is keyed by user, not
+// by membership) are removed first, so a new membership never silently
+// inherits stale grants. Callers add the new assignments afterwards.
 func (s *Store) CreateMembership(ctx context.Context, m *model.Membership) error {
-	_, err := s.exec(ctx, `INSERT INTO users_organizations (`+memberCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, memberArgs(m)...)
-	if err != nil {
-		return fmt.Errorf("create membership: %w", err)
-	}
-	return nil
+	return s.Tx(ctx, func(tx *Store) error {
+		if _, err := tx.exec(ctx, `DELETE FROM users_collections WHERE user_uuid=? AND collection_uuid IN
+			(SELECT uuid FROM collections WHERE org_uuid=?)
+			AND NOT EXISTS (SELECT 1 FROM users_organizations WHERE user_uuid=? AND org_uuid=?)`,
+			m.UserID, m.OrgID, m.UserID, m.OrgID); err != nil {
+			// The NOT EXISTS keeps a live member's grants when the insert below
+			// fails with ErrConflict inside a caller's transaction.
+			return fmt.Errorf("clear stale collection assignments: %w", err)
+		}
+		if _, err := tx.exec(ctx, `INSERT INTO users_organizations (`+memberCols+`)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, memberArgs(m)...); err != nil {
+			return fmt.Errorf("create membership: %w", err)
+		}
+		return nil
+	})
 }
 
 // UpdateMembership writes every column of m except the ids. The row is

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,19 +33,83 @@ func (s *Store) CreateEmergencyAccess(ctx context.Context, e *model.EmergencyAcc
 	return nil
 }
 
-// SaveEmergencyAccessIf writes every mutable column of e, but only while the
-// row is still in fromStatus. It reports whether the row was changed, so two
-// concurrent transitions (grantor rejects while the timeout job approves)
-// cannot both win. Callers set e.UpdatedAt.
-func (s *Store) SaveEmergencyAccessIf(ctx context.Context, e *model.EmergencyAccess, fromStatus int) (bool, error) {
-	n, err := s.exec(ctx, `UPDATE emergency_access SET grantee_uuid=?, email=?, key_encrypted=?, atype=?, status=?,
-		wait_time_days=?, recovery_initiated_at=?, last_notification_at=?, updated_at=? WHERE uuid=? AND status=?`,
-		e.GranteeID, e.Email, e.KeyEncrypted, e.Type, e.Status, e.WaitTimeDays, ntv(e.RecoveryInitiatedAt),
-		ntv(e.LastNotificationAt), tv(e.UpdatedAt), e.ID, fromStatus)
-	if err != nil {
-		return false, fmt.Errorf("save emergency access: %w", err)
+// Emergency access state transitions. Each one is a single narrow UPDATE that
+// writes only the columns the transition changes and is guarded by the
+// expected status plus every field the caller's decision was based on, so a
+// stale in-memory row can never write back old values (a reverted type
+// downgrade or an old recovery_initiated_at). RETURNING yields the row as it
+// is now; ErrNotFound means the guard did not match (the state moved on).
+
+func (s *Store) emergencyTransition(ctx context.Context, query string, args ...any) (*model.EmergencyAccess, error) {
+	e, err := scanEmergency(s.q.QueryRowContext(ctx, query+` RETURNING `+emergencyCols, args...))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, fmt.Errorf("emergency access transition: %w", err)
 	}
-	return n == 1, nil
+	return e, err
+}
+
+// UpdateEmergencySettings is the grantor's edit of the access type and wait
+// time while the row is still in fromStatus. key replaces key_encrypted when
+// not nil.
+func (s *Store) UpdateEmergencySettings(ctx context.Context, id, grantorID string, fromStatus, typ, waitDays int, key *string, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET atype=?, wait_time_days=?,
+		key_encrypted=COALESCE(?, key_encrypted), updated_at=? WHERE uuid=? AND grantor_uuid=? AND status=?`,
+		typ, waitDays, key, tv(now), id, grantorID, fromStatus)
+}
+
+// LinkEmergencyGrantee moves an invitation still addressed to email to
+// Accepted (status 0 -> 1) for granteeID.
+func (s *Store) LinkEmergencyGrantee(ctx context.Context, id, email, granteeID string, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET grantee_uuid=?, email=NULL, status=1, updated_at=?
+		WHERE uuid=? AND status=0 AND grantee_uuid IS NULL AND email=?`, granteeID, tv(now), id, NormalizeEmail(email))
+}
+
+// ConfirmEmergencyAccess stores the grantee's encrypted key (status 1 -> 2).
+func (s *Store) ConfirmEmergencyAccess(ctx context.Context, id, grantorID, granteeID, key string, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=2, key_encrypted=?, email=NULL, updated_at=?
+		WHERE uuid=? AND grantor_uuid=? AND grantee_uuid=? AND status=1`, key, tv(now), id, grantorID, granteeID)
+}
+
+// InitiateEmergencyRecovery starts the wait time (status 2 -> 3).
+func (s *Store) InitiateEmergencyRecovery(ctx context.Context, id, granteeID string, minWait, maxWait int, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=3, recovery_initiated_at=?,
+		last_notification_at=?, updated_at=? WHERE uuid=? AND grantee_uuid=? AND status=2
+		AND wait_time_days BETWEEN ? AND ?`, tv(now), tv(now), tv(now), id, granteeID, minWait, maxWait)
+}
+
+// ApproveEmergencyRecovery is the grantor's approval (status 3 -> 4).
+func (s *Store) ApproveEmergencyRecovery(ctx context.Context, id, grantorID string, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=4, updated_at=?
+		WHERE uuid=? AND grantor_uuid=? AND status=3 AND grantee_uuid IS NOT NULL`, tv(now), id, grantorID)
+}
+
+// RejectEmergencyRecovery sends an initiated or approved recovery back to
+// Confirmed with a clean slate (status 3/4 -> 2).
+func (s *Store) RejectEmergencyRecovery(ctx context.Context, id, grantorID string, fromStatus int, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=2, recovery_initiated_at=NULL,
+		last_notification_at=NULL, updated_at=? WHERE uuid=? AND grantor_uuid=? AND status=? AND status IN (3,4)`,
+		tv(now), id, grantorID, fromStatus)
+}
+
+// ApproveEmergencyTimedOut is the timeout job's approval (status 3 -> 4). The
+// deadline is evaluated in SQL against the current row, and the access type,
+// wait time and grantee the job looked at must still match, so a request that
+// was rejected and initiated again, or downgraded meanwhile, is left alone.
+// Timestamps are fixed-width UTC text (TimeFormat), which julianday parses.
+func (s *Store) ApproveEmergencyTimedOut(ctx context.Context, id, granteeID string, typ, waitDays int, now time.Time) (*model.EmergencyAccess, error) {
+	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=4, updated_at=?
+		WHERE uuid=? AND status=3 AND grantee_uuid=? AND atype=? AND wait_time_days=?
+		AND julianday(recovery_initiated_at) IS NOT NULL
+		AND julianday(recovery_initiated_at) + wait_time_days <= julianday(?)`,
+		tv(now), id, granteeID, typ, waitDays, tv(now))
+}
+
+// GetEmergencyTakeoverGrant returns the row only while it is an approved
+// takeover for granteeID; used inside the takeover transaction to re-check
+// the decision.
+func (s *Store) GetEmergencyTakeoverGrant(ctx context.Context, id, granteeID string, approved, takeover int) (*model.EmergencyAccess, error) {
+	return scanEmergency(s.q.QueryRowContext(ctx, `SELECT `+emergencyCols+` FROM emergency_access
+		WHERE uuid=? AND grantee_uuid=? AND status=? AND atype=?`, id, granteeID, approved, takeover))
 }
 
 // SetEmergencyLastNotification records the reminder date of a recovery that is
@@ -123,8 +188,23 @@ func (s *Store) DeleteTwoFactorOfUser(ctx context.Context, userID string) error 
 }
 
 // DeleteNonOwnerMemberships removes the user from every organization where
-// they are not an owner, in any membership state.
+// they are not an owner, in any membership state. Each membership goes through
+// DeleteMembership so its direct collection assignments go too (group
+// assignments cascade); all in one transaction.
 func (s *Store) DeleteNonOwnerMemberships(ctx context.Context, userID string) error {
-	_, err := s.exec(ctx, `DELETE FROM users_organizations WHERE user_uuid=? AND atype<>?`, userID, model.MembershipOwner)
-	return err
+	return s.Tx(ctx, func(tx *Store) error {
+		list, err := tx.ListUserMemberships(ctx, userID)
+		if err != nil {
+			return err
+		}
+		for _, m := range list {
+			if m.Type == model.MembershipOwner {
+				continue
+			}
+			if err := tx.DeleteMembership(ctx, m.ID, m.OrgID); err != nil {
+				return fmt.Errorf("delete non-owner membership: %w", err)
+			}
+		}
+		return nil
+	})
 }

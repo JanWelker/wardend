@@ -17,6 +17,7 @@ type HubOptions struct {
 	MaxConns        int           // all connections (authenticated + anonymous)
 	MaxPerUser      int           // authenticated connections per user; the oldest is evicted
 	MaxAnonPerIP    int           // anonymous connections per client IP
+	MaxAnon         int           // all anonymous connections; 0 means MaxConns/10 (at least 1)
 	SendQueue       int           // frames queued per connection before it is dropped
 	PingInterval    time.Duration // SignalR ping to the client
 	ClientTimeout   time.Duration // close when nothing was received for this long
@@ -43,15 +44,16 @@ type Hub struct {
 	next  app.Notifier // the notifier that was replaced; still told about everything
 	clock func() time.Time
 
-	mu     sync.Mutex
-	closed bool
-	total  int
-	users  map[string][]*conn        // user id -> connections, oldest first
-	anon   map[string]map[*conn]bool // auth request id -> connections
-	perIP  map[string]int            // anonymous connections per client IP key
-	wg     sync.WaitGroup
-	ctx    context.Context
-	cancel context.CancelFunc
+	mu        sync.Mutex
+	closed    bool
+	total     int
+	users     map[string][]*conn        // user id -> connections, oldest first
+	anon      map[string]map[*conn]bool // auth request id -> connections
+	perIP     map[string]int            // anonymous connections per client IP key
+	anonTotal int                       // anonymous connections
+	wg        sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 // NewHub returns a hub. next may be nil.
@@ -151,6 +153,13 @@ func (h *Hub) removeUser(c *conn) {
 	h.wg.Done()
 }
 
+func (h *Hub) maxAnon() int {
+	if h.opt.MaxAnon > 0 {
+		return h.opt.MaxAnon
+	}
+	return max(1, h.opt.MaxConns/10)
+}
+
 // addAnon registers an anonymous connection for an auth request id.
 func (h *Hub) addAnon(c *conn) error {
 	h.mu.Lock()
@@ -158,7 +167,9 @@ func (h *Hub) addAnon(c *conn) error {
 	if h.closed {
 		return errHubClosed
 	}
-	if h.total >= h.opt.MaxConns || h.perIP[c.ipKey] >= h.opt.MaxAnonPerIP {
+	// Anonymous connections get their own share of the total, so
+	// unauthenticated clients cannot take every slot from logged-in users.
+	if h.total >= h.opt.MaxConns || h.anonTotal >= h.maxAnon() || h.perIP[c.ipKey] >= h.opt.MaxAnonPerIP {
 		return errTooMany
 	}
 	if h.anon[c.reqID] == nil {
@@ -166,6 +177,7 @@ func (h *Hub) addAnon(c *conn) error {
 	}
 	h.anon[c.reqID][c] = true
 	h.perIP[c.ipKey]++
+	h.anonTotal++
 	h.total++
 	h.wg.Add(1)
 	return nil
@@ -180,6 +192,7 @@ func (h *Hub) removeAnon(c *conn) {
 			delete(h.anon, c.reqID)
 		}
 		h.perIP[c.ipKey]--
+		h.anonTotal--
 		if h.perIP[c.ipKey] <= 0 {
 			delete(h.perIP, c.ipKey)
 		}

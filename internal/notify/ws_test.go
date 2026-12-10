@@ -13,6 +13,7 @@ import (
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/notify"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
@@ -444,7 +445,8 @@ func TestHubConnectionLimits(t *testing.T) {
 func TestAnonymousHub(t *testing.T) {
 	srv := testutil.NewServer(t, withEnv(map[string]string{"WARDEND_WS_MAX_ANONYMOUS_PER_IP": "2"}))
 	hub := hubOf(t, srv)
-	id := crypto.NewUUID()
+	owner := srv.NewUser("owner@example.com")
+	id := pendingAuthRequest(t, srv, owner.UserID)
 
 	// Not a UUID: refused.
 	if _, status, err := dialRaw(srv, "/notifications/anonymous-hub?Token=../../x", nil); err == nil || status != http.StatusBadRequest {
@@ -458,7 +460,7 @@ func TestAnonymousHub(t *testing.T) {
 		handshake(t, ws)
 		return ws
 	}
-	otherID := crypto.NewUUID()
+	otherID := pendingAuthRequest(t, srv, owner.UserID)
 	a, other := dialAnon(id), dialAnon(otherID)
 	defer a.CloseNow()
 	defer other.CloseNow()
@@ -478,7 +480,7 @@ func TestAnonymousHub(t *testing.T) {
 	expectFirstID(t, other, otherID)
 
 	// Per-IP limit (2).
-	ws, _, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+crypto.NewUUID(), nil)
+	ws, _, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+pendingAuthRequest(t, srv, owner.UserID), nil)
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -488,6 +490,60 @@ func TestAnonymousHub(t *testing.T) {
 	}
 	a.CloseNow()
 	other.CloseNow()
+	waitFor(t, func() bool { return hub.Conns() == 0 })
+}
+
+// pendingAuthRequest stores a fresh auth request of userID and returns its id.
+func pendingAuthRequest(t *testing.T, srv *testutil.Server, userID string) string {
+	t.Helper()
+	id := crypto.NewUUID()
+	err := srv.Deps.Store.CreateAuthRequest(t.Context(), &model.AuthRequest{
+		ID: id, UserID: userID, RequestDeviceIdentifier: crypto.NewUUID(), RequestIP: "127.0.0.1",
+		AccessCodeHash: "x", PublicKey: "k", CreationDate: srv.Clock.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// L7: the anonymous hub only accepts ids of pending, unexpired auth
+// requests, and anonymous connections have their own cap below the total.
+func TestAnonymousHubRequiresPendingRequest(t *testing.T) {
+	srv := testutil.NewServer(t, withEnv(map[string]string{
+		"WARDEND_WS_MAX_CONNECTIONS": "20", "WARDEND_WS_MAX_ANONYMOUS": "1",
+	}))
+	hub := hubOf(t, srv)
+	owner := srv.NewUser("owner@example.com")
+	if _, st, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+crypto.NewUUID(), nil); err == nil || st != http.StatusBadRequest {
+		t.Fatalf("unknown auth request id: %d %v", st, err)
+	}
+	old := pendingAuthRequest(t, srv, owner.UserID)
+	srv.Clock.Advance(16 * time.Minute)
+	if _, st, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+old, nil); err == nil || st != http.StatusBadRequest {
+		t.Fatalf("expired auth request id: %d %v", st, err)
+	}
+	first, _, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+pendingAuthRequest(t, srv, owner.UserID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.CloseNow()
+	handshake(t, first)
+	// The anonymous share (1) is full although the total (20) is not.
+	ws, _, err := dialRaw(srv, "/notifications/anonymous-hub?Token="+pendingAuthRequest(t, srv, owner.UserID), nil)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, _, err := ws.Read(ctx); err == nil {
+			t.Fatal("anonymous connection beyond WARDEND_WS_MAX_ANONYMOUS stayed open")
+		}
+	}
+	// Authenticated users still get in.
+	alice := login(t, srv, "alice@example.com")
+	aws := dial(t, srv, alice.AccessToken)
+	defer aws.CloseNow()
+	first.CloseNow()
+	aws.CloseNow()
 	waitFor(t, func() bool { return hub.Conns() == 0 })
 }
 

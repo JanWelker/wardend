@@ -194,6 +194,7 @@ these paths.
 | `WARDEND_WEBSOCKET_ENABLED` | `true` | Enable the notification hub. Clients fall back to polling when off. |
 | `WARDEND_WS_MAX_CONNECTIONS` | `10000` | Total connections (1 to 1000000). |
 | `WARDEND_WS_MAX_CONNECTIONS_PER_USER` | `20` | Connections per user (1 to 1000). |
+| `WARDEND_WS_MAX_ANONYMOUS` | 10% of `WARDEND_WS_MAX_CONNECTIONS` | Unauthenticated connections in total (1 to `WARDEND_WS_MAX_CONNECTIONS`), so devices waiting for a login approval cannot take the slots of logged-in users. Such a connection is accepted only for a pending, unexpired login-with-device request. |
 | `WARDEND_WS_MAX_ANONYMOUS_PER_IP` | `25` | Unauthenticated connections per client IP (1 to 1000). |
 | `WARDEND_WS_SEND_QUEUE` | `64` | Queued frames per connection before a slow client is dropped (1 to 10000). |
 | `WARDEND_WS_REVALIDATE_INTERVAL` | `2m` | How often a connection's access token is rechecked (1s to 1h). |

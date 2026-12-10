@@ -68,6 +68,22 @@ func SetPassword(cfg *config.Config, u *model.User, clientHash string) {
 	u.PasswordHash = crypto.HashPassword(clientHash, u.Salt, u.PasswordIterations)
 }
 
+// CheckPasswordLimited is CheckPassword for authenticated endpoints: the
+// hashing runs under the user's budget and the global concurrency cap
+// (Limiters.HashSlot). It answers 429 when over budget and the generic
+// "Invalid password" error on a mismatch.
+func CheckPasswordLimited(ctx context.Context, d *app.Deps, u *model.User, clientHash string) error {
+	release, err := d.Limits.HashSlot(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !u.HasMasterPassword() || !CheckPassword(u, clientHash) {
+		return httpx.BadRequest("Invalid password")
+	}
+	return nil
+}
+
 // CheckPassword verifies clientHash against the user's stored hash.
 func CheckPassword(u *model.User, clientHash string) bool {
 	return crypto.VerifyPassword(clientHash, u.Salt, u.PasswordHash, u.PasswordIterations)
@@ -82,10 +98,7 @@ func CheckPassword(u *model.User, clientHash string) bool {
 func CheckSecret(ctx context.Context, d *app.Deps, u *model.User, masterPasswordHash, otp string) error {
 	switch {
 	case masterPasswordHash != "":
-		if !u.HasMasterPassword() || !CheckPassword(u, masterPasswordHash) {
-			return httpx.BadRequest("Invalid password")
-		}
-		return nil
+		return CheckPasswordLimited(ctx, d, u, masterPasswordHash)
 	case strings.TrimSpace(otp) != "":
 		if u.HasMasterPassword() {
 			return httpx.BadRequest("Invalid password")

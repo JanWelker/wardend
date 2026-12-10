@@ -237,7 +237,12 @@ func (h *handler) verifySecret(ctx context.Context, u *model.User, sd secretData
 	ok := false
 	switch {
 	case sd.MasterPasswordHash != "":
-		ok = u.HasMasterPassword() && accounts.CheckPassword(u, sd.MasterPasswordHash)
+		err := accounts.CheckPasswordLimited(ctx, h.d, u, sd.MasterPasswordHash)
+		var he *httpx.Error
+		if errors.As(err, &he) && he.Status == http.StatusTooManyRequests {
+			return err
+		}
+		ok = err == nil
 	case sd.OTP != "":
 		// Only accounts without a master password may use the OTP instead.
 		ok = !u.HasMasterPassword() && h.checkProtectedOTP(ctx, u, sd.OTP, true) == nil

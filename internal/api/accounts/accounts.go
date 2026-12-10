@@ -346,8 +346,8 @@ func (h *handler) postPassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u, dev := auth.User(ctx), auth.Device(ctx)
-	if !CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
+	if err := CheckPasswordLimited(ctx, h.d, u, req.MasterPasswordHash); err != nil {
+		return err
 	}
 	var newHash, newKey string
 	switch {
@@ -395,8 +395,8 @@ func (h *handler) postKDF(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u, dev := auth.User(ctx), auth.Device(ctx)
-	if !CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
+	if err := CheckPasswordLimited(ctx, h.d, u, req.MasterPasswordHash); err != nil {
+		return err
 	}
 	if req.AuthenticationData == nil || req.UnlockData == nil {
 		return httpx.BadRequest("Invalid request!")
@@ -470,8 +470,8 @@ func (h *handler) verifyPassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
-	if !CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
+	if err := CheckPasswordLimited(ctx, h.d, u, req.MasterPasswordHash); err != nil {
+		return err
 	}
 	UpgradePasswordIterations(ctx, h.d, u, req.MasterPasswordHash)
 	return httpx.JSON(w, MasterPasswordPolicy(ctx, h.d, u))
@@ -492,8 +492,8 @@ func (h *handler) postEmailToken(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
-	if !CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
+	if err := CheckPasswordLimited(ctx, h.d, u, req.MasterPasswordHash); err != nil {
+		return err
 	}
 	newEmail := store.NormalizeEmail(req.NewEmail)
 	if !ValidEmail(newEmail) {
@@ -543,8 +543,8 @@ func (h *handler) postEmail(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u, dev := auth.User(ctx), auth.Device(ctx)
-	if !CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
+	if err := CheckPasswordLimited(ctx, h.d, u, req.MasterPasswordHash); err != nil {
+		return err
 	}
 	newEmail := store.NormalizeEmail(req.NewEmail)
 	if u.EmailNew == nil || u.EmailNewToken == nil {

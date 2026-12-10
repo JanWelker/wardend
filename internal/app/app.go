@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/auth"
@@ -53,6 +54,31 @@ type Limiters struct {
 	// Deps.MailUniformly).
 	MailRecipient *httpx.Limiter
 	MailUnauth    *httpx.Limiter
+	// PasswordHash bounds server-side master password hashing (PBKDF2 with
+	// the server iteration count) on authenticated endpoints, per user;
+	// hashSlots bounds how many such hashes run at once. Use HashSlot.
+	PasswordHash *httpx.Limiter
+	hashSlots    chan struct{}
+}
+
+// HashSlot must be taken before an authenticated endpoint hashes a
+// submitted master password hash: a stolen access token could otherwise
+// make the server run PBKDF2 at full CPU in a loop. It charges the user's
+// budget, then waits (bounded by ctx) for one of the global slots. Call
+// release when the hashing is done.
+func (l *Limiters) HashSlot(ctx context.Context, userID string) (release func(), err error) {
+	if l.PasswordHash != nil && !l.PasswordHash.Allow("hash:"+userID) {
+		return nil, httpx.TooManyRequests()
+	}
+	if l.hashSlots == nil {
+		return func() {}, nil
+	}
+	select {
+	case l.hashSlots <- struct{}{}:
+		return func() { <-l.hashSlots }, nil
+	case <-ctx.Done():
+		return nil, httpx.TooManyRequests()
+	}
 }
 
 // NewLimiters builds the limiters from config.
@@ -72,6 +98,9 @@ func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 		TwoFactor:            mk(cfg.TwoFactorRateLimit),
 		MailRecipient:        perHour(cfg.MailPerRecipientPerHour),
 		MailUnauth:           perHour(cfg.MailUnauthPerHour),
+		// Legitimate use is a few password confirmations per minute.
+		PasswordHash: httpx.NewLimiter(10, 20, cfg.RateLimitMaxKeys, clk.Now),
+		hashSlots:    make(chan struct{}, max(2, runtime.GOMAXPROCS(0))),
 	}
 }
 

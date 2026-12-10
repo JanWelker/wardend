@@ -121,6 +121,24 @@ func (h *handler) signupAllowed(ctx context.Context, email string) (bool, error)
 	return d.Hooks.RegistrationAllowed(ctx, email)
 }
 
+// registrationPossible mirrors the checks of the registration transaction
+// without writing: false when email belongs to an account with a master
+// password, or when nothing (org or emergency invitation, admin invitation,
+// signup rules) lets it register.
+func (h *handler) registrationPossible(ctx context.Context, email string, info app.RegistrationInfo) (bool, error) {
+	existing, err := h.d.Store.GetUserByEmail(ctx, email)
+	switch {
+	case err == nil && existing.HasMasterPassword():
+		return false, nil
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		return false, err
+	}
+	if info.OrgMemberID != "" || info.EmergencyAccessID != "" {
+		return true, nil
+	}
+	return h.signupAllowed(ctx, email)
+}
+
 func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	d := h.d
@@ -360,7 +378,15 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 	isNew := false
 	// Hash before the transaction: the transaction holds SQLite's write lock,
 	// and an unauthenticated caller must not be able to hold it for the
-	// length of a PBKDF2 run.
+	// length of a PBKDF2 run. A read-only pre-check first refuses what the
+	// transaction would refuse anyway, so a request that cannot register
+	// (account exists, signups closed) costs no PBKDF2 run. The transaction
+	// below stays the authority.
+	if ok, err := h.registrationPossible(ctx, email, info); err != nil {
+		return httpx.Internal(err)
+	} else if !ok {
+		return notAllowed
+	}
 	pw := &model.User{}
 	accounts.SetPassword(d.Config, pw, data.hash)
 	err = d.Store.Tx(ctx, func(tx *store.Store) error {

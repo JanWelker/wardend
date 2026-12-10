@@ -1,6 +1,7 @@
 package accounts_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -41,6 +42,32 @@ func TestAPIKeyDroppedWithSessions(t *testing.T) {
 	changePassword(t, b, "a brand new password")
 	if st := apiLogin(b, key); st != http.StatusBadRequest {
 		t.Fatalf("API key survived a password change: %d", st)
+	}
+}
+
+// L8: with a stolen access token, endpoints that check the master password
+// must not be a free PBKDF2 loop: the user's budget runs out.
+func TestPasswordCheckBudget(t *testing.T) {
+	srv := testutil.NewServer(t)
+	a := srv.NewUser("a@example.com")
+	limited := false
+	for i := range 40 {
+		st := a.PostJSON("/api/accounts/verify-password", map[string]any{"masterPasswordHash": fmt.Sprint("wrong", i)}, nil)
+		if st == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+		if st != http.StatusBadRequest {
+			t.Fatalf("wrong password: %d", st)
+		}
+	}
+	if !limited {
+		t.Fatal("40 password checks in a row were not limited")
+	}
+	// Other users are not affected.
+	b := srv.NewUser("b@example.com")
+	if st := b.PostJSON("/api/accounts/verify-password", map[string]any{"masterPasswordHash": b.PasswordHash()}, nil); st != http.StatusOK {
+		t.Fatalf("other user: %d", st)
 	}
 }
 

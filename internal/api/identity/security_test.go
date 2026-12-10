@@ -115,6 +115,32 @@ func TestSendVerificationEmailUniform(t *testing.T) {
 	}
 }
 
+// L8: registration that cannot succeed (existing account, signups closed)
+// is refused before the server runs PBKDF2 over the submitted hash.
+func TestRegisterRefusedBeforeHashing(t *testing.T) {
+	srv := testutil.NewServer(t)
+	c := srv.NewClient("taken@example.com")
+	var tok string
+	if st := c.PostJSON("/identity/accounts/register/send-verification-email",
+		map[string]any{"email": c.Email}, &tok); st != http.StatusOK {
+		t.Fatalf("send-verification-email %d", st)
+	}
+	c.MustRegister()
+
+	srv.Config.PasswordIterations = 5_000_000
+	start := time.Now()
+	crypto.HashPassword("x", crypto.NewPasswordSalt(), srv.Config.PasswordIterations)
+	oneHash := time.Since(start)
+
+	start = time.Now()
+	if st := c.PostJSON("/identity/accounts/register/finish", c.RegisterBody(tok), nil); st != http.StatusBadRequest {
+		t.Fatalf("register over an existing account: %d", st)
+	}
+	if took := time.Since(start); took > oneHash/2 {
+		t.Fatalf("refused registration took %v, one PBKDF2 run takes %v: it hashed first", took, oneHash)
+	}
+}
+
 func refreshWith(c *testutil.Client, tok string) (int, string) {
 	st, out := c.Token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok}, "client_id": {"web"}})
 	s, _ := out["refresh_token"].(string)

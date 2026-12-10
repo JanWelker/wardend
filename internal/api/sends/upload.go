@@ -146,7 +146,8 @@ func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
 
 // upload receives the file of a file send created with /file/v2. The send is
 // bound to exactly one file id chosen by the server, the file can be
-// uploaded once, and its size must match what was announced (+-1 MiB).
+// uploaded once, and its size must match what was announced (+-1 MiB, or
+// -1 MiB/+0 when a per-user quota is configured).
 // Anything else removes the send, like upstream, so a bad upload cannot leave
 // a half-usable send behind.
 func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
@@ -176,7 +177,16 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("File has already been uploaded.")
 	}
 
-	limit := min(meta.Size+fileSizeLeeway, h.d.Config.MaxSendFileSize)
+	// The quota was checked against the announced size when the send was
+	// created. With a quota configured the upload may not exceed that size
+	// (no upward leeway), so announcing 1 byte and uploading 1 MiB cannot
+	// slip past it; without a quota upstream's +-1 MiB tolerance applies.
+	quota := h.d.Config.UserSendLimit > 0
+	maxSize := meta.Size + fileSizeLeeway
+	if quota {
+		maxSize = meta.Size
+	}
+	limit := min(maxSize, h.d.Config.MaxSendFileSize)
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -187,7 +197,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	n, err := h.streamPart(ctx, part, s.ID, meta.ID, limit)
-	if err == nil && (n < 1 || n < meta.Size-fileSizeLeeway || n > meta.Size+fileSizeLeeway) {
+	if err == nil && (n < 1 || n < meta.Size-fileSizeLeeway || n > maxSize) {
 		err = httpx.BadRequest("Send file size does not match.")
 	}
 	if err != nil {
@@ -203,7 +213,25 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.d.Store.SetSendData(ctx, s.ID, s.UserID, data, h.d.Now()); err != nil {
+	// Re-check the quota with the real size and record it in one
+	// transaction: the usage still counts this send at its announced size.
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if q := h.d.Config.UserSendLimit; q > 0 {
+			used, err := tx.SendFileBytes(ctx, s.UserID)
+			if err != nil {
+				return err
+			}
+			if used-meta.Size+n > q {
+				return errQuotaExceeded
+			}
+		}
+		return tx.SetSendData(ctx, s.ID, s.UserID, data, h.d.Now())
+	})
+	if errors.Is(err, errQuotaExceeded) {
+		_ = h.removeSend(ctx, s, deviceID(ctx))
+		return errQuotaExceeded
+	}
+	if err != nil {
 		_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
 		return httpx.Internal(err)
 	}

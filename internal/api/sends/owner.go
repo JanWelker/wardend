@@ -367,9 +367,11 @@ func (h *handler) uploadLimit(ctx context.Context, tx *store.Store, userID strin
 	return limit, nil
 }
 
+var errQuotaExceeded = httpx.BadRequest("Send storage limit exceeded with this file")
+
 func fileSizeErr(n, limit int64) error {
 	if n > limit {
-		return httpx.BadRequest("Send storage limit exceeded with this file")
+		return errQuotaExceeded
 	}
 	return nil
 }

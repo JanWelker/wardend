@@ -14,7 +14,9 @@
 //   - a file send is only reachable once its upload was validated, and file
 //     sends whose upload never completed are purged after a day;
 //   - uploads are streamed with a hard cap; a file whose size is outside the
-//     announced size (+-1 MiB, like upstream) deletes the send.
+//     announced size (+-1 MiB, like upstream) deletes the send. With a
+//     per-user quota a file may not be larger than announced, and the quota
+//     is re-checked with the real size when the upload completes.
 package sends
 
 import (

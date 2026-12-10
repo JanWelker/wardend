@@ -14,8 +14,8 @@ import (
 var b64 = base64.RawStdEncoding
 
 const (
-	maxIconBytes = 1 << 20 // largest icon we download, store and serve
-	minDataIcon  = 67      // upstream: smaller data: icons are junk
+	maxIconBytes = 256 << 10 // largest icon we download, store and serve
+	minDataIcon  = 67        // upstream: smaller data: icons are junk
 	maxTryIcons  = 5
 )
 

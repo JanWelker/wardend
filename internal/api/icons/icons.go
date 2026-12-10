@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,20 @@ type settings struct {
 	ttl, negTTL  time.Duration
 	fetchTimeout time.Duration
 	maxConc      int
+	maxPerIP     int   // concurrent fetches one client may start
+	cacheBytes   int64 // on-disk cache budget
+	cacheEntries int
 }
+
+const (
+	// maxFetchTimeout caps the configured fetch timeout so a slow host cannot
+	// pin one of the global fetch slots for long.
+	maxFetchTimeout = 8 * time.Second
+	// negMaxEntries bounds the in-memory miss cache; negPerDomain bounds the
+	// misses remembered (and fetches attempted) per registrable domain.
+	negMaxEntries = 8192
+	negPerDomain  = 16
+)
 
 func readSettings(cfg *config.Config) (settings, error) {
 	r := config.NewReader(cfg.Lookup)
@@ -61,11 +75,14 @@ func readSettings(cfg *config.Config) (settings, error) {
 		mode:         cfg.IconService,
 		ttl:          cfg.IconCacheTTL,
 		negTTL:       cfg.IconCacheNegTTL,
-		fetchTimeout: cfg.IconFetchTimeout,
+		fetchTimeout: min(cfg.IconFetchTimeout, maxFetchTimeout),
 	}
 	tmpl := r.String("WARDEND_ICON_REDIRECT_URL", "")
 	s.redirectCode = r.Int("WARDEND_ICON_REDIRECT_CODE", 302, 301, 308)
 	s.maxConc = r.Int("WARDEND_ICON_MAX_CONCURRENT", 8, 1, 256)
+	s.maxPerIP = r.Int("WARDEND_ICON_MAX_CONCURRENT_PER_IP", 2, 1, 256)
+	s.cacheBytes = int64(r.Int("WARDEND_ICON_CACHE_MAX_BYTES", 256<<20, 1<<20, 1<<40))
+	s.cacheEntries = r.Int("WARDEND_ICON_CACHE_MAX_ENTRIES", 20000, 10, 10_000_000)
 	if rx := r.String("WARDEND_ICON_DENY_REGEX", ""); rx != "" {
 		re, err := regexp.Compile(rx)
 		if err != nil {
@@ -126,6 +143,8 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		sem:     make(chan struct{}, st.maxConc),
 		flights: map[string]*flight{},
 		limiter: httpx.NewLimiter(60, 30, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		neg:     newNegCache(st.negTTL, negMaxEntries, negPerDomain, time.Now),
+		perIP:   map[string]int{},
 	}
 	r.HandleHTTP("GET /icons/{domain}/icon.png", http.HandlerFunc(h.serve))
 	if st.mode == "internal" {
@@ -140,9 +159,13 @@ type handler struct {
 	f       *fetcher
 	sem     chan struct{}
 	limiter *httpx.Limiter
+	neg     *negCache
 
 	mu      sync.Mutex
 	flights map[string]*flight
+	perIP   map[string]int // flights started per client key
+
+	budgetMu sync.Mutex // serialises cache eviction
 }
 
 type flight struct {
@@ -176,7 +199,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) serveInternal(w http.ResponseWriter, r *http.Request, domain string) {
 	name := domain + ".png"
-	if h.negCached(name) {
+	if h.neg.Has(domain) {
 		h.notFound(w, h.s.negTTL)
 		return
 	}
@@ -184,14 +207,25 @@ func (h *handler) serveInternal(w http.ResponseWriter, r *http.Request, domain s
 		h.write(w, data)
 		return
 	}
+	if h.neg.Full(domain) {
+		// Too many misses below this registrable domain: do not fetch more.
+		h.notFound(w, h.s.negTTL)
+		return
+	}
 	// Cache miss: this costs outbound traffic, so it is rate limited per IP.
 	if !h.limiter.AllowIP(r) {
 		httpx.WriteError(w, r, nil, httpx.TooManyRequests())
 		return
 	}
-	if !h.fetchOnce(r.Context(), domain, name) {
+	ip, _ := httpx.ClientIP(r.Context())
+	ok, limited := h.fetchOnce(r.Context(), httpx.IPKey(ip), domain, name)
+	if limited {
+		httpx.WriteError(w, r, nil, httpx.TooManyRequests())
+		return
+	}
+	if !ok {
 		if r.Context().Err() == nil {
-			if h.negCached(name) {
+			if h.neg.Has(domain) {
 				h.notFound(w, h.s.negTTL)
 			} else {
 				// Overloaded: not cached, so a later request may succeed.
@@ -210,17 +244,23 @@ func (h *handler) serveInternal(w http.ResponseWriter, r *http.Request, domain s
 
 // fetchOnce downloads domain's icon exactly once among concurrent callers
 // and stores the result (icon or miss marker). It reports false only when the
-// caller gave up or the global concurrency cap was hit.
-func (h *handler) fetchOnce(ctx context.Context, domain, name string) bool {
+// caller gave up or the global concurrency cap was hit; limited reports that
+// the client already has maxPerIP fetches of its own running.
+func (h *handler) fetchOnce(ctx context.Context, client, domain, name string) (ok, limited bool) {
 	h.mu.Lock()
 	fl, running := h.flights[domain]
 	if !running {
+		if h.perIP[client] >= h.s.maxPerIP {
+			h.mu.Unlock()
+			return false, true
+		}
 		select {
 		case h.sem <- struct{}{}:
 		default:
 			h.mu.Unlock()
-			return false
+			return false, false
 		}
+		h.perIP[client]++
 		fl = &flight{done: make(chan struct{})}
 		h.flights[domain] = fl
 		go func() {
@@ -231,6 +271,9 @@ func (h *handler) fetchOnce(ctx context.Context, domain, name string) bool {
 			h.fetchAndStore(fctx, domain, name)
 			h.mu.Lock()
 			delete(h.flights, domain)
+			if h.perIP[client]--; h.perIP[client] <= 0 {
+				delete(h.perIP, client)
+			}
 			h.mu.Unlock()
 			<-h.sem
 			close(fl.done)
@@ -239,9 +282,9 @@ func (h *handler) fetchOnce(ctx context.Context, domain, name string) bool {
 	h.mu.Unlock()
 	select {
 	case <-fl.done:
-		return true
+		return true, false
 	case <-ctx.Done():
-		return false
+		return false, false
 	}
 }
 
@@ -249,37 +292,20 @@ func (h *handler) fetchAndStore(ctx context.Context, domain, name string) {
 	data, _, err := h.f.download(ctx, domain)
 	if err != nil {
 		h.d.Log.Debug("icon not found", "domain", domain, "blocked", isBlocked(err))
-		// Misses are cached, including blocked hosts, so repeated requests
-		// for them cost nothing.
-		_, _ = h.d.Files.Put(ctx, storage.IconCache, name+".miss", strings.NewReader(""), 0)
+		// Misses are cached in memory, including blocked hosts, so repeated
+		// requests for them cost nothing.
+		h.neg.Add(domain)
 		return
 	}
 	if _, err := h.d.Files.Put(ctx, storage.IconCache, name, strings.NewReader(string(data)), maxIconBytes); err != nil {
 		h.d.Log.Warn("saving icon failed", "err", err)
+		return
 	}
+	h.enforceBudget()
 }
 
 func expired(mod, now time.Time, ttl time.Duration) bool {
 	return ttl > 0 && now.Sub(mod) >= ttl
-}
-
-// negCached reports whether a non-expired miss marker exists; an expired one
-// is removed.
-func (h *handler) negCached(name string) bool {
-	f, _, err := h.d.Files.Open(storage.IconCache, name+".miss")
-	if err != nil {
-		return false
-	}
-	st, err := f.Stat()
-	f.Close()
-	if err != nil {
-		return false
-	}
-	if expired(st.ModTime(), time.Now(), h.s.negTTL) {
-		_ = h.d.Files.Delete(storage.IconCache, name+".miss")
-		return false
-	}
-	return true
 }
 
 func (h *handler) cached(name string) ([]byte, bool) {
@@ -312,11 +338,50 @@ func (h *handler) write(w http.ResponseWriter, data []byte) {
 	_, _ = w.Write(data) //nolint:gosec // G705: bytes are a sniffed image served with nosniff, a locked-down CSP and sandbox
 }
 
-// purge deletes expired icons and miss markers from the cache.
+type cacheLister interface {
+	List(storage.Area) ([]storage.FileInfo, error)
+}
+
+// enforceBudget evicts the oldest icons until the cache fits the configured
+// byte and entry budget.
+func (h *handler) enforceBudget() {
+	l, ok := h.d.Files.(cacheLister)
+	if !ok {
+		return
+	}
+	h.budgetMu.Lock()
+	defer h.budgetMu.Unlock()
+	files, err := l.List(storage.IconCache)
+	if err != nil {
+		h.d.Log.Warn("listing icon cache failed", "err", err)
+		return
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	if total <= h.s.cacheBytes && len(files) <= h.s.cacheEntries {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].ModTime.Before(files[j].ModTime) })
+	n := len(files)
+	for _, f := range files {
+		if total <= h.s.cacheBytes && n <= h.s.cacheEntries {
+			return
+		}
+		if err := h.d.Files.Delete(storage.IconCache, f.Name); err != nil {
+			h.d.Log.Warn("evicting icon failed", "err", err)
+			continue
+		}
+		total -= f.Size
+		n--
+	}
+}
+
+// purge deletes expired icons and the ".miss" files older versions wrote,
+// then enforces the cache budget.
 func (h *handler) purge(ctx context.Context) error {
-	l, ok := h.d.Files.(interface {
-		List(storage.Area) ([]storage.FileInfo, error)
-	})
+	l, ok := h.d.Files.(cacheLister)
 	if !ok {
 		return nil
 	}
@@ -326,16 +391,13 @@ func (h *handler) purge(ctx context.Context) error {
 	}
 	now := time.Now()
 	for _, f := range files {
-		ttl := h.s.ttl
-		if strings.HasSuffix(f.Name, ".miss") {
-			ttl = h.s.negTTL
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if expired(f.ModTime, now, ttl) {
+		if strings.HasSuffix(f.Name, ".miss") || expired(f.ModTime, now, h.s.ttl) {
 			_ = h.d.Files.Delete(storage.IconCache, f.Name)
 		}
 	}
+	h.enforceBudget()
 	return nil
 }

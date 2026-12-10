@@ -165,7 +165,7 @@ const userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, li
 // from the environment, no cookies, dial-time address validation, bounded
 // redirects with per-hop validation, bounded connections and timeouts.
 func newSafeClient(total time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: control}
+	dialer := &net.Dialer{Timeout: 3 * time.Second, Control: control}
 	tr := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -192,8 +192,8 @@ func newSafeClient(total time.Duration) *http.Client {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  8 * time.Second,
+		TLSHandshakeTimeout:    3 * time.Second,
+		ResponseHeaderTimeout:  4 * time.Second,
 		MaxIdleConns:           16,
 		MaxIdleConnsPerHost:    2,
 		MaxConnsPerHost:        4,

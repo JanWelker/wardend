@@ -172,6 +172,7 @@ func TestLoginValidation(t *testing.T) {
 func TestLoginRateLimit(t *testing.T) {
 	srv := testutil.NewServer(t, func(c *config.Config) {
 		c.LoginRateLimit = config.RateLimit{PerMinute: 1, Burst: 3}
+		c.LoginAccountRateLimit = config.RateLimit{PerMinute: 1, Burst: 9}
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
 	c := srv.NewClient("frank@example.com")
@@ -195,7 +196,11 @@ func TestLoginRateLimit(t *testing.T) {
 	if st, _ := victim.Token(victim.LoginForm()); st != http.StatusOK {
 		t.Fatalf("victim locked out by one IP: %d", st)
 	}
-	// Failures from many IPs do exhaust the per-account budget (3x the per-IP one).
+	// Failures from many IPs do exhaust the per-account backstop
+	// (LoginAccountRateLimit) for devices the account does not know.
+	c.DeviceID = "attacker-device"
+	bad = c.LoginForm()
+	bad.Set("password", "x")
 	for i := 0; i < 6; i++ {
 		c.ExtraHeaders.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", 10+i))
 		c.Token(bad)

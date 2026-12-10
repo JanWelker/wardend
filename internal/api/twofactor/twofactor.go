@@ -354,11 +354,14 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	const msg = "Username, password or recovery code is incorrect. Try again."
 	email := store.NormalizeEmail(req.Email)
 	acct := "acct:" + email
-	if h.d.Limits.LoginFailures.Blocked(acct) {
+	ip, _ := httpx.ClientIP(ctx)
+	// Same failure accounting as the password login: per (account, IP) plus
+	// the account-wide backstop (no device exemption: this form names none).
+	if h.d.Limits.LoginBlocked(acct, ip, false) {
 		return httpx.TooManyRequests()
 	}
 	fail := func() error {
-		h.d.Limits.LoginFailures.Allow(acct)
+		h.d.Limits.LoginFailed(acct, ip)
 		return httpx.BadRequest(msg)
 	}
 	u, err := h.d.Store.GetUserByEmail(ctx, email)

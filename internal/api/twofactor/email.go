@@ -284,22 +284,28 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	generic := httpx.BadRequest("Cannot send two-factor email.")
 	email := store.NormalizeEmail(req.Email)
 	acct := "acct:" + email
-	if h.d.Limits.LoginFailures.Blocked(acct) {
+	ip, _ := httpx.ClientIP(ctx)
+	u, err := h.d.Store.GetUserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return httpx.Internal(err)
+	}
+	// Same failure accounting as the password login (app.Limiters.LoginBlocked).
+	known := false
+	if err == nil && req.DeviceIdentifier != "" && len(req.DeviceIdentifier) <= 128 {
+		_, derr := h.d.Store.GetDevice(ctx, req.DeviceIdentifier, u.ID)
+		known = derr == nil
+	}
+	if h.d.Limits.LoginBlocked(acct, ip, known) {
 		return httpx.TooManyRequests()
 	}
 	fail := func() error {
-		h.d.Limits.LoginFailures.Allow(acct)
+		h.d.Limits.LoginFailed(acct, ip)
 		return generic
 	}
-	u, err := h.d.Store.GetUserByEmail(ctx, email)
-	if errors.Is(err, store.ErrNotFound) {
+	if err != nil {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 		return fail()
 	}
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	ip, _ := httpx.ClientIP(ctx)
 	switch {
 	case req.MasterPasswordHash != "":
 		if !u.HasMasterPassword() || !accounts.CheckPassword(u, req.MasterPasswordHash) {

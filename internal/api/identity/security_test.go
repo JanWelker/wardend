@@ -1,0 +1,93 @@
+package identity_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/netip"
+	"testing"
+
+	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/testutil"
+)
+
+func behindProxy(c *config.Config) {
+	c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
+}
+
+// otherDevice is the same account on a device the server has never seen.
+func otherDevice(c *testutil.Client) *testutil.Client {
+	d := *c
+	d.DeviceID = crypto.NewUUID()
+	d.AccessToken, d.RefreshToken = "", ""
+	d.ExtraHeaders = http.Header{}
+	return &d
+}
+
+func failLogins(attacker *testutil.Client, ip string, n int) {
+	attacker.ExtraHeaders.Set("X-Forwarded-For", ip)
+	for range n {
+		f := attacker.LoginForm()
+		f.Set("password", "bogus-hash")
+		attacker.Token(f)
+	}
+}
+
+// M1 regression (was PoC TestPoCAccountLockout): failures from three source
+// addresses used to exhaust the per-account budget and lock out the owner's
+// correct login from anywhere. Failures are now charged per (account, IP):
+// the attacker blocks only themselves.
+func TestLoginFailuresDoNotLockOutOwner(t *testing.T) {
+	srv := testutil.NewServer(t, behindProxy, func(c *config.Config) {
+		c.LoginRateLimit = config.RateLimit{PerMinute: 10, Burst: 10} // production default
+	})
+	victim := srv.NewUser("victim@example.com")
+	attacker := srv.NewClient("victim@example.com")
+	for ip := 1; ip <= 3; ip++ {
+		failLogins(attacker, fmt.Sprintf("2001:db8:0:%d::1", ip), 10)
+	}
+	// The attacker's own pair is exhausted.
+	attacker.ExtraHeaders.Set("X-Forwarded-For", "2001:db8:0:1::2")
+	if st, _ := attacker.Token(attacker.LoginForm()); st != http.StatusTooManyRequests {
+		t.Fatalf("attacker pair not blocked: %d", st)
+	}
+	// The owner logs in from a fresh address, on a known and on a new device.
+	victim.ExtraHeaders.Set("X-Forwarded-For", "198.51.100.7")
+	if st, out := victim.Login(); st != http.StatusOK {
+		t.Fatalf("owner locked out on a known device: %d %v", st, out)
+	}
+	nd := otherDevice(victim)
+	nd.ExtraHeaders.Set("X-Forwarded-For", "198.51.100.8")
+	if st, out := nd.Login(); st != http.StatusOK {
+		t.Fatalf("owner locked out on a new device: %d %v", st, out)
+	}
+}
+
+// The per-account backstop still caps a widely distributed guess, but a
+// device the account already knows is exempt from it.
+func TestLoginAccountBackstop(t *testing.T) {
+	srv := testutil.NewServer(t, behindProxy, func(c *config.Config) {
+		c.LoginRateLimit = config.RateLimit{PerMinute: 10, Burst: 10}
+		c.LoginAccountRateLimit = config.RateLimit{PerMinute: 5, Burst: 5}
+	})
+	victim := srv.NewUser("victim@example.com")
+	attacker := srv.NewClient("victim@example.com")
+	for ip := 1; ip <= 5; ip++ {
+		failLogins(attacker, fmt.Sprintf("203.0.113.%d", ip), 1)
+	}
+	nd := otherDevice(victim)
+	nd.ExtraHeaders.Set("X-Forwarded-For", "198.51.100.8")
+	if st, _ := nd.Login(); st != http.StatusTooManyRequests {
+		t.Fatalf("backstop not applied to an unknown device: %d", st)
+	}
+	victim.ExtraHeaders.Set("X-Forwarded-For", "198.51.100.9")
+	if st, out := victim.Login(); st != http.StatusOK {
+		t.Fatalf("known device not exempt from the backstop: %d %v", st, out)
+	}
+	// The exemption does not cover the per-(account, IP) budget.
+	failLogins(attacker, "203.0.113.50", 10)
+	victim.ExtraHeaders.Set("X-Forwarded-For", "203.0.113.50")
+	if st, _ := victim.Login(); st != http.StatusTooManyRequests {
+		t.Fatalf("known device bypassed the per-IP failure budget: %d", st)
+	}
+}

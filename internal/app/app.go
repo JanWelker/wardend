@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"time"
 
@@ -34,15 +35,19 @@ type Files interface {
 // "acct:"+email for per-account limits.
 type Limiters struct {
 	Login *httpx.Limiter // password/API-key login attempts, per IP
-	// LoginFailures counts failed logins per account ("acct:"+email or
-	// "acct:"+userID). Only failures are charged and its budget is three times
-	// the per-IP one, so a single IP can never lock a victim out by spending
-	// its own allowance on the victim's email; a distributed guess at one
-	// account is still capped.
+	// LoginFailures counts failed logins per (account, client IP) pair, so
+	// an attacker who spends failures on a victim's account only blocks
+	// themselves. Use LoginBlocked/LoginFailed rather than this directly.
 	LoginFailures *httpx.Limiter
-	Unauth        *httpx.Limiter // prelogin, registration, password hint, other unauthenticated endpoints
-	Admin         *httpx.Limiter // admin login
-	TwoFactor     *httpx.Limiter // 2FA verification and code mails
+	// LoginAccountFailures is the brute-force backstop: failed logins per
+	// account from every IP together, with a budget far above one IP's
+	// (config LoginAccountRateLimit). A login from a device the account
+	// already knows is exempt from it, so even a large distributed attack
+	// does not lock the owner out of their existing devices.
+	LoginAccountFailures *httpx.Limiter
+	Unauth               *httpx.Limiter // prelogin, registration, password hint, other unauthenticated endpoints
+	Admin                *httpx.Limiter // admin login
+	TwoFactor            *httpx.Limiter // 2FA verification and code mails
 }
 
 // NewLimiters builds the limiters from config.
@@ -51,13 +56,34 @@ func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 		return httpx.NewLimiter(r.PerMinute, r.Burst, cfg.RateLimitMaxKeys, clk.Now)
 	}
 	return &Limiters{
-		Login: mk(cfg.LoginRateLimit),
-		LoginFailures: httpx.NewLimiter(3*cfg.LoginRateLimit.PerMinute, 3*cfg.LoginRateLimit.Burst,
-			cfg.RateLimitMaxKeys, clk.Now),
-		Unauth:    mk(cfg.UnauthRateLimit),
-		Admin:     mk(cfg.AdminRateLimit),
-		TwoFactor: mk(cfg.TwoFactorRateLimit),
+		Login:                mk(cfg.LoginRateLimit),
+		LoginFailures:        mk(cfg.LoginRateLimit),
+		LoginAccountFailures: mk(cfg.LoginAccountRateLimit),
+		Unauth:               mk(cfg.UnauthRateLimit),
+		Admin:                mk(cfg.AdminRateLimit),
+		TwoFactor:            mk(cfg.TwoFactorRateLimit),
 	}
+}
+
+func pairKey(acct string, ip netip.Addr) string { return acct + "|" + httpx.IPKey(ip) }
+
+// LoginBlocked reports whether a first-factor attempt on acct ("acct:"+email
+// or "acct:"+userID) from ip must be refused before any secret is checked:
+// when this (account, IP) pair spent its failure budget, or when the account
+// as a whole hit the global backstop and the request does not come from a
+// device the account already knows (knownDevice).
+func (l *Limiters) LoginBlocked(acct string, ip netip.Addr, knownDevice bool) bool {
+	if l.LoginFailures.Blocked(pairKey(acct, ip)) {
+		return true
+	}
+	return !knownDevice && l.LoginAccountFailures.Blocked(acct)
+}
+
+// LoginFailed charges one failed first-factor attempt to the pair and to the
+// account backstop.
+func (l *Limiters) LoginFailed(acct string, ip netip.Addr) {
+	l.LoginFailures.Allow(pairKey(acct, ip))
+	l.LoginAccountFailures.Allow(acct)
 }
 
 // Deps is handed to every module's Register.
@@ -69,8 +95,8 @@ type Deps struct {
 	// OTPs, access codes). Loaded from the data dir, never in the database.
 	CodeKey crypto.CodeKey
 	Log     *slog.Logger
-	Clock  clock.Clock
-	Mailer Mailer
+	Clock   clock.Clock
+	Mailer  Mailer
 	// KeepMailer is set when the embedder injected Mailer (tests record
 	// mails this way): the mail module then validates its SMTP settings but
 	// does not replace the injected mailer, so modules run with "mail

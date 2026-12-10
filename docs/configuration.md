@@ -104,7 +104,8 @@ the proxy and shares one bucket.
 | --- | --- | --- |
 | `WARDEND_TRUSTED_PROXIES` | empty | List of IPs or CIDR ranges of reverse proxies whose client IP header is believed. Empty means the TCP peer address is always the client address. Ranges wider than `/8` are refused. |
 | `WARDEND_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header the trusted proxy sets. One of `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Fly-Client-IP`. |
-| `WARDEND_RATELIMIT_LOGIN_PER_MINUTE` / `_BURST` | `10` / `10` | Password and token requests on `/identity/connect/token`. |
+| `WARDEND_RATELIMIT_LOGIN_PER_MINUTE` / `_BURST` | `10` / `10` | Password and token requests on `/identity/connect/token` per IP; also the budget of failed logins per (account, IP) pair, so failures from one address never lock the owner out elsewhere. |
+| `WARDEND_RATELIMIT_LOGIN_ACCOUNT_PER_MINUTE` / `_BURST` | `300` / `300` | Failed logins per account from all addresses together: a backstop against distributed guessing. Logins from a device the account already knows are exempt from it. |
 | `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
 | `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
 | `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |

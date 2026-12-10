@@ -98,11 +98,15 @@ type Config struct {
 	UserAttachmentLimit int64 // total bytes per user, 0 = unlimited
 	UserSendLimit       int64 // total bytes per user, 0 = unlimited
 
-	LoginRateLimit     RateLimit // per IP and per account on /identity/connect/token
-	UnauthRateLimit    RateLimit // per IP on prelogin, registration, password hint, ...
-	AdminRateLimit     RateLimit // per IP on admin login
-	TwoFactorRateLimit RateLimit // per IP on 2FA verification and code mails
-	RateLimitMaxKeys   int       // bound on tracked keys per limiter
+	LoginRateLimit RateLimit // per IP, and failures per (account, IP), on /identity/connect/token
+	// LoginAccountRateLimit caps failed logins per account across all IPs: a
+	// brute-force backstop, much larger than LoginRateLimit so a few
+	// attacker addresses cannot lock the owner out.
+	LoginAccountRateLimit RateLimit
+	UnauthRateLimit       RateLimit // per IP on prelogin, registration, password hint, ...
+	AdminRateLimit        RateLimit // per IP on admin login
+	TwoFactorRateLimit    RateLimit // per IP on 2FA verification and code mails
+	RateLimitMaxKeys      int       // bound on tracked keys per limiter
 
 	// TrustedProxies are the peers whose ClientIPHeader is believed. Empty
 	// means the TCP peer address is always the client IP.
@@ -264,6 +268,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 		}
 	}
 	c.LoginRateLimit = rl("LOGIN", 10, 10)
+	c.LoginAccountRateLimit = rl("LOGIN_ACCOUNT", 300, 300)
 	c.UnauthRateLimit = rl("UNAUTH", 30, 20)
 	c.AdminRateLimit = rl("ADMIN", 3, 3)
 	c.TwoFactorRateLimit = rl("TWOFACTOR", 10, 10)

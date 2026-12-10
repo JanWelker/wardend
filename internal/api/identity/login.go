@@ -80,29 +80,32 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	}
 	email := store.NormalizeEmail(f.Get("username"))
 	ip, _ := httpx.ClientIP(ctx)
-	// Every attempt is charged per IP. Per account only failures are charged
-	// (see app.Limiters.LoginFailures), so successful logins never count and
-	// one IP cannot exhaust a victim's account budget.
+	// Every attempt is charged per IP. Failures are charged per (account,
+	// IP) and to a much larger per-account backstop (app.Limiters.LoginBlocked),
+	// so failures from other addresses never lock the owner out.
 	acctKey := "acct:" + email
-	if !d.Limits.Login.Allow(httpx.IPKey(ip)) || d.Limits.LoginFailures.Blocked(acctKey) {
+	if !d.Limits.Login.Allow(httpx.IPKey(ip)) {
+		return tooMany()
+	}
+	u, err := d.Store.GetUserByEmail(ctx, email)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return httpx.Internal(err)
+	}
+	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
 		return tooMany()
 	}
 	fail := func(reason, msg string) error {
-		d.Limits.LoginFailures.Allow(acctKey)
+		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("login failed", "reason", reason, "ip", ip.String())
 		return invalidGrant(msg)
 	}
 	password := f.Get("password")
 	authRequestID, viaAuthRequest := f.Lookup("auth_request")
 
-	u, err := d.Store.GetUserByEmail(ctx, email)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !u.HasMasterPassword() && !viaAuthRequest) {
 		// Spend the same time as a real check so timing does not reveal accounts.
 		crypto.DummyVerify(password, d.Config.PasswordIterations)
 		return fail("unknown user", msgBadCredentials)
-	}
-	if err != nil {
-		return httpx.Internal(err)
 	}
 
 	if viaAuthRequest {
@@ -228,6 +231,16 @@ func validDeviceID(s string) bool {
 		}
 	}
 	return true
+}
+
+// knownDevice reports whether id names an existing device of u. Such a login
+// is exempt from the per-account failure backstop (app.Limiters.LoginBlocked).
+func knownDevice(ctx context.Context, d *app.Deps, u *model.User, id string) bool {
+	if u == nil || !validDeviceID(id) {
+		return false
+	}
+	_, err := d.Store.GetDevice(ctx, id, u.ID)
+	return err == nil
 }
 
 // LookupDevice returns the device named by the form's
@@ -467,20 +480,22 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 	if !ok || !crypto.IsUUID(userID) {
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
-	if d.Limits.LoginFailures.Blocked("acct:" + userID) {
+	acctKey := "acct:" + userID
+	ip, _ := httpx.ClientIP(ctx)
+	u, err := d.Store.GetUser(ctx, userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return httpx.Internal(err)
+	}
+	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
 		return tooMany()
 	}
-	u, err := d.Store.GetUser(ctx, userID)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			return httpx.Internal(err)
-		}
-		d.Limits.LoginFailures.Allow("acct:" + userID)
+		d.Limits.LoginFailed(acctKey, ip)
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
 	// API keys are stored as SHA-256; compare hashes in constant time.
 	if u.APIKey == nil || !crypto.TokenMatchesHash(f.Get("client_secret"), *u.APIKey) {
-		d.Limits.LoginFailures.Allow("acct:" + userID)
+		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("api key login failed", "user", u.ID, "ip", httpx.ClientIPString(ctx))
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}

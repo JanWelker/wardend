@@ -88,6 +88,8 @@ func TestConfig(t testing.TB) *config.Config {
 	cfg.ClientKDFIter = ClientKDFIter
 	high := config.RateLimit{PerMinute: 100_000, Burst: 100_000}
 	cfg.LoginRateLimit, cfg.UnauthRateLimit, cfg.AdminRateLimit, cfg.TwoFactorRateLimit = high, high, high, high
+	cfg.LoginAccountRateLimit = high
+	cfg.MailPerRecipientPerHour, cfg.MailUnauthPerHour = 1000, 1_000_000
 	return cfg
 }
 

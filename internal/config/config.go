@@ -107,6 +107,11 @@ type Config struct {
 	AdminRateLimit        RateLimit // per IP on admin login
 	TwoFactorRateLimit    RateLimit // per IP on 2FA verification and code mails
 	RateLimitMaxKeys      int       // bound on tracked keys per limiter
+	// MailPerRecipientPerHour caps mails of one unauthenticated kind
+	// (registration verification, delete-recover, password hint) to one
+	// address; MailUnauthPerHour caps all of them together.
+	MailPerRecipientPerHour int
+	MailUnauthPerHour       int
 
 	// TrustedProxies are the peers whose ClientIPHeader is believed. Empty
 	// means the TCP peer address is always the client IP.
@@ -276,6 +281,8 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.AdminRateLimit = rl("ADMIN", 3, 3)
 	c.TwoFactorRateLimit = rl("TWOFACTOR", 10, 10)
 	c.RateLimitMaxKeys = r.Int("WARDEND_RATELIMIT_MAX_KEYS", 100_000, 100, 10_000_000)
+	c.MailPerRecipientPerHour = r.Int("WARDEND_MAIL_PER_RECIPIENT_PER_HOUR", 3, 1, 1000)
+	c.MailUnauthPerHour = r.Int("WARDEND_MAIL_UNAUTH_PER_HOUR", 300, 1, 1_000_000)
 
 	c.TrustedProxies = r.Prefixes("WARDEND_TRUSTED_PROXIES")
 	for _, p := range c.TrustedProxies {

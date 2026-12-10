@@ -353,6 +353,46 @@ func TestQueueFullAndDrain(t *testing.T) {
 	}
 }
 
+// Edge M3: a flood of bulk mails (anyone can trigger password hints) fills
+// the bulk queue, but security-critical mails have their own lane and
+// still go out, ahead of the waiting bulk mails.
+func TestPriorityLaneNotStarved(t *testing.T) {
+	f := newFake(t, nil, false, false)
+	f.delay.Store(int64(100 * time.Millisecond))
+	s := baseSettings(f, "off")
+	s.QueueSize, s.PriorityQueueSize, s.Workers = 3, 4, 1
+	m, _ := New(s, quietLog(), nil)
+	ctx := context.Background()
+	full := 0
+	for range 20 {
+		if errors.Is(m.SendPasswordHint(ctx, "bulk@example.com", nil), ErrQueueFull) {
+			full++
+		}
+	}
+	if full == 0 {
+		t.Fatal("bulk queue never filled")
+	}
+	if err := m.SendTwoFactorEmail(ctx, "user@example.com", "123456"); err != nil {
+		t.Fatalf("2FA code refused while bulk queue is full: %v", err)
+	}
+	if err := m.SendProtectedActionToken(ctx, "user@example.com", "654321"); err != nil {
+		t.Fatalf("OTP refused while bulk queue is full: %v", err)
+	}
+	if err := m.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.messages()
+	pos := -1
+	for i, c := range msgs {
+		if strings.Contains(c.data, "654321") {
+			pos = i
+		}
+	}
+	if pos < 0 || pos > 3 {
+		t.Fatalf("priority mail delivered at position %d of %d", pos, len(msgs))
+	}
+}
+
 func TestTimeout(t *testing.T) {
 	f := newFake(t, nil, false, false)
 	f.delay.Store(int64(5 * time.Second))

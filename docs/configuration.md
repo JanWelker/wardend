@@ -109,6 +109,8 @@ the proxy and shares one bucket.
 | `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
 | `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
 | `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |
+| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. |
+| `WARDEND_MAIL_UNAUTH_PER_HOUR` | `300` | Such mails to all addresses together per hour (1 to 1000000). |
 | `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
 | `WARDEND_HTTP_READ_TIMEOUT` | `10m` | Time allowed to read a whole request, including uploads (10s to 24h). |
@@ -146,6 +148,7 @@ device email, email two-factor, invitations by mail) are unavailable.
 | `WARDEND_SMTP_HELLO_NAME` | host of `WARDEND_DOMAIN` | Name sent in EHLO. |
 | `WARDEND_SMTP_TIMEOUT` | `15s` | Dial timeout (1s to 5m). A whole session may take twice as long. |
 | `WARDEND_SMTP_QUEUE_SIZE` | `256` | Mails that may wait for delivery before sending fails (1 to 100000). |
+| `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
 | `WARDEND_SMTP_WORKERS` | `2` | Concurrent SMTP sessions (1 to 32). |
 | `WARDEND_SMTP_DRAIN_TIMEOUT` | `10s` | Time allowed to flush the queue at shutdown (1s to 5m). |
 | `WARDEND_SMTP_ACCEPT_INVALID_CERTS` | `false` | Skip certificate verification of the SMTP server. Mail and credentials can then be intercepted; the server logs a warning. Do not use outside tests. |

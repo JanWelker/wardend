@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -86,6 +87,30 @@ func TestTokenEndpointLimitsBeforeDecoding(t *testing.T) {
 	post("text/plain", "junk")
 	if st := post("text/plain", "junk"); st != http.StatusTooManyRequests {
 		t.Fatalf("undecodable requests not charged to the IP: %d", st)
+	}
+}
+
+// L3: send-verification-email takes the same uniform floor and answers the
+// same for an existing account (no mail) and a new address (mail).
+func TestSendVerificationEmailUniform(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) {
+		c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com"
+	})
+	srv.NewUser("taken@example.com")
+	srv.Config.SignupsVerify = true
+	anon := srv.NewClient("x@example.com")
+	for _, e := range []string{"taken@example.com", "new@example.com"} {
+		start := time.Now()
+		st := anon.PostJSON("/identity/accounts/register/send-verification-email", map[string]any{"email": e}, nil)
+		if el := time.Since(start); st != http.StatusNoContent || el < time.Second || el > 3*time.Second {
+			t.Fatalf("%s: status %d after %v", e, st, el)
+		}
+	}
+	if _, ok := srv.Mailer.Last("RegisterVerifyEmail", "taken@example.com"); ok {
+		t.Fatal("verification mail for an existing account")
+	}
+	if _, ok := srv.Mailer.Last("RegisterVerifyEmail", "new@example.com"); !ok {
+		t.Fatal("no verification mail for a new address")
 	}
 }
 

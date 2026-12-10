@@ -6,7 +6,6 @@ package identity
 import (
 	"context"
 	"errors"
-	"math/rand/v2"
 	"mime"
 	"net/http"
 	"strings"
@@ -152,13 +151,17 @@ func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) 
 	}
 	if sendMail {
 		u, err := d.Store.GetUserByEmail(ctx, email)
-		if err == nil && u.HasMasterPassword() {
-			// Do not tell the caller the account exists; take about as long
-			// as sending a mail would.
-			time.Sleep(time.Duration(900+rand.IntN(200)) * time.Millisecond) //nolint:gosec // G404: timing jitter only, not security-relevant randomness
-		} else if err := d.Mailer.SendRegisterVerifyEmail(ctx, email, tok); err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return httpx.Internal(err)
 		}
+		// Both branches take exactly app.EnumerationFloor and answer 204,
+		// so neither timing nor status tells that the account exists; a
+		// failed or rate-limited send is only logged.
+		var send func(context.Context) error
+		if err != nil || !u.HasMasterPassword() {
+			send = func(ctx context.Context) error { return d.Mailer.SendRegisterVerifyEmail(ctx, email, tok) }
+		}
+		d.MailUniformly(ctx, app.MailKindRegisterVerify, email, send)
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}

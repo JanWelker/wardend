@@ -48,12 +48,20 @@ type Limiters struct {
 	Unauth               *httpx.Limiter // prelogin, registration, password hint, other unauthenticated endpoints
 	Admin                *httpx.Limiter // admin login
 	TwoFactor            *httpx.Limiter // 2FA verification and code mails
+	// MailRecipient and MailUnauth bound mails that anyone can trigger:
+	// per kind and normalised recipient, and in total, per hour (see
+	// Deps.MailUniformly).
+	MailRecipient *httpx.Limiter
+	MailUnauth    *httpx.Limiter
 }
 
 // NewLimiters builds the limiters from config.
 func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 	mk := func(r config.RateLimit) *httpx.Limiter {
 		return httpx.NewLimiter(r.PerMinute, r.Burst, cfg.RateLimitMaxKeys, clk.Now)
+	}
+	perHour := func(n int) *httpx.Limiter {
+		return httpx.NewLimiter(float64(n)/60, n, cfg.RateLimitMaxKeys, clk.Now)
 	}
 	return &Limiters{
 		Login:                mk(cfg.LoginRateLimit),
@@ -62,6 +70,8 @@ func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 		Unauth:               mk(cfg.UnauthRateLimit),
 		Admin:                mk(cfg.AdminRateLimit),
 		TwoFactor:            mk(cfg.TwoFactorRateLimit),
+		MailRecipient:        perHour(cfg.MailPerRecipientPerHour),
+		MailUnauth:           perHour(cfg.MailUnauthPerHour),
 	}
 }
 

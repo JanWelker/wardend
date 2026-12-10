@@ -68,8 +68,13 @@ type Mailer struct {
 
 	mu     sync.RWMutex
 	closed bool
-	q      chan queued
-	wg     sync.WaitGroup
+	q      chan queued // bulk mails
+	// pq is the reserved lane for security-critical mails (priorityKinds):
+	// its own capacity, so a flood of bulk mails cannot fill it, and
+	// workers always take from it first, plus one worker that serves only
+	// it, so slow bulk deliveries cannot starve it.
+	pq chan queued
+	wg sync.WaitGroup
 	// baseCtx outlives requests; cancelled when the drain deadline passes.
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -87,17 +92,61 @@ func New(s Settings, log *slog.Logger, now func() time.Time) (*Mailer, error) {
 		now = time.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Mailer{s: s, snd: &sender{s: s}, log: log, now: now, q: make(chan queued, s.QueueSize), baseCtx: ctx, cancel: cancel}
+	m := &Mailer{s: s, snd: &sender{s: s}, log: log, now: now, q: make(chan queued, s.QueueSize),
+		pq: make(chan queued, s.PriorityQueueSize), baseCtx: ctx, cancel: cancel}
 	for i := 0; i < s.Workers; i++ {
 		m.wg.Add(1)
 		go m.worker()
 	}
+	m.wg.Add(1)
+	go m.priorityWorker()
 	return m, nil
 }
 
+// priorityKinds are the mails a user waits for or must not miss: login and
+// protected-action codes, send access codes and login/lockout alerts.
+var priorityKinds = map[string]bool{
+	"TwoFactorEmail": true, "ProtectedActionToken": true, "SendOTP": true,
+	"NewDeviceLoggedIn": true, "IncompleteTwoFactorLogin": true, "RecoverTwoFactor": true,
+	"TwoFactorLockout": true,
+}
+
+// worker delivers priority mails first, bulk mails when none is waiting,
+// until both queues are closed and drained.
 func (m *Mailer) worker() {
 	defer m.wg.Done()
-	for j := range m.q {
+	pq, q := m.pq, m.q
+	for pq != nil || q != nil {
+		select {
+		case j, ok := <-pq:
+			if !ok {
+				pq = nil
+				continue
+			}
+			m.deliver(j)
+			continue
+		default:
+		}
+		select {
+		case j, ok := <-pq:
+			if !ok {
+				pq = nil
+				continue
+			}
+			m.deliver(j)
+		case j, ok := <-q:
+			if !ok {
+				q = nil
+				continue
+			}
+			m.deliver(j)
+		}
+	}
+}
+
+func (m *Mailer) priorityWorker() {
+	defer m.wg.Done()
+	for j := range m.pq {
 		m.deliver(j)
 	}
 }
@@ -125,6 +174,7 @@ func (m *Mailer) Close(ctx context.Context) error {
 	}
 	m.closed = true
 	close(m.q)
+	close(m.pq)
 	m.mu.Unlock()
 	done := make(chan struct{})
 	go func() { m.wg.Wait(); close(done) }()
@@ -165,8 +215,12 @@ func (m *Mailer) enqueue(kind, to string, c content) error {
 	if m.closed {
 		return ErrClosed
 	}
+	q := m.q
+	if priorityKinds[kind] {
+		q = m.pq
+	}
 	select {
-	case m.q <- queued{kind: kind, to: to, raw: raw}:
+	case q <- queued{kind: kind, to: to, raw: raw}:
 		return nil
 	default:
 		m.log.Warn("mail queue full, dropping mail", "kind", kind)

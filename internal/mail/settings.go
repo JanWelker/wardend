@@ -26,6 +26,7 @@ type Settings struct {
 
 	// Module variables (WARDEND_SMTP_*, read in Register).
 	QueueSize          int           // pending mails before enqueue fails
+	PriorityQueueSize  int           // pending security-critical mails (own lane)
 	Workers            int           // concurrent SMTP sessions
 	DrainTimeout       time.Duration // bound on flushing the queue at shutdown
 	AcceptInvalidCerts bool          // WARDEND_SMTP_ACCEPT_INVALID_CERTS: disables certificate verification
@@ -46,6 +47,7 @@ func FromConfig(cfg *config.Config) (Settings, error) {
 		Timeout: cfg.SMTP.Timeout, HelloName: cfg.SMTP.HelloName, Domain: cfg.Domain,
 	}
 	s.QueueSize = r.Int("WARDEND_SMTP_QUEUE_SIZE", 256, 1, 100_000)
+	s.PriorityQueueSize = r.Int("WARDEND_SMTP_PRIORITY_QUEUE_SIZE", 64, 1, 100_000)
 	s.Workers = r.Int("WARDEND_SMTP_WORKERS", 2, 1, 32)
 	s.DrainTimeout = r.Duration("WARDEND_SMTP_DRAIN_TIMEOUT", 10*time.Second, time.Second, 5*time.Minute)
 	s.AcceptInvalidCerts = r.Bool("WARDEND_SMTP_ACCEPT_INVALID_CERTS", false)
@@ -78,6 +80,9 @@ func (s *Settings) validate() error {
 	}
 	if s.Timeout <= 0 {
 		s.Timeout = 15 * time.Second
+	}
+	if s.PriorityQueueSize <= 0 {
+		s.PriorityQueueSize = 64
 	}
 	if s.QueueSize <= 0 {
 		s.QueueSize = 256

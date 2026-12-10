@@ -18,7 +18,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -659,37 +658,8 @@ func (h *handler) postDeleteRecover(w http.ResponseWriter, r *http.Request) erro
 		}
 		send = func(ctx context.Context) error { return h.d.Mailer.SendDeleteAccount(ctx, u.Email, u.ID, tok) }
 	}
-	h.mailUniformly(ctx, "delete account", send)
+	h.d.MailUniformly(ctx, app.MailKindDeleteRecover, req.Email, send)
 	return httpx.NoContent(w)
-}
-
-// enumerationFloor is how long the unauthenticated mail endpoints take,
-// whether or not the account exists.
-const enumerationFloor = time.Second
-
-// mailUniformly sends a mail (send may be nil for unknown accounts) and
-// returns after exactly enumerationFloor, so neither the status nor the
-// timing depends on whether the account exists or how slow SMTP is. A send
-// still running at the floor continues in the background; failures are only
-// logged. Deviation from upstream, which answers faster for unknown emails.
-func (h *handler) mailUniformly(ctx context.Context, what string, send func(context.Context) error) {
-	deadline := time.Now().Add(enumerationFloor)
-	if send != nil {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			if err := send(mctx); err != nil {
-				h.d.Log.Error("sending mail", "mail", what, "err", err)
-			}
-		}()
-		select {
-		case <-done:
-		case <-time.After(time.Until(deadline)):
-		}
-	}
-	time.Sleep(time.Until(deadline))
 }
 
 func (h *handler) postDeleteRecoverToken(w http.ResponseWriter, r *http.Request) error {
@@ -770,13 +740,13 @@ func (h *handler) passwordHint(w http.ResponseWriter, r *http.Request) error {
 		}
 		if cfg.MailEnabled() {
 			// Do not reveal that the account does not exist.
-			h.mailUniformly(ctx, "password hint", nil)
+			h.d.MailUniformly(ctx, app.MailKindPasswordHint, req.Email, nil)
 			return httpx.NoContent(w)
 		}
 		return httpx.BadRequest(noHint)
 	}
 	if cfg.MailEnabled() {
-		h.mailUniformly(ctx, "password hint", func(ctx context.Context) error {
+		h.d.MailUniformly(ctx, app.MailKindPasswordHint, req.Email, func(ctx context.Context) error {
 			return h.d.Mailer.SendPasswordHint(ctx, u.Email, u.PasswordHint)
 		})
 		return httpx.NoContent(w)

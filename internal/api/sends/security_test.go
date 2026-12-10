@@ -2,11 +2,14 @@ package sends_test
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/testutil"
@@ -187,4 +190,73 @@ func TestUpdateKeepsUploadedFileMeta(t *testing.T) {
 			t.Fatalf("validated flag lost by a racing edit")
 		}
 	}
+}
+
+// fileLink uploads a file send and returns its download path (with token).
+func (f *fixture) fileLink(c *testutil.Client, k sendKey, extra map[string]any) (id string, path string) {
+	f.t.Helper()
+	resp := f.createFile(c, k, 4, extra)
+	s := resp["sendResponse"].(map[string]any)
+	if st, msg := f.upload(c, "/api"+resp["url"].(string), "data"); st != 200 {
+		f.t.Fatalf("upload: %d %s", st, msg)
+	}
+	st, dl := f.anon("POST", "/api/sends/"+s["accessId"].(string)+"/access/file/"+s["file"].(map[string]any)["id"].(string), map[string]any{}, nil)
+	if st != 200 {
+		f.t.Fatalf("download link: %d", st)
+	}
+	_, rest, _ := strings.Cut(dl["url"].(string), "/api/sends/")
+	return s["id"].(string), "/api/sends/" + rest
+}
+
+func (f *fixture) get(path string) (int, string) {
+	f.t.Helper()
+	r, err := f.srv.Client().Get(f.srv.URL + path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer r.Body.Close()
+	b, _ := io.ReadAll(r.Body)
+	return r.StatusCode, string(b)
+}
+
+// A download link that is still within its lifetime stops working once the
+// send is disabled, expired or past its deletion date.
+func TestDownloadRefusedForUnavailableSend(t *testing.T) {
+	f := newFixture(t)
+	alice := f.srv.NewUser("alice@example.com")
+	k := testutil.NewSymmetricKey()
+
+	t.Run("disabled", func(t *testing.T) {
+		id, path := f.fileLink(alice, k, nil)
+		if st, body := f.get(path); st != http.StatusOK || body != "data" {
+			t.Fatalf("download: %d", st)
+		}
+		alice.MustPutJSON("/api/sends/"+id, map[string]any{"type": 1, "key": alice.UserKey.Encrypt(k.Bytes()),
+			"name": k.EncryptString("n"), "deletionDate": f.deletion(), "disabled": true}, nil)
+		if st, _ := f.get(path); st != http.StatusNotFound {
+			t.Fatalf("download of a disabled send: %d", st)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		exp := f.srv.Clock.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
+		_, path := f.fileLink(alice, k, map[string]any{"expirationDate": exp})
+		f.srv.Clock.Advance(3 * time.Minute)
+		if st, _ := f.get(path); st != http.StatusNotFound {
+			t.Fatalf("download of an expired send: %d", st)
+		}
+	})
+	t.Run("deletion date", func(t *testing.T) {
+		del := f.srv.Clock.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339)
+		_, path := f.fileLink(alice, k, map[string]any{"deletionDate": del})
+		f.srv.Clock.Advance(3 * time.Minute)
+		if st, _ := f.get(path); st != http.StatusNotFound {
+			t.Fatalf("download of a send past its deletion date: %d", st)
+		}
+	})
+	t.Run("access count is not re-checked", func(t *testing.T) {
+		_, path := f.fileLink(alice, k, map[string]any{"maxAccessCount": 1})
+		if st, _ := f.get(path); st != http.StatusOK {
+			t.Fatalf("download of the last allowed access: %d", st)
+		}
+	})
 }

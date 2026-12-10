@@ -327,6 +327,19 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request) error {
 		!crypto.ConstantTimeEqual(c.Subject, filePath(id, fileID)) {
 		return errNotFound
 	}
+	// A link stays valid for downloadTTL, but not beyond the send being
+	// disabled, expired or deleted in the meantime. The access count is not
+	// checked again: issuing the link already counted this access.
+	s, err := h.d.Store.GetSend(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		return errNotFound
+	}
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !live(s, h.d.Now()) {
+		return errNotFound
+	}
 	// The file only exists for validated, undeleted sends.
 	f, size, err := h.d.Files.Open(storage.Sends, filePath(id, fileID))
 	if err != nil {

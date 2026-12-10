@@ -49,10 +49,7 @@ const (
 // counter is re-checked atomically by RegisterSendAccess; this is for the
 // paths that do not count.
 func accessible(s *model.Send, now time.Time) bool {
-	if s.Disabled || !now.Before(s.DeletionDate) {
-		return false
-	}
-	if s.ExpirationDate != nil && !now.Before(*s.ExpirationDate) {
+	if !live(s, now) {
 		return false
 	}
 	if s.MaxAccessCount != nil && s.AccessCount >= *s.MaxAccessCount {
@@ -62,6 +59,15 @@ func accessible(s *model.Send, now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// live reports whether the send is enabled, not expired and not past its
+// deletion date (the part of accessible that ignores the access count).
+func live(s *model.Send, now time.Time) bool {
+	if s.Disabled || !now.Before(s.DeletionDate) {
+		return false
+	}
+	return s.ExpirationDate == nil || now.Before(*s.ExpirationDate)
 }
 
 type credentials struct {

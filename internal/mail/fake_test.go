@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -32,7 +33,7 @@ type fakeSMTP struct {
 	msgs     []captured
 	auths    []string
 	sawAuth  bool
-	delay    time.Duration
+	delay    atomic.Int64 // time.Duration; set by tests while the server goroutine runs
 	notify   chan struct{}
 }
 
@@ -89,8 +90,8 @@ func (f *fakeSMTP) handle(c net.Conn) {
 		}
 		c = tc
 	}
-	if f.delay > 0 {
-		time.Sleep(f.delay)
+	if d := time.Duration(f.delay.Load()); d > 0 {
+		time.Sleep(d)
 	}
 	r := bufio.NewReader(c)
 	w := func(s string) { c.Write([]byte(s + "\r\n")) }

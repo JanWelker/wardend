@@ -322,7 +322,7 @@ func TestNoAuthWithoutTLS(t *testing.T) {
 
 func TestQueueFullAndDrain(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.delay = 300 * time.Millisecond
+	f.delay.Store(int64(300 * time.Millisecond))
 	s := baseSettings(f, "off")
 	s.QueueSize, s.Workers = 2, 1
 	m, _ := New(s, quietLog(), nil)
@@ -355,7 +355,7 @@ func TestQueueFullAndDrain(t *testing.T) {
 
 func TestTimeout(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.delay = 5 * time.Second
+	f.delay.Store(int64(5 * time.Second))
 	s := baseSettings(f, "off")
 	s.Timeout = 300 * time.Millisecond
 	m, _ := New(s, quietLog(), nil)

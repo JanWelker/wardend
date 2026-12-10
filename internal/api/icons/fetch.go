@@ -136,7 +136,7 @@ func (f *fetcher) download(ctx context.Context, domain string) (icon []byte, cty
 	lastErr := errNoIcon
 	for _, c := range list {
 		var data []byte
-		if strings.HasPrefix(c.href, "data:") {
+		if len(c.href) >= 5 && strings.EqualFold(c.href[:5], "data:") {
 			d, ok := decodeDataURI(c.href)
 			if !ok || len(d) < minDataIcon || len(d) > maxIconBytes {
 				continue

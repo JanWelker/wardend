@@ -171,6 +171,7 @@ func TestParseIcons(t *testing.T) {
 		{"stops at body", `<body><link rel=icon href=/late.png>`, nil},
 		{"stops at /head", `</head><link rel=icon href=/late.png>`, nil},
 		{"data uri", `<link rel=icon href="` + tiny + `">`, []string{tiny}},
+		{"data uri mixed case", `<link rel=icon href="DaTa:image/png;base64,iVBORw0KGgo=">`, []string{"DaTa:image/png;base64,iVBORw0KGgo="}},
 		{"data non-image", `<link rel=icon href="data:text/html;base64,PHNjcmlwdD4=">`, nil},
 		{"uppercase", `<LINK REL="ICON" HREF="/U.png">`, []string{"https://example.com/U.png"}},
 		{"in comment", `<!-- <link rel=icon href=/c.png> --><link rel=icon href=/r.png>`, []string{"https://example.com/r.png"}},
@@ -204,7 +205,7 @@ func FuzzParseIcons(f *testing.F) {
 	page, _ := url.Parse("https://example.com/p")
 	f.Fuzz(func(t *testing.T, s string) {
 		for _, c := range parseIcons(strings.NewReader(s), page) {
-			if strings.HasPrefix(c.href, "data:image/") {
+			if len(c.href) >= 11 && strings.EqualFold(c.href[:11], "data:image/") {
 				continue
 			}
 			u, err := url.Parse(c.href)

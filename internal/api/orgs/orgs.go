@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/store"
@@ -35,6 +36,9 @@ type modConfig struct {
 	eventsDays  int
 	groups      bool
 	customRoles bool
+	// invitesPerHour caps the invitation mails one user can trigger
+	// (invite and reinvite); 0 disables the limit.
+	invitesPerHour int
 }
 
 func readConfig(c *config.Config) (modConfig, error) {
@@ -44,6 +48,8 @@ func readConfig(c *config.Config) (modConfig, error) {
 		eventsDays:  r.Int("WARDEND_EVENTS_DAYS_RETAIN", 365, 0, 100*365),
 		groups:      r.Bool("WARDEND_ORG_GROUPS_ENABLED", true),
 		customRoles: r.Bool("WARDEND_ORG_CUSTOM_ROLES", false),
+		// Shared name with the emergency module; each module keeps its own budget.
+		invitesPerHour: r.Int("WARDEND_INVITE_RATE_LIMIT_PER_HOUR", 20, 0, 100_000),
 	}
 	return mc, r.Err()
 }
@@ -51,6 +57,24 @@ func readConfig(c *config.Config) (modConfig, error) {
 type handler struct {
 	d   *app.Deps
 	cfg modConfig
+	// invites limits invitation mails per inviting user (nil: unlimited).
+	invites *httpx.Limiter
+}
+
+// allowInvites takes n tokens from the calling user's invitation budget.
+// Invitations send mail to arbitrary addresses, so without a cap one account
+// could use the server to flood an inbox (reinvite) or spam many addresses.
+func (h *handler) allowInvites(r *http.Request, n int) error {
+	if h.invites == nil {
+		return nil
+	}
+	key := auth.User(r.Context()).ID
+	for range n {
+		if !h.invites.Allow(key) {
+			return httpx.TooManyRequests()
+		}
+	}
+	return nil
 }
 
 // Limits on request contents.
@@ -71,6 +95,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		return err
 	}
 	h := &handler{d: d, cfg: mc}
+	if mc.invitesPerHour > 0 {
+		h.invites = httpx.NewLimiter(float64(mc.invitesPerHour)/60, mc.invitesPerHour, 0, d.Now)
+	}
 
 	a := r.With(d.RequireAuth())
 	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))

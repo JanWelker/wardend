@@ -579,6 +579,9 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := h.allowInvites(r, len(req.Emails)); err != nil {
+		return err
+	}
 	cfg := h.d.Config
 	mail := cfg.MailEnabled()
 	inviter := org(r).User.Email
@@ -688,6 +691,9 @@ func (h *handler) reinviteOne(r *http.Request, id string) error {
 	}
 	o, err := h.loadOrg(r)
 	if err != nil {
+		return err
+	}
+	if err := h.allowInvites(r, 1); err != nil {
 		return err
 	}
 	inviter := org(r).User.Email

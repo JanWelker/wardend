@@ -64,8 +64,10 @@ When in doubt between `port` and `needs-human`, choose `needs-human`. Do not gue
   If a port would require that, classify `needs-human`.
 - You may NOT create, edit or delete: anything under `.github/`, `.upstream/` (including
   `state.json`, `prompt.md`, `paths.json`), `scripts/upstream/`, `Dockerfile*`, release configuration
-  (`.goreleaser*`), `renovate.json`, `CLAUDE.md`, `LICENSE`, `.claude/`, `docs/upstream-sync.md`,
-  or the sources of dependencies. A patch touching them is rejected automatically and your whole run
+  (`.goreleaser*`, `cliff.toml`), `renovate.json`, `CLAUDE.md`, `LICENSE`, `SECURITY.md`, `.claude/`,
+  `docs/upstream-sync.md`, `Makefile`, `.golangci.*`, `.dockerignore`, `.gitattributes`, `go.work*`,
+  or the sources of dependencies. In `go.mod` only `require` lines may change (no `replace`,
+  `toolchain`, `godebug`, `tool` or `go` line changes). A patch touching them is rejected automatically and your whole run
   is wasted. `.upstream/state.json` is advanced by the pipeline, not by you.
 - Add a new Go dependency only if an upstream change truly cannot be ported with the standard
   library or existing modules. If you do, pin the version in `go.mod`, keep it minimal, and flag it

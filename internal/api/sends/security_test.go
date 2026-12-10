@@ -260,3 +260,41 @@ func TestDownloadRefusedForUnavailableSend(t *testing.T) {
 		}
 	})
 }
+
+// A send_access token is bound to the send as it was when the token was
+// issued: an owner edit invalidates it, counting an access does not.
+func TestAccessTokenInvalidatedByEdit(t *testing.T) {
+	f := newFixture(t)
+	alice := f.srv.NewUser("alice@example.com")
+	k := testutil.NewSymmetricKey()
+	s := f.createText(alice, k, "x", nil)
+	aid := s["accessId"].(string)
+	bearer := func() map[string]string {
+		st, tok := f.token(aid, nil)
+		if st != 200 {
+			t.Fatalf("token: %d", st)
+		}
+		return map[string]string{"Authorization": "Bearer " + tok["access_token"].(string)}
+	}
+	hdr := bearer()
+	for i := 0; i < 2; i++ {
+		if st, _ := f.anon("POST", "/api/sends/access", nil, hdr); st != 200 {
+			t.Fatalf("access %d with a fresh token: %d", i, st)
+		}
+	}
+	f.srv.Clock.Advance(time.Second)
+	alice.MustPutJSON("/api/sends/"+s["id"].(string), f.textBody(alice, k, "y", nil), nil)
+	if st, _ := f.anon("POST", "/api/sends/access", nil, hdr); st != 401 {
+		t.Fatalf("token issued before the edit: %d", st)
+	}
+	hdr = bearer()
+	if st, view := f.anon("POST", "/api/sends/access", nil, hdr); st != 200 || decryptText(t, k, view) != "y" {
+		t.Fatalf("token issued after the edit: %d", st)
+	}
+	// Removing the password (or any other edit) has the same effect.
+	f.srv.Clock.Advance(time.Second)
+	alice.MustPutJSON("/api/sends/"+s["id"].(string)+"/remove-password", nil, nil)
+	if st, _ := f.anon("POST", "/api/sends/access", nil, hdr); st != 401 {
+		t.Fatalf("token after remove-password: %d", st)
+	}
+}

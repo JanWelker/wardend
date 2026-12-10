@@ -97,12 +97,18 @@ func (s *Store) DeleteSend(ctx context.Context, id string) error {
 // check and the increment cannot be separated, concurrent requests can never
 // push access_count past max_access_count. Returns false if the access was
 // refused.
+//
+// The send's revision_date is deliberately left alone (vaultwarden moves it
+// on every access): it marks owner edits, and send_access tokens are bound
+// to it, so a recipient's access must not invalidate other recipients'
+// tokens. The owner's clients still learn of the new count through the
+// account revision date.
 func (s *Store) RegisterSendAccess(ctx context.Context, id string, now time.Time) (bool, error) {
-	n, err := s.exec(ctx, `UPDATE sends SET access_count=access_count+1, revision_date=?
+	n, err := s.exec(ctx, `UPDATE sends SET access_count=access_count+1
 		WHERE uuid=? AND disabled=0
 		AND (max_access_count IS NULL OR access_count < max_access_count)
 		AND (expiration_date IS NULL OR expiration_date > ?)
-		AND deletion_date > ?`, tv(now), id, tv(now), tv(now))
+		AND deletion_date > ?`, id, tv(now), tv(now))
 	if err != nil {
 		return false, fmt.Errorf("register send access: %w", err)
 	}

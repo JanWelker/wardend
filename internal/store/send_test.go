@@ -59,8 +59,16 @@ func TestRegisterSendAccess(t *testing.T) {
 	if ok, _ := s.RegisterSendAccess(ctx, "disabled", now); ok {
 		t.Fatal("disabled send counted")
 	}
-	if ok, _ := s.RegisterSendAccess(ctx, "expiring", now); !ok {
+	if ok, _ := s.RegisterSendAccess(ctx, "expiring", now.Add(time.Minute)); !ok {
 		t.Fatal("valid send refused")
+	}
+	// Counting an access is not an edit: the revision date stays.
+	got, err := s.GetSend(ctx, "expiring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.RevisionDate.Equal(now) || got.AccessCount != 1 {
+		t.Fatalf("after access: rev=%v count=%v", got.RevisionDate, got.AccessCount)
 	}
 	if ok, _ := s.RegisterSendAccess(ctx, "expiring", exp); ok {
 		t.Fatal("expired send counted")

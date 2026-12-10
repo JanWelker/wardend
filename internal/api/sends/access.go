@@ -166,7 +166,24 @@ func grantErr(status int, code, desc, reason string) *httpx.Error {
 type accessClaims struct {
 	auth.Base
 	Email string `json:"email,omitempty"`
+	// Rev is the send's revision date when the token was issued. Owner
+	// edits (including disabling or changing the password) move it, which
+	// invalidates outstanding tokens; counting an access does not.
+	Rev string `json:"rev"`
 }
+
+// sendRev is the revision of s as bound into access tokens.
+func sendRev(s *model.Send) string { return store.FormatTime(s.RevisionDate) }
+
+// staleToken reports whether the request carries a send_access token that
+// was issued for an earlier revision of s. Requests without a token (the
+// legacy endpoints) are never stale.
+func staleToken(r *http.Request, s *model.Send) bool {
+	c, ok := r.Context().Value(ctxKey{}).(*accessClaims)
+	return ok && !crypto.ConstantTimeEqual(c.Rev, sendRev(s))
+}
+
+var errStaleToken = httpx.Unauthorized("Invalid token.")
 
 func (h *handler) sendAccessGrant(w http.ResponseWriter, r *http.Request, f httpx.Form) error {
 	if !h.d.Limits.Unauth.AllowIP(r) {
@@ -214,7 +231,7 @@ func (h *handler) sendAccessGrant(w http.ResponseWriter, r *http.Request, f http
 	default:
 		return grantErr(400, "invalid_request", "email and otp are required.", reasonEmailAndOTPReqd)
 	}
-	c := &accessClaims{Email: strings.ToLower(strings.TrimSpace(cred.email))}
+	c := &accessClaims{Email: strings.ToLower(strings.TrimSpace(cred.email)), Rev: sendRev(s)}
 	c.Subject = s.ID
 	tok, err := h.d.Auth.Sign(auth.KindSendAccess, c, accessTokenTTL)
 	if err != nil {
@@ -231,27 +248,33 @@ func (h *handler) sendAccessGrant(w http.ResponseWriter, r *http.Request, f http
 type ctxKey struct{}
 
 // requireSendAccess authenticates the bearer token of the send_access grant
-// and stores the send id in the context.
+// and stores its claims in the context. The revision it is bound to is
+// checked against the send where the send is loaded (accessText/accessFile).
 func (h *handler) requireSendAccess(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		var c accessClaims
-		if !ok || h.d.Auth.Verify(auth.KindSendAccess, tok, &c) != nil || !crypto.IsUUID(c.Subject) {
+		c := &accessClaims{}
+		if !ok || h.d.Auth.Verify(auth.KindSendAccess, tok, c) != nil || !crypto.IsUUID(c.Subject) || c.Rev == "" {
 			httpx.WriteError(w, r, nil, httpx.Unauthorized("Invalid token."))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c.Subject)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
 	})
 }
 
+func tokenSendID(r *http.Request) string {
+	if c, ok := r.Context().Value(ctxKey{}).(*accessClaims); ok {
+		return c.Subject
+	}
+	return ""
+}
+
 func (h *handler) tokenAccess(w http.ResponseWriter, r *http.Request) error {
-	id, _ := r.Context().Value(ctxKey{}).(string)
-	return h.accessText(w, r, id)
+	return h.accessText(w, r, tokenSendID(r))
 }
 
 func (h *handler) tokenAccessFile(w http.ResponseWriter, r *http.Request) error {
-	id, _ := r.Context().Value(ctxKey{}).(string)
-	return h.accessFile(w, r, id, r.PathValue("file_id"))
+	return h.accessFile(w, r, tokenSendID(r), r.PathValue("file_id"))
 }
 
 // ---- legacy endpoints (password in the body) ----
@@ -329,6 +352,9 @@ func (h *handler) accessText(w http.ResponseWriter, r *http.Request, id string) 
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	if staleToken(r, s) {
+		return errStaleToken
+	}
 	if !accessible(s, h.d.Now()) {
 		return errInaccessible
 	}
@@ -360,6 +386,9 @@ func (h *handler) accessFile(w http.ResponseWriter, r *http.Request, id, fileID 
 	}
 	if err != nil {
 		return httpx.Internal(err)
+	}
+	if staleToken(r, s) {
+		return errStaleToken
 	}
 	if s.Type != typeFile || !accessible(s, h.d.Now()) || fileMetaOf(parseData(s.Data)).ID != fileID {
 		return errInaccessible

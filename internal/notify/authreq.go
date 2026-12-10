@@ -2,10 +2,12 @@ package notify
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -233,7 +235,14 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 	}
 	now := a.d.Now().UTC()
 	if in.RequestApproved {
-		if in.Key == "" || len(in.Key) > 8192 || (in.MasterPasswordHash != nil && len(*in.MasterPasswordHash) > 1024) {
+		if !validApprovalKey(in.Key) || (in.MasterPasswordHash != nil && len(*in.MasterPasswordHash) > 1024) {
+			return httpx.BadRequest("Invalid request.")
+		}
+		// Deviation from upstream: a device cannot approve its own request.
+		// Login with device needs a second device; letting the requester
+		// approve itself turned a stolen access token (no master password)
+		// into a fresh device session with its own refresh token.
+		if crypto.ConstantTimeEqual(dev.ID, req.RequestDeviceIdentifier) {
 			return httpx.BadRequest("Invalid request.")
 		}
 		// Atomic: only one answer can win.
@@ -263,6 +272,27 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// validApprovalKey reports whether key is what an approving client sends:
+// the user key encrypted to the request's RSA public key, an EncString of
+// type 4 (RSA-OAEP-SHA1, "4.<base64>") whose ciphertext is one RSA block of
+// a 2048, 3072 or 4096 bit key. The server cannot check that it decrypts,
+// but anything else is not a real approval.
+func validApprovalKey(key string) bool {
+	b64, ok := strings.CutPrefix(key, "4.")
+	if !ok || len(key) > 8192 {
+		return false
+	}
+	ct, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return false
+	}
+	switch len(ct) {
+	case 256, 384, 512:
+		return true
+	}
+	return false
+}
 
 // response is the unauthenticated poll of the requesting device. It proves
 // itself with the access code (compared against the stored hash in constant
@@ -299,9 +329,9 @@ type loginVerifier struct{ d *app.Deps }
 var _ app.AuthRequests = loginVerifier{}
 
 // VerifyLogin checks the access code of an approved, unused request of the
-// user that was created at most 5 minutes ago from the same IP. Unknown
-// requests still cost one hash comparison.
-func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode string, ip netip.Addr) error {
+// user that was created at most 5 minutes ago from the same IP by the device
+// that is now logging in. Unknown requests still cost one hash comparison.
+func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode, deviceIdentifier string, ip netip.Addr) error {
 	req, err := v.d.Store.GetAuthRequestForUser(ctx, id, userID)
 	stored := crypto.HashCode(v.d.CodeKey, crypto.PurposeAuthRequestCode, "dummy")
 	if err == nil {
@@ -315,7 +345,8 @@ func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode s
 		return err
 	}
 	if !codeOK || req.UserID != userID || req.Approved == nil || !*req.Approved || req.AuthenticationDate != nil ||
-		!v.d.Now().Before(req.CreationDate.Add(authRequestLoginWindow)) || req.RequestIP != ip.String() {
+		!v.d.Now().Before(req.CreationDate.Add(authRequestLoginWindow)) || req.RequestIP != ip.String() ||
+		!crypto.ConstantTimeEqual(req.RequestDeviceIdentifier, deviceIdentifier) {
 		return app.ErrAuthRequestInvalid
 	}
 	return nil

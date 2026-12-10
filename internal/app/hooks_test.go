@@ -34,7 +34,7 @@ func TestDefaults(t *testing.T) {
 	if p, _ := h.Policies().MasterPasswordPolicy(ctx, "u"); p["object"] != "masterPasswordPolicy" {
 		t.Fatal("default master password policy shape")
 	}
-	if err := h.AuthRequests().VerifyLogin(ctx, "u", "r", "c", netipZero); !errors.Is(err, ErrAuthRequestInvalid) {
+	if err := h.AuthRequests().VerifyLogin(ctx, "u", "r", "c", "d", netipZero); !errors.Is(err, ErrAuthRequestInvalid) {
 		t.Fatal("default auth requests accept")
 	}
 	if ok, _ := h.RegistrationAllowed(ctx, "x@y.z"); ok {

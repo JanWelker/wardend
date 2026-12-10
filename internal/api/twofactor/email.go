@@ -312,7 +312,7 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 			return fail()
 		}
 	case req.AuthRequestID != "" && req.AuthRequestAccessCode != "":
-		if h.d.Hooks.AuthRequests().VerifyLogin(ctx, u.ID, req.AuthRequestID, req.AuthRequestAccessCode, ip) != nil {
+		if h.d.Hooks.AuthRequests().VerifyLogin(ctx, u.ID, req.AuthRequestID, req.AuthRequestAccessCode, req.DeviceIdentifier, ip) != nil {
 			crypto.DummyVerify(req.AuthRequestAccessCode, h.d.Config.PasswordIterations)
 			return fail()
 		}

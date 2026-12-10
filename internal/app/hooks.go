@@ -262,9 +262,10 @@ var ErrAuthRequestInvalid = errors.New("auth request invalid")
 type AuthRequests interface {
 	// VerifyLogin checks a password-grant login that carries "authRequest"
 	// instead of a master password hash: the request must belong to userID,
-	// be approved, unused, younger than 5 minutes, come from ip, and
-	// accessCode must match (constant time).
-	VerifyLogin(ctx context.Context, userID, authRequestID, accessCode string, ip netip.Addr) error
+	// be approved, unused, younger than 5 minutes and come from ip;
+	// accessCode must match (constant time); and deviceIdentifier (the
+	// logging-in device) must be the device that created the request.
+	VerifyLogin(ctx context.Context, userID, authRequestID, accessCode, deviceIdentifier string, ip netip.Addr) error
 	// MarkUsed records the authentication date; false when it was already used.
 	MarkUsed(ctx context.Context, authRequestID string) (bool, error)
 }
@@ -273,7 +274,7 @@ type AuthRequests interface {
 type NoAuthRequests struct{}
 
 func (NoAuthRequests) isDefault() {}
-func (NoAuthRequests) VerifyLogin(context.Context, string, string, string, netip.Addr) error {
+func (NoAuthRequests) VerifyLogin(context.Context, string, string, string, string, netip.Addr) error {
 	return ErrAuthRequestInvalid
 }
 func (NoAuthRequests) MarkUsed(context.Context, string) (bool, error) { return false, nil }

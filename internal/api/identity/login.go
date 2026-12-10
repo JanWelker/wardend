@@ -109,7 +109,11 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	}
 
 	if viaAuthRequest {
-		if err := d.Hooks.AuthRequests().VerifyLogin(ctx, u.ID, authRequestID, password, ip); err != nil {
+		// With an auth request the "password" field carries the request's
+		// access code, not a master password hash.
+		accessCode := f.Get("password")
+		err := d.Hooks.AuthRequests().VerifyLogin(ctx, u.ID, authRequestID, accessCode, f.Get("device_identifier"), ip)
+		if err != nil {
 			// Deviation from upstream: same message and the same hashing work
 			// as an unknown account, so this path cannot enumerate accounts.
 			crypto.DummyVerify(password, d.Config.PasswordIterations)

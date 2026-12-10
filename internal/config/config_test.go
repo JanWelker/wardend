@@ -341,13 +341,13 @@ func TestCanCreateOrg(t *testing.T) {
 
 func TestPrefixes(t *testing.T) {
 	r := NewReader(MapLookup(map[string]string{
-		"P": "10.1.2.3/8, 192.168.0.1, ::1, 2001:db8::1234/32, ::ffff:1.2.3.4",
+		"P": "10.1.2.3/8, 192.168.0.1, ::1, 2001:db8::1234/32, ::ffff:1.2.3.4, ::ffff:172.16.0.0/108",
 	}))
 	got := r.Prefixes("P")
 	if r.Err() != nil {
 		t.Fatal(r.Err())
 	}
-	want := []string{"10.0.0.0/8", "192.168.0.1/32", "::1/128", "2001:db8::/32", "1.2.3.4/32"}
+	want := []string{"10.0.0.0/8", "192.168.0.1/32", "::1/128", "2001:db8::/32", "1.2.3.4/32", "172.16.0.0/12"}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}
@@ -361,6 +361,15 @@ func TestPrefixes(t *testing.T) {
 	}
 	if NewReader(MapLookup(nil)).Prefixes("P") != nil {
 		t.Error("unset should be nil")
+	}
+	// L6: a mapped range must match the unmapped peer addresses.
+	if !got[5].Contains(netip.MustParseAddr("172.20.1.1")) {
+		t.Error("IPv4-mapped CIDR does not match IPv4 peers")
+	}
+	bad := NewReader(MapLookup(map[string]string{"P": "::ffff:0:0/80"}))
+	bad.Prefixes("P")
+	if bad.Err() == nil {
+		t.Error("mapped CIDR wider than IPv4 accepted")
 	}
 }
 

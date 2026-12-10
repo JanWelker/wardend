@@ -176,13 +176,15 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	if err != nil {
 		return fail(err)
 	}
+	ipResolver := httpx.NewIPResolver(cfg.TrustedProxies, cfg.ClientIPHeader)
+	ipResolver.Log = log
 	var h http.Handler = r
 	if cfg.DomainPath != "" {
 		h = http.StripPrefix(cfg.DomainPath, h)
 	}
 	s.Handler = httpx.Chain(h,
 		httpx.Recover(log),
-		httpx.NewIPResolver(cfg.TrustedProxies, cfg.ClientIPHeader).Middleware(),
+		ipResolver.Middleware(),
 		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
 		httpx.Logging(log),
 		httpx.SecurityHeaders(httpx.HeaderOptions{

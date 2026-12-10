@@ -1,10 +1,13 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +80,28 @@ func TestIPResolverXFF(t *testing.T) {
 				t.Errorf("got %s want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// L6: a proxy missing from the trusted list is reported once.
+func TestIPResolverWarnsUntrustedLocalProxy(t *testing.T) {
+	var buf bytes.Buffer
+	res := NewIPResolver(prefixes(t, "10.0.0.0/8"), "")
+	res.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	xff := map[string][]string{"X-Forwarded-For": {"1.2.3.4"}}
+	res.Resolve(reqFrom("203.0.113.9:1", xff)) // public peer: just a client
+	res.Resolve(reqFrom("127.0.0.1:1", nil))   // no header
+	res.Resolve(reqFrom("10.1.1.1:1", xff))    // trusted
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected warning: %s", buf.String())
+	}
+	for range 3 {
+		if got := res.Resolve(reqFrom("172.17.0.1:1", xff)); got.String() != "172.17.0.1" {
+			t.Fatalf("untrusted header honoured: %s", got)
+		}
+	}
+	if n := strings.Count(buf.String(), "level=WARN"); n != 1 {
+		t.Fatalf("%d warnings: %s", n, buf.String())
 	}
 }
 

@@ -198,6 +198,16 @@ func (r *Reader) Prefixes(key string) []netip.Prefix {
 				r.Fail(key, "invalid CIDR %q", e)
 				continue
 			}
+			// Peer addresses are unmapped before matching, so an
+			// IPv4-mapped range (::ffff:10.0.0.0/104) would never match;
+			// translate it to the IPv4 range it means.
+			if p.Addr().Is4In6() {
+				if p.Bits() < 96 {
+					r.Fail(key, "IPv4-mapped CIDR %q is wider than the IPv4 space", e)
+					continue
+				}
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
 			out = append(out, p.Masked())
 			continue
 		}

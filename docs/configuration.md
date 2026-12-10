@@ -103,7 +103,7 @@ the proxy and shares one bucket.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WARDEND_TRUSTED_PROXIES` | empty | List of IPs or CIDR ranges of reverse proxies whose client IP header is believed. Empty means the TCP peer address is always the client address. Ranges wider than `/8` are refused. |
+| `WARDEND_TRUSTED_PROXIES` | empty | List of IPs or CIDR ranges of reverse proxies whose client IP header is believed. Empty means the TCP peer address is always the client address. Ranges wider than `/8` are refused. IPv4-mapped IPv6 ranges (`::ffff:10.0.0.0/104`) are read as the IPv4 range they mean. When a loopback or private address that is not listed sends the client IP header, the header is ignored and the server logs one warning: that is usually your own proxy missing from this list. |
 | `WARDEND_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header the trusted proxy sets. One of `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Fly-Client-IP`. |
 | `WARDEND_RATELIMIT_LOGIN_PER_MINUTE` / `_BURST` | `10` / `10` | Password and token requests on `/identity/connect/token` per IP; also the budget of failed logins per (account, IP) pair, so failures from one address never lock the owner out elsewhere. |
 | `WARDEND_RATELIMIT_LOGIN_ACCOUNT_PER_MINUTE` / `_BURST` | `300` / `300` | Failed logins per account from all addresses together: a backstop against distributed guessing. Logins from a device the account already knows are exempt from it. |

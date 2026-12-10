@@ -2,10 +2,12 @@ package httpx
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 )
 
 type ctxKey int
@@ -44,6 +46,12 @@ func WithClientIP(ctx context.Context, ip netip.Addr) context.Context {
 type IPResolver struct {
 	Trusted []netip.Prefix
 	Header  string // canonical header name
+	// Log, when set, gets one warning the first time a loopback or private
+	// peer that is not trusted sends Header: almost always a reverse proxy
+	// missing from WARDEND_TRUSTED_PROXIES, which makes every client share
+	// the proxy's address (and its rate limits).
+	Log    *slog.Logger
+	warned atomic.Bool
 }
 
 // NewIPResolver returns a resolver honouring header only from trusted proxies.
@@ -66,7 +74,16 @@ func (p *IPResolver) trusted(a netip.Addr) bool {
 // Resolve returns the client IP of r.
 func (p *IPResolver) Resolve(r *http.Request) netip.Addr {
 	peer := parseRemoteAddr(r.RemoteAddr)
-	if !peer.IsValid() || !p.trusted(peer) {
+	if !peer.IsValid() {
+		return peer
+	}
+	if !p.trusted(peer) {
+		if p.Log != nil && (peer.IsLoopback() || peer.IsPrivate()) && r.Header.Get(p.Header) != "" &&
+			p.warned.CompareAndSwap(false, true) {
+			p.Log.Warn("client IP header from an untrusted proxy address ignored; all clients behind it share one "+
+				"address for rate limits and logs. Add the proxy to WARDEND_TRUSTED_PROXIES if it is yours",
+				"peer", peer.String(), "header", p.Header)
+		}
 		return peer
 	}
 	values := r.Header.Values(p.Header)

@@ -105,6 +105,51 @@ func (h *handler) spaceLeft(ctx context.Context, s *store.Store, c *model.Cipher
 	return limit - used + adjust, nil
 }
 
+// quotaFor is the attachment storage limit of the cipher's owner, 0 when
+// unlimited.
+func (h *handler) quotaFor(c *model.Cipher) int64 {
+	switch {
+	case c.UserID != nil:
+		return h.d.Config.UserAttachmentLimit
+	case c.OrgID != nil:
+		return h.orgAttachmentLimit
+	}
+	return 0
+}
+
+// checkQuotaTx is the authoritative quota check, run inside the transaction
+// that records an upload's real size: it fails when the owner of cipherID
+// would hold more than its limit after delta more bytes. The cipher is read
+// again in tx so an ownership change since the request started is seen, and
+// the transaction (BEGIN IMMEDIATE) serialises concurrent uploads, so every
+// check sees the sizes the others committed.
+func (h *handler) checkQuotaTx(ctx context.Context, tx *store.Store, cipherID string, delta int64) error {
+	c, err := tx.GetCipher(ctx, cipherID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errNoCipher()
+		}
+		return err
+	}
+	limit := h.quotaFor(c)
+	if limit == 0 {
+		return nil
+	}
+	var used int64
+	if c.UserID != nil {
+		used, err = tx.AttachmentSizeByUser(ctx, *c.UserID)
+	} else {
+		used, err = tx.AttachmentSizeByOrg(ctx, *c.OrgID)
+	}
+	if err != nil {
+		return err
+	}
+	if used+delta > limit {
+		return httpx.BadRequest("Attachment storage limit exceeded with this file")
+	}
+	return nil
+}
+
 // adminScopeFor is the scope of a route that does not say which one it is:
 // the member's own authority decides.
 func adminScopeFor(ua *userAccess, c *model.Cipher) scope {
@@ -356,8 +401,16 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		return httpx.NotFound("Attachment doesn't exist")
 	}
 	name := attachmentPath(c.ID, att.ID)
-	// An uploaded file is never replaced: the attachment row and its key
-	// belong to that content.
+	// Uploads of one attachment are serialised, so the "already uploaded"
+	// check below and the write are one step: two concurrent uploads cannot
+	// both pass the check, and an uploaded file is never replaced (the
+	// attachment row and its key belong to that content).
+	unlock := h.uploadLocks.lock(name)
+	defer unlock()
+	// Read the row again under the lock: it may have been deleted meanwhile.
+	if att, err = h.d.Store.GetAttachment(ctx, att.ID, c.ID); err != nil {
+		return httpx.NotFound("Attachment doesn't exist")
+	}
 	if _, err := h.d.Files.Size(storage.Attachments, name); err == nil {
 		return httpx.BadRequest("The attachment was already uploaded.")
 	}
@@ -366,6 +419,12 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		return httpx.Internal(err)
 	}
 	limit := min(att.FileSize+uploadLeeway, h.d.Config.MaxAttachmentSize, left)
+	if h.quotaFor(c) > 0 {
+		// Deliberately stricter than upstream: with a storage limit the
+		// file may not exceed the announced size, which the quota was
+		// checked against. Clients announce the exact encrypted size.
+		limit = min(limit, att.FileSize)
+	}
 	size, _, _, err := h.multipartUpload(w, r, name, limit)
 	if err != nil {
 		return err
@@ -375,19 +434,51 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		_ = h.d.Store.DeleteAttachment(ctx, att.ID, c.ID)
 		return httpx.BadRequest("Attachment size mismatch")
 	}
-	if size != att.FileSize {
-		att.FileSize = size
-		if err := h.d.Store.UpdateAttachment(ctx, att); err != nil {
-			h.removeUpload(name, size)
-			return httpx.Internal(err)
+	// Record the real size and re-check the quota with it in one
+	// transaction; the announce-time check only saw the announced size.
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		cur, err := tx.GetAttachment(ctx, att.ID, c.ID)
+		if err != nil {
+			return err
 		}
+		if err := h.checkQuotaTx(ctx, tx, c.ID, size-cur.FileSize); err != nil {
+			return err
+		}
+		if size == cur.FileSize {
+			return nil
+		}
+		cur.FileSize = size
+		return tx.UpdateAttachment(ctx, cur)
+	})
+	if err != nil {
+		h.removeUpload(name, size)
+		var he *httpx.Error
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// Deleted while the file was streaming.
+			return httpx.NotFound("Attachment doesn't exist")
+		case errors.As(err, &he):
+			// Over quota: drop the attachment like a size mismatch.
+			if derr := h.d.Store.DeleteAttachment(ctx, att.ID, c.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+				h.d.Log.Warn("removing attachment failed", "err", derr)
+			}
+			return he
+		}
+		return httpx.Internal(err)
 	}
 	return httpx.NoContent(w)
 }
 
-// legacy upload: the attachment row is created with the file.
-func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAccess, c *model.Cipher, adjust int64) error {
+// legacy upload: the attachment row is created with the file. When replace
+// is set (sharing), that attachment row is deleted in the same transaction
+// that creates the new one, so its size is credited exactly once even when
+// two requests race to replace it.
+func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAccess, c *model.Cipher, replace *model.Attachment) error {
 	ctx := r.Context()
+	var adjust int64
+	if replace != nil {
+		adjust = replace.FileSize
+	}
 	left, err := h.spaceLeft(ctx, h.d.Store, c, adjust)
 	if err != nil {
 		return httpx.Internal(err)
@@ -395,6 +486,7 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 	if left <= 0 {
 		return httpx.BadRequest("Attachment storage limit reached! Delete some attachments to free up space")
 	}
+	// The new attachment id is fresh, so this write cannot replace a file.
 	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID}
 	name := attachmentPath(c.ID, att.ID)
 	size, fileName, key, err := h.multipartUpload(w, r, name, min(h.d.Config.MaxAttachmentSize, left))
@@ -411,7 +503,15 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 	}
 	att.FileName, att.FileSize, att.AKey = fileName, size, &key
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
-		if err := h.checkAttachmentSpace(ctx, tx, c, size, adjust); err != nil {
+		if replace != nil {
+			if err := tx.DeleteAttachment(ctx, replace.ID, c.ID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return httpx.NotFound("Attachment doesn't exist")
+				}
+				return err
+			}
+		}
+		if err := h.checkQuotaTx(ctx, tx, c.ID, size); err != nil {
 			return err
 		}
 		return tx.CreateAttachment(ctx, att)
@@ -437,7 +537,7 @@ func (h *handler) uploadAttachmentLegacy(sc scope) httpx.HandlerFunc {
 		if !acc.writable() {
 			return httpx.BadRequest("Cipher is not write accessible")
 		}
-		if err := h.legacyUpload(w, r, ua, c, 0); err != nil {
+		if err := h.legacyUpload(w, r, ua, c, nil); err != nil {
 			return err
 		}
 		if err := h.notifyAttachmentChange(ctx, r, c, evCipherAttachmentCreated); err != nil {
@@ -472,11 +572,12 @@ func (h *handler) shareAttachment(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return httpx.NotFound("Attachment doesn't exist")
 	}
-	if err := h.legacyUpload(w, r, ua, c, old.FileSize); err != nil {
+	// Hold the old attachment's upload lock so a v2 upload of it cannot
+	// complete while it is being replaced.
+	unlock := h.uploadLocks.lock(attachmentPath(c.ID, old.ID))
+	defer unlock()
+	if err := h.legacyUpload(w, r, ua, c, old); err != nil {
 		return err
-	}
-	if err := h.d.Store.DeleteAttachment(ctx, old.ID, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return httpx.Internal(err)
 	}
 	h.removeUpload(attachmentPath(c.ID, old.ID), 0)
 	if err := h.notifyAttachmentChange(ctx, r, c, evCipherAttachmentCreated); err != nil {

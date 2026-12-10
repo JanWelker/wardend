@@ -37,6 +37,8 @@ type handler struct {
 	orgAttachmentLimit int64
 	trashDays          int
 	maxImportBody      int64
+	// uploadLocks serialise uploads per attachment (key: file path).
+	uploadLocks keyedMutex
 }
 
 // Register adds the vault routes and installs its hooks.

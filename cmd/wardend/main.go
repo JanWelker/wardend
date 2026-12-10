@@ -54,7 +54,7 @@ func subcommand(args []string) int {
 		fmt.Println(versionString())
 		return 0
 	case "healthcheck":
-		return healthcheck(os.LookupEnv, &http.Client{}, os.Stderr)
+		return healthcheck(os.LookupEnv, healthClient(), os.Stderr)
 	case "help", "--help", "-h":
 		fmt.Fprintln(os.Stderr, "usage: wardend [hash|version|healthcheck]")
 		return 0
@@ -143,6 +143,16 @@ func healthURL(getenv func(string) (string, bool)) string {
 	return "http://" + net.JoinHostPort(host, port) + prefix + "/alive"
 }
 
+// healthClient is the client of the healthcheck: it talks to the local server
+// only, so it ignores HTTP(S)_PROXY and never follows redirects.
+func healthClient() *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Timeout:       3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // healthcheck returns 0 when the server answers /alive with 200 within 3s.
 func healthcheck(getenv func(string) (string, bool), c *http.Client, errw io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -152,7 +162,6 @@ func healthcheck(getenv func(string) (string, bool), c *http.Client, errw io.Wri
 		fmt.Fprintln(errw, "healthcheck:", err)
 		return 1
 	}
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		fmt.Fprintln(errw, "healthcheck:", err)

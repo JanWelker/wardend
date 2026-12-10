@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -50,13 +51,13 @@ func TestHealthcheck(t *testing.T) {
 	e := env(map[string]string{"WARDEND_LISTEN_ADDR": u.Host})
 	for st, want := range map[int]int{200: 0, 500: 1, 503: 1, 302: 1} {
 		status = st
-		if got := healthcheck(e, &http.Client{}, io.Discard); got != want {
+		if got := healthcheck(e, healthClient(), io.Discard); got != want {
 			t.Errorf("status %d: exit %d want %d", st, got, want)
 		}
 	}
 	ts.Close()
 	var sb strings.Builder
-	if healthcheck(e, &http.Client{}, &sb) != 1 || sb.Len() == 0 {
+	if healthcheck(e, healthClient(), &sb) != 1 || sb.Len() == 0 {
 		t.Error("closed server must fail with a message")
 	}
 }
@@ -64,5 +65,26 @@ func TestHealthcheck(t *testing.T) {
 func TestVersionString(t *testing.T) {
 	if !strings.Contains(versionString(), "dev") {
 		t.Fatal(versionString())
+	}
+}
+
+func TestHealthClientIgnoresProxyAndRedirects(t *testing.T) {
+	c := healthClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatal("healthcheck transport must not use a proxy")
+	}
+	if err := c.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("CheckRedirect = %v, want ErrUseLastResponse", err)
+	}
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	if got := healthcheck(env(map[string]string{"WARDEND_LISTEN_ADDR": u.Host}), c, io.Discard); got != 1 || hits != 1 {
+		t.Fatalf("exit %d after %d requests; a redirect must fail without being followed", got, hits)
 	}
 }

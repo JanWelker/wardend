@@ -13,7 +13,7 @@ import (
 
 // M3: DecodeForm refuses by Content-Length before reading anything.
 func TestDecodeFormRejectsByContentLength(t *testing.T) {
-	r := httptest.NewRequest("POST", "/", strings.NewReader("a=b"))
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("a=b"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.ContentLength = MaxUnauthBody + 1
 	_, err := DecodeForm(httptest.NewRecorder(), r, MaxUnauthBody)

@@ -155,6 +155,26 @@ func (a *wsAPI) serveHub(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// pendingAuthRequest checks that id is a pending, unexpired auth request:
+// only those can be waited for, otherwise anyone could hold anonymous
+// connections open for free. The id is random and only known to the
+// requester, so misses are charged to the per-IP limiter.
+func (a *wsAPI) pendingAuthRequest(r *http.Request, id string) error {
+	key := "ws:" + httpx.IPKey(clientIP(r))
+	if a.d.Limits.Unauth.Blocked(key) {
+		return httpx.TooManyRequests()
+	}
+	req, err := a.d.Store.GetAuthRequest(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return httpx.Internal(err)
+	}
+	if err != nil || req.CreationDate.Before(a.d.Now().Add(-authRequestTTL)) {
+		a.d.Limits.Unauth.Allow(key)
+		return httpx.BadRequest("Invalid token.")
+	}
+	return nil
+}
+
 func (a *wsAPI) serveAnonymous(w http.ResponseWriter, r *http.Request) error {
 	tok := r.URL.Query().Get("Token")
 	if tok == "" {
@@ -165,21 +185,8 @@ func (a *wsAPI) serveAnonymous(w http.ResponseWriter, r *http.Request) error {
 	if !crypto.IsUUID(tok) {
 		return httpx.BadRequest("Invalid token.")
 	}
-	// Only a pending, unexpired auth request can be waited for; without
-	// this check anyone could hold anonymous connections open for free.
-	// The id is random and only known to the requester, so misses are
-	// charged to the per-IP limiter.
-	key := "ws:" + httpx.IPKey(clientIP(r))
-	if a.d.Limits.Unauth.Blocked(key) {
-		return httpx.TooManyRequests()
-	}
-	req, err := a.d.Store.GetAuthRequest(r.Context(), strings.ToLower(tok))
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return httpx.Internal(err)
-	}
-	if err != nil || req.CreationDate.Before(a.d.Now().Add(-authRequestTTL)) {
-		a.d.Limits.Unauth.Allow(key)
-		return httpx.BadRequest("Invalid token.")
+	if err := a.pendingAuthRequest(r, strings.ToLower(tok)); err != nil {
+		return err
 	}
 	ws, err := a.accept(w, r)
 	if err != nil {

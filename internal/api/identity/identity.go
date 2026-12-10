@@ -146,16 +146,18 @@ func (h *handler) invitationCounts(emailVerified bool) bool {
 func (h *handler) checkInviteToken(ctx context.Context, email string, c *auth.InviteClaims) (bool, error) {
 	d := h.d
 	existing, err := d.Store.GetUserByEmail(ctx, email)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) {
+		existing = nil
+	} else if err != nil {
 		return false, err
 	}
 	if c.OrgID == app.AdminInviteID && c.MemberID == app.AdminInviteID {
-		if err == nil && !existing.HasMasterPassword() {
+		if existing != nil && !existing.HasMasterPassword() {
 			return true, nil
 		}
 		return d.Store.HasInvitation(ctx, email)
 	}
-	if err != nil || !crypto.IsUUID(c.OrgID) || !crypto.IsUUID(c.MemberID) {
+	if existing == nil || !crypto.IsUUID(c.OrgID) || !crypto.IsUUID(c.MemberID) {
 		return false, nil
 	}
 	m, err := d.Store.GetMembership(ctx, c.MemberID, c.OrgID)

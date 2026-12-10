@@ -244,7 +244,7 @@ func TestOrgInviteTokenNeedsLiveMembership(t *testing.T) {
 	}
 }
 
-func refreshWith(c *testutil.Client, tok string) (int, string) {
+func refreshWith(c *testutil.Client, tok string) (status int, next string) {
 	st, out := c.Token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok}, "client_id": {"web"}})
 	s, _ := out["refresh_token"].(string)
 	return st, s

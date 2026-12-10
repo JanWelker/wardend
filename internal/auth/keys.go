@@ -128,7 +128,7 @@ func createCodeKey(path string) (crypto.CodeKey, error) {
 		}
 		return nil, fmt.Errorf("create %s: %w", path, err)
 	}
-	if _, err := f.Write([]byte(hex.EncodeToString(key) + "\n")); err != nil {
+	if _, err := f.WriteString(hex.EncodeToString(key) + "\n"); err != nil {
 		f.Close()
 		os.Remove(path)
 		return nil, err

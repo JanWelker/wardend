@@ -22,12 +22,15 @@ package admin
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -50,6 +53,15 @@ const (
 	maxSessionAge = 12 * time.Hour
 	maxTokenLen   = 1024
 
+	// verifySlots bounds concurrent Argon2id verifications: each one allocates
+	// the PHC's memory cost (64 MiB by default), so unbounded parallel logins
+	// from many addresses would exhaust the container's memory.
+	verifySlots = 2
+	// globalLoginFactor scales the per-IP admin login limit into one limit for
+	// hashed login attempts across all clients; the per-IP limiter alone is
+	// bypassed by rotating addresses.
+	globalLoginFactor = 10
+
 	adminCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 
@@ -58,6 +70,18 @@ type sessionClaims struct {
 	auth.Base
 	CSRF    string `json:"csrf"`
 	Started int64  `json:"started"`
+	// TokenID binds the session to the configured admin token (see tokenID), so
+	// rotating the token ends every existing session.
+	TokenID string `json:"tid"`
+}
+
+// verifyPHC is replaced in tests to observe concurrency.
+var verifyPHC = crypto.VerifyArgon2idPHC
+
+// tokenID is a short digest of the configured admin PHC string.
+func tokenID(phc string) string {
+	sum := sha256.Sum256([]byte(phc))
+	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
 type session struct {
@@ -71,6 +95,9 @@ type handler struct {
 	base  string // public path prefix of the panel, e.g. "/vault/admin"
 	tpl   *template.Template
 	start time.Time
+
+	verifySem   chan struct{}
+	globalLogin *httpx.Limiter
 }
 
 // adminFn is a route handler; s is nil on routes without a session.
@@ -149,7 +176,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	if err != nil {
 		return err
 	}
-	h := &handler{d: d, base: d.Config.DomainPath + "/admin", tpl: tpl, start: d.Now()}
+	h := &handler{d: d, base: d.Config.DomainPath + "/admin", tpl: tpl, start: d.Now(),
+		verifySem:   make(chan struct{}, verifySlots),
+		globalLogin: httpx.NewLimiter(d.Config.AdminRateLimit.PerMinute*globalLoginFactor, d.Config.AdminRateLimit.Burst*globalLoginFactor, 1, d.Now)}
 	for _, rt := range h.routeTable() {
 		var mw []httpx.Middleware
 		mw = append(mw, adminHeaders)
@@ -279,6 +308,10 @@ func safeNext(s string) string {
 	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || strings.HasPrefix(u.Path, "//") {
 		return ""
 	}
+	// Only canonical paths: no dot segments, no empty segments ("/admin/..//evil.com").
+	if u.Path != "/admin" && !strings.HasPrefix(u.Path, "/admin/") || path.Clean(u.Path) != u.Path {
+		return ""
+	}
 	return s
 }
 
@@ -298,7 +331,7 @@ func (h *handler) issue(w http.ResponseWriter, csrf string, started time.Time) (
 	if rest := started.Add(maxSessionAge).Sub(h.d.Now()); rest < ttl {
 		ttl = rest
 	}
-	c := &sessionClaims{CSRF: csrf, Started: started.Unix()}
+	c := &sessionClaims{CSRF: csrf, Started: started.Unix(), TokenID: tokenID(h.d.Config.AdminToken)}
 	c.Subject = "admin"
 	tok, err := h.d.Auth.Sign(auth.KindAdmin, c, ttl)
 	if err != nil {
@@ -317,6 +350,9 @@ func (h *handler) session(r *http.Request) *session {
 	}
 	claims := &sessionClaims{}
 	if err := h.d.Auth.Verify(auth.KindAdmin, c.Value, claims); err != nil || claims.Subject != "admin" || claims.CSRF == "" {
+		return nil
+	}
+	if subtle.ConstantTimeCompare([]byte(claims.TokenID), []byte(tokenID(h.d.Config.AdminToken))) != 1 {
 		return nil
 	}
 	started := time.Unix(claims.Started, 0)
@@ -423,8 +459,19 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 	tok := r.PostFormValue("token")
 	ok := false
 	if tok != "" && len(tok) <= maxTokenLen {
+		// Global limit first, then a non-blocking slot: Argon2id is memory-hard
+		// and must not run in parallel without bound.
+		if !h.globalLogin.Allow("admin-login") {
+			return httpx.TooManyRequests()
+		}
+		select {
+		case h.verifySem <- struct{}{}:
+			defer func() { <-h.verifySem }()
+		default:
+			return httpx.TooManyRequests()
+		}
 		var err error
-		ok, err = crypto.VerifyArgon2idPHC(h.d.Config.AdminToken, tok)
+		ok, err = verifyPHC(h.d.Config.AdminToken, tok)
 		if err != nil {
 			h.d.Log.Error("admin token in config is not a valid Argon2id PHC string", "err", err)
 			ok = false

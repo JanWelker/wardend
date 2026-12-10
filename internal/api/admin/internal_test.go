@@ -16,7 +16,12 @@ func TestSafeNext(t *testing.T) {
 		{"/\\evil.com", ""},
 		{"/admin\\evil", ""},
 		{"/adminx", ""},
-		{"/admin//evil.com", "/admin//evil.com"}, // still below /admin on our own host
+		{"/admin//evil.com", ""},
+		{"/admin/..//evil.com", ""},
+		{"/admin/../x", ""},
+		{"/admin/./x", ""},
+		{"/admin/x/", ""},
+		{"/admin/users/overview?a=1", "/admin/users/overview?a=1"},
 		{"/admin/\r\nSet-Cookie: x=1", ""},
 		{"/admin/a b", ""},
 		{"/other", ""},

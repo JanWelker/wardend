@@ -442,6 +442,8 @@ func (h *handler) postSecurityStamp(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 	ctx := r.Context()
+	// "Deauthorize sessions" also ends API key logins (see SetPassword).
+	u.APIKey = nil
 	if err := SaveWithNewStamp(ctx, h.d, u); err != nil {
 		return SaveError(err)
 	}

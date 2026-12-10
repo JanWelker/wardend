@@ -2,11 +2,47 @@ package accounts_test
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
+
+// L5: the personal API key logs in without master password or 2FA, so it
+// must not survive "deauthorize sessions" or a password change.
+func TestAPIKeyDroppedWithSessions(t *testing.T) {
+	srv := testutil.NewServer(t)
+	apiLogin := func(c *testutil.Client, secret string) int {
+		st, _ := c.Token(url.Values{
+			"grant_type": {"client_credentials"}, "scope": {"api"}, "client_id": {"user." + c.UserID},
+			"client_secret": {secret}, "deviceIdentifier": {c.DeviceID}, "deviceName": {"cli"}, "deviceType": {"25"},
+		})
+		return st
+	}
+	newKey := func(c *testutil.Client) string {
+		var k map[string]any
+		c.MustPostJSON("/api/accounts/api-key", map[string]any{"masterPasswordHash": c.PasswordHash()}, &k)
+		if st := apiLogin(c, k["apiKey"].(string)); st != http.StatusOK {
+			t.Fatalf("api key login: %d", st)
+		}
+		return k["apiKey"].(string)
+	}
+
+	a := srv.NewUser("a@example.com")
+	key := newKey(a)
+	a.MustPostJSON("/api/accounts/security-stamp", map[string]any{"masterPasswordHash": a.PasswordHash()}, nil)
+	if st := apiLogin(a, key); st != http.StatusBadRequest {
+		t.Fatalf("API key survived deauthorize sessions: %d", st)
+	}
+
+	b := srv.NewUser("b@example.com")
+	key = newKey(b)
+	changePassword(t, b, "a brand new password")
+	if st := apiLogin(b, key); st != http.StatusBadRequest {
+		t.Fatalf("API key survived a password change: %d", st)
+	}
+}
 
 func countMails(srv *testutil.Server, kind, to string) int {
 	n := 0

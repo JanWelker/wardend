@@ -56,7 +56,13 @@ func NewUser(d *app.Deps, email string) *model.User {
 
 // SetPassword stores the server-side hash of clientHash with a fresh salt and
 // at least the configured iteration count. The caller rotates the stamp.
+//
+// It also drops the personal API key: the key logs in without the master
+// password or 2FA, so one obtained before a password change (often the
+// reaction to a compromise) must not survive it. The key is shown only
+// once anyway, so the user creates a new one. Upstream keeps it.
 func SetPassword(cfg *config.Config, u *model.User, clientHash string) {
+	u.APIKey = nil
 	u.Salt = crypto.NewPasswordSalt()
 	u.PasswordIterations = max(u.PasswordIterations, cfg.PasswordIterations)
 	u.PasswordHash = crypto.HashPassword(clientHash, u.Salt, u.PasswordIterations)

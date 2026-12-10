@@ -49,8 +49,7 @@ type UpstreamResult struct {
 	BaseSHA       string       `json:"base_sha"`
 	HeadSHA       string       `json:"head_sha"`
 	NextSHA       string       `json:"next_sha"`
-	Mode          string       `json:"mode"` // range | date-fallback | up-to-date
-	FallbackWhy   string       `json:"fallback_reason,omitempty"`
+	Mode          string       `json:"mode"` // range | up-to-date
 	ScannedCount  int          `json:"scanned_commits"`
 	RelevantTotal int          `json:"relevant_total"`
 	Truncated     bool         `json:"truncated"` // backlog remains after this batch
@@ -150,16 +149,18 @@ func (c *Collector) collectOne(name string, up Upstream, filter *Filter, budget 
 	if err := os.MkdirAll(c.WorkDir, 0o750); err != nil {
 		return nil, "", err
 	}
-	args := []string{"clone", "--quiet", "--no-checkout", "--filter=blob:none", "--single-branch", "--branch", up.Branch}
-	if t, err := time.Parse(time.RFC3339, up.LastDate); err == nil {
-		args = append(args, "--shallow-since="+t.Add(-72*time.Hour).UTC().Format("2006-01-02"))
-	}
-	args = append(args, "--", src, dir)
+	// Full commit history (blobless, never shallow). A shallow clone cut by
+	// date loses commits whose committer date is older than the cut but that
+	// were merged after last_sha, and they would be skipped for good.
+	args := []string{"clone", "--quiet", "--no-checkout", "--filter=blob:none", "--single-branch", "--branch", up.Branch, "--", src, dir}
 	g := gitRunner{allowProtos: protos}
 	if _, err := g.run(args...); err != nil {
 		return nil, "", err
 	}
 	g.dir = dir
+	if err := checkCompleteHistory(g); err != nil {
+		return nil, "", err
+	}
 
 	head, err := g.run("rev-parse", "HEAD")
 	if err != nil {
@@ -168,25 +169,19 @@ func (c *Collector) collectOne(name string, up Upstream, filter *Filter, budget 
 	head = strings.TrimSpace(head)
 	res := &UpstreamResult{Name: name, Repo: up.Repo, Branch: up.Branch, BaseSHA: up.LastSHA, HeadSHA: head, NextSHA: up.LastSHA, Mode: "range"}
 
-	var logRange []string
+	// Fail closed when the recorded base is gone or no longer an ancestor
+	// (force-push, rewritten history): guessing a range by date can skip
+	// commits silently. The state is not advanced; a human resets it.
 	switch {
 	case head == up.LastSHA:
 		res.Mode = "up-to-date"
 		return res, up.LastDate, nil
 	case !g.ok("cat-file", "-e", up.LastSHA+"^{commit}"):
-		res.Mode, res.FallbackWhy = "date-fallback", "base commit "+up.LastSHA[:12]+" not found in upstream history (force-push or rewritten history)"
+		return nil, "", fmt.Errorf("needs human: reset state: base commit %s is not in the history of %s@%s (force-push or rewritten history); see docs/upstream-sync.md, 'Reset or move the state'", up.LastSHA[:12], up.Repo, up.Branch)
 	case !g.ok("merge-base", "--is-ancestor", up.LastSHA, head):
-		res.Mode, res.FallbackWhy = "date-fallback", "base commit "+up.LastSHA[:12]+" is not an ancestor of the branch head (force-push)"
+		return nil, "", fmt.Errorf("needs human: reset state: base commit %s is not an ancestor of %s@%s (force-push); see docs/upstream-sync.md, 'Reset or move the state'", up.LastSHA[:12], up.Repo, up.Branch)
 	}
-	if res.Mode == "range" {
-		logRange = []string{up.LastSHA + ".." + head}
-	} else {
-		t, err := time.Parse(time.RFC3339, up.LastDate)
-		if err != nil {
-			return nil, "", fmt.Errorf("base sha missing and last_date %q unusable: %w", up.LastDate, err)
-		}
-		logRange = []string{"--since=" + t.UTC().Format(time.RFC3339), head}
-	}
+	logRange := []string{up.LastSHA + ".." + head}
 
 	commits, err := c.listCommits(g, logRange, up.LastSHA)
 	if err != nil {
@@ -361,4 +356,20 @@ func parseLog(out, m, baseSHA string) []rawCommit {
 		res = append(res, rc)
 	}
 	return res
+}
+
+// checkCompleteHistory refuses a shallow or grafted clone: a commit range
+// computed on incomplete history can silently miss commits.
+func checkCompleteHistory(g gitRunner) error {
+	out, err := g.run("rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "false" {
+		return fmt.Errorf("clone is shallow or grafted; refusing to compute a commit range from incomplete history")
+	}
+	if _, err := os.Stat(filepath.Join(g.dir, ".git", "info", "grafts")); err == nil {
+		return fmt.Errorf("clone has grafts; refusing to compute a commit range from rewritten history")
+	}
+	return nil
 }

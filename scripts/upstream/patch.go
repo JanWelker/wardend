@@ -9,36 +9,73 @@ import (
 
 const maxPatchBytes = 5 << 20
 
-// Finalize turns the agent's working tree changes into a patch. It must be run
-// with a prebuilt binary, never with code from the (agent-modified) checkout.
-// The work directory and everything under .upstream-work is excluded.
-func Finalize(repo, outDir, workDirName string) (hasPatch bool, err error) {
+// MakePatch computes the patch of the agent's tree against the base commit.
+//
+// It never touches a repository the agent could have modified: baseRepo is a
+// checkout made in a job the agent never ran in, it is cloned again into a
+// temporary directory (so not even that checkout's .git/config is used), the
+// tar is extracted into the fresh clone with ExtractTree, and git runs with
+// system, global and attribute configuration disabled. Paths the packer
+// skipped must not be tracked in the base commit.
+func MakePatch(baseRepo, tarPath, reportPath, outDir string, lim TreeLimits) (hasPatch bool, err error) {
 	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		return false, err
 	}
-	g := gitRunner{dir: repo}
-	excl := ":(exclude)" + workDirName
-	if _, err := g.run("add", "--intent-to-add", "--all", "--", ".", excl); err != nil {
+	var rep PackReport
+	if err := readJSON(reportPath, &rep); err != nil {
 		return false, err
 	}
-	patch, trunc, err := g.runCapped(maxPatchBytes, "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", excl)
+	tmp, err := os.MkdirTemp("", "upstream-mkpatch-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(tmp)
+	work := filepath.Join(tmp, "tree")
+	src, err := filepath.Abs(baseRepo)
+	if err != nil {
+		return false, err
+	}
+	g := gitRunner{allowProtos: "file"}
+	if _, err := g.run("clone", "--quiet", "--no-checkout", "--no-hardlinks", "--", src, work); err != nil {
+		return false, err
+	}
+	g.dir = work
+	// Attributes come from the base commit, not from a .gitattributes in the
+	// agent's tree (git 2.40+; older git ignores it, and the guard refuses
+	// .gitattributes changes either way). No repository config defines a
+	// filter or diff driver: the clone's config is git's default.
+	g.extraEnv = []string{"GIT_ATTR_SOURCE=HEAD"}
+	// Index = HEAD without touching the (empty) work tree, so that `add -A`
+	// stages exactly the differences, deletions included.
+	if _, err := g.run("read-tree", "HEAD"); err != nil {
+		return false, err
+	}
+	for _, s := range rep.Skipped {
+		if g.ok("cat-file", "-e", "HEAD:"+s.Path) {
+			return false, fmt.Errorf("tracked file %q was not packed (%s); refusing a patch that would delete it", s.Path, s.Reason)
+		}
+	}
+	if _, err := ExtractTree(tarPath, work, lim); err != nil {
+		return false, fmt.Errorf("extract: %w", err)
+	}
+	if _, err := g.run("add", "-A", "--", "."); err != nil {
+		return false, err
+	}
+	patch, trunc, err := g.runCapped(maxPatchBytes, "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD")
 	if err != nil {
 		return false, err
 	}
 	if trunc {
 		return false, fmt.Errorf("patch exceeds %d bytes", maxPatchBytes)
 	}
-	// Report violations early so the job fails before uploading anything.
-	raw, err := g.run("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", "--", ".", excl)
+	// Report violations here already, so the run fails before an artifact
+	// reaches the job with write access (which checks again).
+	gr, err := guardStaged(g, []byte(patch))
 	if err != nil {
 		return false, err
 	}
-	changes, err := ParseRawZ(raw)
-	if err != nil {
-		return false, err
-	}
-	if res := CheckChanges(changes); len(res.Violations) > 0 {
-		return false, fmt.Errorf("patch refused: %s", strings.Join(res.Violations, "; "))
+	if len(gr.Violations) > 0 {
+		return false, fmt.Errorf("patch refused: %s", strings.Join(gr.Violations, "; "))
 	}
 	if patch == "" {
 		return false, nil
@@ -91,21 +128,22 @@ func Prepare(repo, indexPath, patchPath, summaryPath, outDir string, date string
 		if _, err := g.run("apply", "--index", "--whitespace=nowarn", abs); err != nil {
 			return nil, fmt.Errorf("patch does not apply: %w", err)
 		}
-		raw, err := g.run("diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev")
+		patchText, err := os.ReadFile(abs) //nolint:gosec // G304: operator-supplied path of a CLI flag
 		if err != nil {
 			return nil, err
 		}
-		changes, err := ParseRawZ(raw)
+		gr, err := guardStaged(g, patchText)
 		if err != nil {
+			_, _ = g.run("reset", "--hard", "-q")
+			_, _ = g.run("clean", "-fdq")
 			return nil, err
 		}
-		gr := CheckChanges(changes)
 		if len(gr.Violations) > 0 {
 			_, _ = g.run("reset", "--hard", "-q")
 			_, _ = g.run("clean", "-fdq")
 			return nil, fmt.Errorf("patch refused: %s", strings.Join(gr.Violations, "; "))
 		}
-		res.HasPatch, res.Paths, res.Dependencies = len(changes) > 0, gr.Paths, gr.Dependencies
+		res.HasPatch, res.Paths, res.Dependencies = len(gr.Paths) > 0, gr.Paths, gr.Dependencies
 	}
 	if res.Dependencies {
 		res.Labels = append(res.Labels, "dependencies-changed")

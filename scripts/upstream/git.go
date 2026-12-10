@@ -23,6 +23,8 @@ func (g gitRunner) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	base := []string{
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
+		"-c", "core.attributesFile=/dev/null",
+		"-c", "core.excludesFile=/dev/null",
 		"-c", "core.quotepath=off",
 		"-c", "diff.external=",
 		"-c", "protocol.version=2",

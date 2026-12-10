@@ -1,10 +1,15 @@
 // Command upstream is the tooling behind .github/workflows/upstream-sync.yml.
 //
-//	collect      clone the upstreams, filter new commits, write the work package
-//	finalize     turn the agent's working tree changes into a patch
-//	prepare-pr   guard + apply the patch, advance the state, write PR title/body
+//	collect         clone the upstreams, filter new commits, write the work package
+//	sandbox-probe   (inside the agent sandbox) check its isolation properties
+//	pack            (agent job) tar the regular files of the agent's tree, copy the summary
+//	leakscan        (agent job) fail if the model credential appears in the outputs
+//	mkpatch         (clean job) extract the tar over a fresh clone of the base, guard, write the patch
+//	prepare-pr      guard + apply the patch, advance the state, write PR title/body
 //
 // Standard library only. It never talks to the GitHub API; git does all network I/O.
+// pack and leakscan run on files an untrusted agent wrote; they never run git
+// there and never follow symlinks.
 package main
 
 import (
@@ -29,8 +34,16 @@ func main() {
 	switch os.Args[1] {
 	case "collect":
 		err = cmdCollect(os.Args[2:])
-	case "finalize":
-		err = cmdFinalize(os.Args[2:])
+	case "sandbox-probe":
+		err = cmdProbe(os.Args[2:])
+	case "check-host-writes":
+		err = cmdCheckHostWrites(os.Args[2:])
+	case "pack":
+		err = cmdPack(os.Args[2:])
+	case "leakscan":
+		err = cmdLeakscan(os.Args[2:])
+	case "mkpatch":
+		err = cmdMkpatch(os.Args[2:])
 	case "prepare-pr":
 		err = cmdPrepare(os.Args[2:])
 	default:
@@ -43,7 +56,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: upstream collect|finalize|prepare-pr [flags]")
+	fmt.Fprintln(os.Stderr, "usage: upstream collect|sandbox-probe|check-host-writes|pack|leakscan|mkpatch|prepare-pr [flags]")
 	os.Exit(2)
 }
 
@@ -120,35 +133,6 @@ func cmdCollect(args []string) error {
 			u.Name, u.Mode, u.ScannedCount, u.RelevantTotal, len(u.Commits), u.Truncated, short(u.NextSHA))
 	}
 	setOutput("has_commits", fmt.Sprint(idx.HasCommits), "commit_count", fmt.Sprint(idx.CommitCount))
-	return nil
-}
-
-func cmdFinalize(args []string) error {
-	fs := flag.NewFlagSet("finalize", flag.ExitOnError)
-	repo := fs.String("repo", ".", "checkout the agent worked in")
-	out := fs.String("out", "", "output directory (required)")
-	work := fs.String("work-dir-name", ".upstream-work", "work package dir inside the repo (excluded)")
-	_ = fs.Parse(args)
-	if *out == "" {
-		return fmt.Errorf("-out is required")
-	}
-	has, err := Finalize(*repo, *out, *work)
-	if err != nil {
-		return err
-	}
-	if b, err := os.ReadFile(filepath.Join(*repo, *work, "summary.md")); err == nil {
-		if len(b) > 200_000 {
-			b = b[:200_000]
-		}
-		if err := os.WriteFile(filepath.Join(*out, "summary.md"), b, 0o600); err != nil { //nolint:gosec // G703: -out is an operator-supplied directory
-			return err
-		}
-	}
-	if err := os.WriteFile(filepath.Join(*out, "finalize.txt"), []byte(fmt.Sprintf("has_patch=%v\n", has)), 0o600); err != nil {
-		return err
-	}
-	fmt.Printf("has_patch=%v\n", has)
-	setOutput("has_patch", fmt.Sprint(has))
 	return nil
 }
 

@@ -352,28 +352,20 @@ func TestCollectBodyCannotForgeRecords(t *testing.T) {
 	}
 }
 
-func TestCollectDateFallbackWhenBaseMissing(t *testing.T) {
+func TestCollectFailsClosedWhenBaseMissing(t *testing.T) {
 	f := newFx(t)
 	f.commit(t, "old", map[string]string{"src/a.rs": "0"})
 	baseDate := f.date
 	f.commit(t, "after1", map[string]string{"src/a.rs": "1"})
-	f.commit(t, "after2", map[string]string{"src/a.rs": "2"})
 	missing := strings.Repeat("ab", 20)
 	col, _ := collectorFor(t, f, DefaultLimits())
 	idx, err := col.Collect(stateAt(missing, baseDate), testRules(), []string{"u"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := idx.Upstreams[0]
-	if u.Mode != "date-fallback" || u.FallbackWhy == "" {
-		t.Fatalf("expected date fallback: %+v", u)
-	}
-	if len(u.Commits) < 2 {
-		t.Fatalf("fallback should include commits after the date: %+v", u.Commits)
+	if err == nil || !strings.Contains(err.Error(), "needs human: reset state") || idx != nil {
+		t.Fatalf("missing base must fail closed: idx=%v err=%v", idx, err)
 	}
 }
 
-func TestCollectForcePushedBaseNotAncestor(t *testing.T) {
+func TestCollectFailsClosedWhenBaseNotAncestor(t *testing.T) {
 	f := newFx(t)
 	f.commit(t, "root", map[string]string{"src/a.rs": "0"})
 	rootDate := f.date
@@ -381,14 +373,61 @@ func TestCollectForcePushedBaseNotAncestor(t *testing.T) {
 	other := f.commit(t, "side", map[string]string{"src/side.rs": "s"})
 	git(t, f.dir, "checkout", "-q", "main")
 	f.commit(t, "main1", map[string]string{"src/a.rs": "1"})
+	// Make "other" reachable in the clone but not an ancestor of main.
+	git(t, f.dir, "tag", "keep", other)
 	col, _ := collectorFor(t, f, DefaultLimits())
-	// Clone is single-branch main, so "other" is absent: same as a force-pushed-away base.
-	idx, err := col.Collect(stateAt(other, rootDate), testRules(), []string{"u"})
+	_, err := col.Collect(stateAt(other, rootDate), testRules(), []string{"u"})
+	if err == nil || !strings.Contains(err.Error(), "needs human") {
+		t.Fatalf("expected fail closed, got %v", err)
+	}
+}
+
+// Regression for the shallow-since bug: a branch with an old committer date,
+// merged after last_sha, must be analysed, not skipped forever.
+func TestCollectIncludesOldDatedMergedCommits(t *testing.T) {
+	f := newFx(t)
+	f.date = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	f.commit(t, "root", map[string]string{"src/a.rs": "0"})
+	git(t, f.dir, "checkout", "-q", "-b", "feature")
+	old := f.commit(t, "old-dated fix", map[string]string{"src/fix.rs": "fix"}) // 2026-11-01
+	git(t, f.dir, "checkout", "-q", "main")
+	f.date = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	base := f.commit(t, "base", map[string]string{"src/a.rs": "1"}) // last_sha, 2026-12-01
+	baseDate := f.date
+	f.date = time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	c := exec.Command("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+	c.Dir = f.dir
+	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_DATE="+f.date.Format(time.RFC3339), "GIT_COMMITTER_DATE="+f.date.Format(time.RFC3339))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("merge: %v\n%s", err, out)
+	}
+	f.commit(t, "recent", map[string]string{"src/a.rs": "2"})
+	col, _ := collectorFor(t, f, DefaultLimits())
+	idx, err := col.Collect(stateAt(base, baseDate), testRules(), []string{"u"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if idx.Upstreams[0].Mode != "date-fallback" || len(idx.Upstreams[0].Commits) == 0 {
-		t.Fatalf("%+v", idx.Upstreams[0])
+	var shas []string
+	for _, c := range idx.Upstreams[0].Commits {
+		shas = append(shas, c.SHA)
+	}
+	if !strings.Contains(strings.Join(shas, " "), old) || len(shas) != 2 {
+		t.Fatalf("old-dated merged commit %s missing from %v", old[:10], shas)
+	}
+}
+
+func TestCheckCompleteHistoryRefusesShallow(t *testing.T) {
+	f := newFx(t)
+	f.commit(t, "c1", map[string]string{"src/a.rs": "0"})
+	f.commit(t, "c2", map[string]string{"src/a.rs": "1"})
+	if err := checkCompleteHistory(gitRunner{dir: f.dir}); err != nil {
+		t.Fatalf("full history refused: %v", err)
+	}
+	d := t.TempDir()
+	git(t, d, "clone", "-q", "--depth=1", "file://"+f.dir, "s")
+	if err := checkCompleteHistory(gitRunner{dir: filepath.Join(d, "s"), allowProtos: "file"}); err == nil || !strings.Contains(err.Error(), "shallow") {
+		t.Fatalf("shallow clone accepted: %v", err)
 	}
 }
 
@@ -566,18 +605,14 @@ func sampleIndex(_ *testing.T, dir, base, next string) string {
 	return p
 }
 
-func TestFinalizeAndPrepare(t *testing.T) {
+func TestPackPatchAndPrepare(t *testing.T) {
 	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	agent := setupRepo(t, base)
 	os.WriteFile(filepath.Join(agent, "internal", "b.go"), []byte("package internal\n\nvar X = 1\n"), 0o644)
 	os.WriteFile(filepath.Join(agent, "internal", "a.go"), []byte("package internal\n\nvar Y = 2\n"), 0o644)
 	os.MkdirAll(filepath.Join(agent, ".upstream-work"), 0o755)
 	os.WriteFile(filepath.Join(agent, ".upstream-work", "summary.md"), []byte("| c | port |\nping @everyone <!-- x -->"), 0o644)
-	res := t.TempDir()
-	has, err := Finalize(agent, res, ".upstream-work")
-	if err != nil || !has {
-		t.Fatalf("finalize: %v %v", has, err)
-	}
+	res := packAndPatch(t, agent, setupRepo(t, base))
 	patch, _ := os.ReadFile(filepath.Join(res, "changes.patch"))
 	if strings.Contains(string(patch), ".upstream-work") || !strings.Contains(string(patch), "internal/b.go") {
 		t.Fatalf("patch content wrong:\n%s", patch)
@@ -621,7 +656,7 @@ func TestPrepareRefusesProtectedAndFlagsDeps(t *testing.T) {
 		full := filepath.Join(agent, path)
 		os.MkdirAll(filepath.Dir(full), 0o755)
 		os.WriteFile(full, []byte(content), 0o644)
-		// Finalize itself already refuses protected paths, so build the raw patch with git.
+		// mkpatch itself already refuses protected paths, so build the raw patch with git.
 		git(t, agent, "add", "-N", "-A")
 		p := git(t, agent, "diff", "--binary", "--full-index", "HEAD")
 		f := filepath.Join(t.TempDir(), "p.patch")
@@ -642,7 +677,7 @@ func TestPrepareRefusesProtectedAndFlagsDeps(t *testing.T) {
 	// go.mod change is allowed and labelled.
 	fresh := setupRepo(t, base)
 	out := t.TempDir()
-	r, err := Prepare(fresh, sampleIndex(t, out, base, next), mkPatch("go.mod", "module x\n\ngo 1.27\n"), "", out, "20260102", false)
+	r, err := Prepare(fresh, sampleIndex(t, out, base, next), mkPatch("go.mod", "module x\n\nrequire example.com/m v1.0.0\n"), "", out, "20260102", false)
 	if err != nil || !r.Dependencies || r.Labels[len(r.Labels)-1] != "dependencies-changed" {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -659,13 +694,18 @@ func TestPrepareRefusesProtectedAndFlagsDeps(t *testing.T) {
 	}
 }
 
-func TestFinalizeRefusesProtected(t *testing.T) {
+func TestMkpatchRefusesProtected(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	agent := setupRepo(t, base)
 	os.MkdirAll(filepath.Join(agent, ".github", "workflows"), 0o755)
 	os.WriteFile(filepath.Join(agent, ".github", "workflows", "x.yml"), []byte("on: push"), 0o644)
-	if _, err := Finalize(agent, t.TempDir(), ".upstream-work"); err == nil {
-		t.Fatal("finalize accepted protected path")
+	in := t.TempDir()
+	if _, err := PackTree(agent, ".upstream-work", filepath.Join(in, "tree.tar"), DefaultTreeLimits()); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(filepath.Join(in, "pack-report.json"), &PackReport{})
+	if _, err := MakePatch(setupRepo(t, base), filepath.Join(in, "tree.tar"), filepath.Join(in, "pack-report.json"), t.TempDir(), DefaultTreeLimits()); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("mkpatch accepted protected path: %v", err)
 	}
 }
 

@@ -42,7 +42,7 @@ func TestCollectEventsWithoutDevice(t *testing.T) {
 		cfg: modConfig{events: true},
 	}
 	body := `[{"type":1007,"date":"` + now.Format(time.RFC3339) + `"}]`
-	r := httptest.NewRequest("POST", "/events/collect", strings.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, "/events/collect", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r = r.WithContext(auth.WithIdentity(r.Context(), &auth.Identity{User: u}))
 	w := httptest.NewRecorder()

@@ -10,9 +10,9 @@ import (
 
 // staleGrantFixture: user a is a member (m1) of o1 with a direct manage grant
 // on collection "secret"; b is the owner (m0) with a group membership.
-func staleGrantFixture(t *testing.T) (*store.Store, *model.User, *model.User) {
+func staleGrantFixture(t *testing.T) (s *store.Store, a, b *model.User) {
 	t.Helper()
-	s, a, b := vaultFixture(t)
+	s, a, b = vaultFixture(t)
 	db := s.DB()
 	for _, q := range []struct {
 		sql  string

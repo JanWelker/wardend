@@ -54,10 +54,8 @@ func twoExpiredGrants(t *testing.T) (*fixture, *testutil.Client, string) {
 
 // runJobWithHook runs the timeout job; after its first approval mail, hook
 // acts on the grant the job has not reached yet (whichever it is).
-func runJobWithHook(t *testing.T, f *fixture, carol *testutil.Client, id2 string, hook func(grantee *testutil.Client, id string)) (*testutil.Client, string) {
+func runJobWithHook(t *testing.T, f *fixture, carol *testutil.Client, id2 string, hook func(grantee *testutil.Client, id string)) (other *testutil.Client, otherID string) {
 	t.Helper()
-	var other *testutil.Client
-	var otherID string
 	m := &hookMailer{RecordingMailer: f.srv.Mailer}
 	m.hook = func(to string) {
 		other, otherID = carol, id2

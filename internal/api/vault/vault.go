@@ -134,8 +134,8 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("POST /api/ciphers/purge", h.purge)
 
 	// import
-	a.Handle("POST /api/ciphers/import", h.importPersonal)
-	a.Handle("POST /api/ciphers/import-organization", h.importOrganization)
+	a.Handle("POST /api/ciphers/import", h.importPersonal, httpx.LongBodyRead)
+	a.Handle("POST /api/ciphers/import-organization", h.importOrganization, httpx.LongBodyRead)
 
 	// attachments
 	a.Handle("POST /api/ciphers/{id}/attachment/v2", h.attachmentV2)
@@ -156,7 +156,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 
 	// key rotation
 	a.Handle("GET /api/accounts/key-management/key-rotation-data", h.keyRotationData)
-	a.Handle("POST /api/accounts/key-management/rotate-user-account-keys", h.rotateUserAccountKeys)
+	a.Handle("POST /api/accounts/key-management/rotate-user-account-keys", h.rotateUserAccountKeys, httpx.LongBodyRead)
 
 	d.Hooks.OnBeforeUserDelete(h.beforeUserDelete)
 	if h.trashDays > 0 {

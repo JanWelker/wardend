@@ -144,8 +144,11 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
-	if len(req.OldMasterKeyAuthenticationHash) > 1024 || !accounts.CheckPassword(u, req.OldMasterKeyAuthenticationHash) {
+	if len(req.OldMasterKeyAuthenticationHash) > 1024 {
 		return httpx.BadRequest("Invalid password")
+	}
+	if err := accounts.CheckPasswordLimited(ctx, h.d, u, req.OldMasterKeyAuthenticationHash); err != nil {
+		return err
 	}
 
 	// ---- unlock data ----

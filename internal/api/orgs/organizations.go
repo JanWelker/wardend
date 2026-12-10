@@ -59,10 +59,7 @@ func (h *handler) checkPassword(w http.ResponseWriter, r *http.Request) error {
 	if req.MasterPasswordHash == "" {
 		return httpx.BadRequest("Master password hash is required.")
 	}
-	if !accounts.CheckPassword(u, req.MasterPasswordHash) {
-		return httpx.BadRequest("Invalid password")
-	}
-	return nil
+	return accounts.CheckPasswordLimited(r.Context(), h.d, u, req.MasterPasswordHash)
 }
 
 func (h *handler) createOrg(w http.ResponseWriter, r *http.Request) error {

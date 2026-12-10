@@ -192,8 +192,8 @@ func (h *handler) resetPasswordEnrollment(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return httpx.Internal(err)
 		}
-		if !accounts.CheckPassword(u, req.MasterPasswordHash) {
-			return httpx.BadRequest("Invalid password")
+		if err := accounts.CheckPasswordLimited(r.Context(), h.d, u, req.MasterPasswordHash); err != nil {
+			return err
 		}
 	}
 	m := oc.M

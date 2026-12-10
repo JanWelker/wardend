@@ -151,7 +151,7 @@ func (o HeaderOptions) CSP() string {
 
 // imageCSP is used for image responses, mainly SVG icons, which must never
 // run scripts.
-const imageCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'"
+const imageCSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'; sandbox"
 
 const permissionsPolicy = "accelerometer=(), ambient-light-sensor=(), autoplay=(), battery=(), camera=(), " +
 	"display-capture=(), document-domain=(), encrypted-media=(), execution-while-not-rendered=(), " +

@@ -90,6 +90,9 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_MAX_SEND_FILE_SIZE` | `104857600` (100 MiB) | Largest single file Send, in bytes. |
 | `WARDEND_USER_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per user; `0` is unlimited. |
 | `WARDEND_USER_SEND_LIMIT` | `0` | Total Send file bytes per user; `0` is unlimited. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send per minute, after the burst. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send. |
+| `WARDEND_INVITE_RATE_LIMIT_PER_HOUR` | `20` | Invitation mails one user may trigger per hour (organization and emergency access count separately); `0` disables the limit. |
 | `WARDEND_MAX_JSON_BODY` | `4194304` (4 MiB) | Largest JSON or form request body, in bytes (65536 to 536870912). |
 | `WARDEND_MAX_IMPORT_BODY` | `67108864` (64 MiB) | Largest body for import, share and key rotation requests (65536 to 1073741824). Raised to `WARDEND_MAX_JSON_BODY` if that is larger. |
 | `WARDEND_TRASH_AUTO_DELETE_DAYS` | `0` | Permanently delete trashed items after this many days; `0` keeps them until the user empties the trash (maximum 36500). |
@@ -179,8 +182,11 @@ passkey login are available. Duo and YubiKey OTP are not.
 | `WARDEND_ICON_REDIRECT_CODE` | `302` | HTTP status for the redirect: 301, 302, 307 or 308. |
 | `WARDEND_ICON_CACHE_TTL` | `720h` | How long a fetched icon is cached (0 to 8760h). |
 | `WARDEND_ICON_CACHE_NEGTTL` | `72h` | How long a failed lookup is cached (0 to 8760h). |
-| `WARDEND_ICON_FETCH_TIMEOUT` | `10s` | Timeout for fetching one icon (1s to 1m). |
+| `WARDEND_ICON_FETCH_TIMEOUT` | `10s` | Timeout for fetching one icon (1s to 1m); values above 8s are capped at 8s. |
 | `WARDEND_ICON_MAX_CONCURRENT` | `8` | Concurrent icon fetches (1 to 256). |
+| `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |
+| `WARDEND_ICON_CACHE_MAX_BYTES` | `268435456` | Total size budget of the icon cache (minimum 1 MiB); oldest entries are evicted first. |
+| `WARDEND_ICON_CACHE_MAX_ENTRIES` | `20000` | Maximum number of cached icons. |
 | `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; domains that match are never fetched. |
 
 ## WebSocket notifications

@@ -407,6 +407,11 @@ func TestEmail2FA(t *testing.T) {
 	if st, _ := loginWith(alice, twoFA(1, code)); st != http.StatusBadRequest {
 		t.Fatalf("code valid after attempt limit: %d", st)
 	}
+	// Those were 5 failures, the persistent lockout threshold (tested in
+	// TestTwoFactorLockout); start over.
+	if err := srv.Deps.Store.ResetTwoFactorFailures(t.Context(), alice.UserID); err != nil {
+		t.Fatal(err)
+	}
 	// A good code works once.
 	code = sendLoginMail(t, srv, alice)
 	if st, out := loginWith(alice, twoFA(1, code)); st != http.StatusOK {

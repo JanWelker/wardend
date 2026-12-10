@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -145,4 +146,56 @@ func (s *Store) ListTwoFactorIncompleteBefore(ctx context.Context, t time.Time) 
 		return x, nil
 	}, `SELECT user_uuid, device_uuid, device_name, device_type, login_time, ip_address FROM twofactor_incomplete
 		WHERE login_time<? ORDER BY login_time LIMIT 500`, tv(t))
+}
+
+// TwoFactorLockedUntil returns the end of the user's current 2FA lockout,
+// or nil when two-step login is not locked.
+func (s *Store) TwoFactorLockedUntil(ctx context.Context, userID string, now time.Time) (*time.Time, error) {
+	var until *time.Time
+	err := s.q.QueryRowContext(ctx, `SELECT locked_until FROM twofactor_lockout WHERE user_uuid=?`, userID).Scan(nts(&until))
+	if errors.Is(notFound(err), ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil || until == nil || !now.Before(*until) {
+		return nil, err
+	}
+	return until, nil
+}
+
+// RecordTwoFactorFailure counts one wrong second factor. Every threshold-th
+// failure locks two-step login for base, doubled for each further lockout
+// since the last success and capped at maxLock. It returns the lockout end
+// when this failure started a lockout, nil otherwise.
+func (s *Store) RecordTwoFactorFailure(ctx context.Context, userID string, now time.Time, threshold int,
+	base, maxLock time.Duration) (*time.Time, error) {
+	var locked *time.Time
+	err := s.Tx(ctx, func(tx *Store) error {
+		var failures, lockouts int
+		err := tx.q.QueryRowContext(ctx, `INSERT INTO twofactor_lockout (user_uuid, failures) VALUES (?, 1)
+			ON CONFLICT (user_uuid) DO UPDATE SET failures = failures + 1
+			RETURNING failures, lockouts`, userID).Scan(&failures, &lockouts)
+		if err != nil {
+			return err
+		}
+		if failures < threshold {
+			return nil
+		}
+		d := base
+		for i := 0; i < lockouts && d < maxLock; i++ {
+			d *= 2
+		}
+		until := now.Add(min(d, maxLock))
+		locked = &until
+		_, err = tx.exec(ctx, `UPDATE twofactor_lockout SET failures=0, lockouts=lockouts+1, locked_until=? WHERE user_uuid=?`,
+			tv(until), userID)
+		return err
+	})
+	return locked, err
+}
+
+// ResetTwoFactorFailures forgets the user's failures and lockouts after a
+// successful two-step login.
+func (s *Store) ResetTwoFactorFailures(ctx context.Context, userID string) error {
+	_, err := s.exec(ctx, `DELETE FROM twofactor_lockout WHERE user_uuid=?`, userID)
+	return err
 }

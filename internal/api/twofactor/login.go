@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -101,6 +102,22 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		return app.TwoFactorResult{}, httpx.IdentityError(http.StatusTooManyRequests, "invalid_request",
 			"Too many requests, try again later.")
 	}
+	// Persistent lockout on top of the in-memory limit: the budget of
+	// guesses is no longer flat over time (lockoutThreshold failures lock
+	// for lockoutBase, doubling up to lockoutMax). This step is only
+	// reached after the master password (or an approved auth request)
+	// checked out, so nobody without it can lock a user out. A recovery
+	// code (160 bits, not guessable) still works while locked.
+	if selected != TypeRecoveryCode {
+		until, err := d.Store.TwoFactorLockedUntil(ctx, u.ID, d.Now())
+		if err != nil {
+			return app.TwoFactorResult{}, httpx.Internal(err)
+		}
+		if until != nil {
+			return app.TwoFactorResult{}, httpx.IdentityError(http.StatusTooManyRequests, "invalid_request",
+				"Too many failed two-step login attempts, try again later.")
+		}
+	}
 	var ok bool
 	switch selected {
 	case TypeAuthenticator:
@@ -127,13 +144,36 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		d.Limits.TwoFactor.Allow(ipKey)
 		h.logEvent(ctx, eventUserFailedLogIn2fa, u, dev.Type)
 		d.Log.Info("2fa login failed", "user", u.ID, "provider", selected, "ip", in.IP.String())
+		now := d.Now()
+		until, err := d.Store.RecordTwoFactorFailure(ctx, u.ID, now, lockoutThreshold, lockoutBase, lockoutMax)
+		if err != nil {
+			return app.TwoFactorResult{}, httpx.Internal(err)
+		}
+		if until != nil {
+			d.Log.Warn("two-step login locked after repeated failures", "user", u.ID, "until", until.UTC(), "ip", in.IP.String())
+			if err := d.Mailer.SendTwoFactorLockout(ctx, u.Email, in.IP.String(), now, *until); err != nil {
+				d.Log.Error("sending 2FA lockout mail", "err", err)
+			}
+		}
 		return app.TwoFactorResult{}, invalidToken()
 	}
 	return h.loginDone(ctx, in)
 }
 
+// Persistent 2FA lockout: every lockoutThreshold wrong second factors lock
+// two-step login for lockoutBase, doubled per further lockout, at most
+// lockoutMax; a successful two-step login resets it.
+const (
+	lockoutThreshold = 5
+	lockoutBase      = 15 * time.Minute
+	lockoutMax       = 24 * time.Hour
+)
+
 func (h *handler) loginDone(ctx context.Context, in app.TwoFactorLogin) (app.TwoFactorResult, error) {
 	if err := h.d.Store.DeleteTwoFactorIncomplete(ctx, in.User.ID, in.Device.ID); err != nil {
+		return app.TwoFactorResult{}, httpx.Internal(err)
+	}
+	if err := h.d.Store.ResetTwoFactorFailures(ctx, in.User.ID); err != nil {
 		return app.TwoFactorResult{}, httpx.Internal(err)
 	}
 	if !in.Remember || h.d.Config.Disable2FARemember {

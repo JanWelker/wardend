@@ -94,6 +94,9 @@ func TestRenderAllKinds(t *testing.T) {
 		{"TwoFactorEmail", func() error { return m.SendTwoFactorEmail(ctx, "a@example.com", "654321") }, "654321"},
 		{"IncompleteTwoFactorLogin", func() error { return m.SendIncompleteTwoFactorLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "1.2.3.4"},
 		{"RecoverTwoFactor", func() error { return m.SendRecoverTwoFactor(ctx, "a@example.com", "1.2.3.4", at) }, "1.2.3.4"},
+		{"TwoFactorLockout", func() error {
+			return m.SendTwoFactorLockout(ctx, "a@example.com", "1.2.3.4", at, at.Add(15*time.Minute))
+		}, "A recovery code still works"},
 		{"ProtectedActionToken", func() error { return m.SendProtectedActionToken(ctx, "a@example.com", "111222") }, "111222"},
 		{"OrgInvite", func() error {
 			return m.SendOrgInvite(ctx, app.OrgInvite{To: "a@example.com", UserID: "u", OrgID: "o1", MemberID: "m1", OrgName: hostile, Token: "tok", ExistingUser: true})

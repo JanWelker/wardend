@@ -135,6 +135,18 @@ func (m *Mailer) SendIncompleteTwoFactorLogin(_ context.Context, to, ip string, 
 	})
 }
 
+func (m *Mailer) SendTwoFactorLockout(_ context.Context, to, ip string, at, until time.Time) error {
+	return m.enqueue("TwoFactorLockout", to, content{
+		Subject: "Two-step login locked after failed attempts", Title: "Two-step login locked",
+		Paras: []string{
+			"Someone entered your correct master password and then failed two-step login several times.",
+			"Two-step login for your account is paused until " + fmtTime(until) + ". A recovery code still works.",
+		},
+		Details: deviceDetails(ip, at, "", -1),
+		Footer:  "If this was not you, someone knows your master password. Change it now.",
+	})
+}
+
 func (m *Mailer) SendRecoverTwoFactor(_ context.Context, to, ip string, at time.Time) error {
 	return m.enqueue("RecoverTwoFactor", to, content{
 		Subject: "Two-step login was disabled with a recovery code", Title: "Recovery code used",

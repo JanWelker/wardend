@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -132,6 +134,66 @@ func TestOTPBurstBounded(t *testing.T) {
 	wg.Wait()
 	if passed > 10 || issued > 1 {
 		t.Fatalf("%d of %d guesses got past the 10-attempt limit (%d keys issued)", passed, K, issued)
+	}
+}
+
+// L4: wrong second factors are counted persistently with exponential
+// lockout; failures before the master password checks out never count.
+func TestTwoFactorLockout(t *testing.T) {
+	srv := testutil.NewServer(t, emailOn)
+	alice := srv.NewUser("alice@example.com")
+	key := enableTOTP(t, srv, alice)
+	srv.Mailer.Reset()
+	good := func() url.Values { return twoFA(0, totpCode(t, key, srv.Clock.Now())) }
+	wrong := func() {
+		t.Helper()
+		bad := totpCode(t, key, srv.Clock.Now().Add(time.Hour))
+		if st, _ := loginWith(alice, twoFA(0, bad)); st != http.StatusBadRequest {
+			t.Fatalf("wrong code: %d", st)
+		}
+	}
+	// Wrong master passwords never reach the 2FA step and cannot lock.
+	for range 10 {
+		f := alice.LoginForm()
+		f.Set("password", "wrong")
+		for k, v := range twoFA(0, "000000") {
+			f[k] = v
+		}
+		alice.Token(f)
+	}
+	for range 4 {
+		wrong()
+	}
+	if _, ok := srv.Mailer.Last("TwoFactorLockout", alice.Email); ok {
+		t.Fatal("locked before the threshold")
+	}
+	wrong()
+	if _, ok := srv.Mailer.Last("TwoFactorLockout", alice.Email); !ok {
+		t.Fatal("no lockout mail")
+	}
+	if st, _ := loginWith(alice, good()); st != http.StatusTooManyRequests {
+		t.Fatalf("correct code during lockout: %d", st)
+	}
+	srv.Clock.Advance(16 * time.Minute)
+	for range 5 {
+		wrong()
+	}
+	// Second lockout without a success in between: 30 minutes.
+	srv.Clock.Advance(16 * time.Minute)
+	if st, _ := loginWith(alice, good()); st != http.StatusTooManyRequests {
+		t.Fatalf("second lockout did not double: %d", st)
+	}
+	srv.Clock.Advance(15 * time.Minute)
+	if st, out := loginWith(alice, good()); st != http.StatusOK {
+		t.Fatalf("login after lockout: %d %v", st, out)
+	}
+	// Success resets the count.
+	for range 4 {
+		wrong()
+	}
+	srv.Clock.Advance(time.Minute)
+	if st, _ := loginWith(alice, good()); st != http.StatusOK {
+		t.Fatalf("locked although success reset the count: %d", st)
 	}
 }
 

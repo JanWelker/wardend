@@ -29,6 +29,9 @@ type Mailer interface {
 	SendTwoFactorEmail(ctx context.Context, to, token string) error
 	SendIncompleteTwoFactorLogin(ctx context.Context, to, ip string, at time.Time, deviceName string, deviceType int) error
 	SendRecoverTwoFactor(ctx context.Context, to, ip string, at time.Time) error
+	// SendTwoFactorLockout tells the user that repeated wrong second factors
+	// (after a correct master password) locked two-step login until until.
+	SendTwoFactorLockout(ctx context.Context, to, ip string, at, until time.Time) error
 	SendProtectedActionToken(ctx context.Context, to, token string) error
 
 	// Organizations (also used for admin invitations, with OrgName = config InvitationOrgName)
@@ -176,6 +179,9 @@ func (m *RecordingMailer) SendIncompleteTwoFactorLogin(_ context.Context, to, ip
 }
 func (m *RecordingMailer) SendRecoverTwoFactor(_ context.Context, to, ip string, at time.Time) error {
 	return m.rec("RecoverTwoFactor", to, "ip", ip, "at", at)
+}
+func (m *RecordingMailer) SendTwoFactorLockout(_ context.Context, to, ip string, at, until time.Time) error {
+	return m.rec("TwoFactorLockout", to, "ip", ip, "at", at, "until", until)
 }
 func (m *RecordingMailer) SendProtectedActionToken(_ context.Context, to, token string) error {
 	return m.rec("ProtectedActionToken", to, "token", token)

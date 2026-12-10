@@ -69,8 +69,10 @@ func CheckPassword(u *model.User, clientHash string) bool {
 
 // CheckSecret is upstream's PasswordOrOtpData check for protected actions:
 // the master password hash when one is sent, otherwise the protected-action
-// OTP (users without a master password), verified and consumed by the
-// twofactor module through app.Hooks.ProtectedAction.
+// OTP, verified and consumed by the twofactor module through
+// app.Hooks.ProtectedAction. The OTP is accepted only for users without a
+// master password: for everyone else it would let a stolen access token plus
+// access to the mailbox stand in for the master password.
 func CheckSecret(ctx context.Context, d *app.Deps, u *model.User, masterPasswordHash, otp string) error {
 	switch {
 	case masterPasswordHash != "":
@@ -79,6 +81,9 @@ func CheckSecret(ctx context.Context, d *app.Deps, u *model.User, masterPassword
 		}
 		return nil
 	case strings.TrimSpace(otp) != "":
+		if u.HasMasterPassword() {
+			return httpx.BadRequest("Invalid password")
+		}
 		return d.Hooks.ProtectedAction().VerifyOTP(ctx, u, otp)
 	}
 	return httpx.BadRequest("No validation provided")

@@ -225,12 +225,13 @@ type secretData struct {
 	OTP                string `json:"otp"`
 }
 
-// verifySecret checks the master password hash or, for accounts that use
-// one, a protected-action OTP. Failures are rate limited per user, so a
-// stolen access token cannot be used to guess the master password.
+// verifySecret checks the master password hash or, for accounts without
+// one, a protected-action OTP. Every attempt is charged to the per-user
+// limit before it is checked (a parallel burst cannot slip past a
+// check-then-charge), so a stolen access token cannot be used to guess the
+// master password or the OTP.
 func (h *handler) verifySecret(ctx context.Context, u *model.User, sd secretData) error {
-	key := "secret:" + u.ID
-	if h.d.Limits.TwoFactor.Blocked(key) {
+	if !h.d.Limits.TwoFactor.Allow("secret:" + u.ID) {
 		return httpx.TooManyRequests()
 	}
 	ok := false
@@ -238,10 +239,10 @@ func (h *handler) verifySecret(ctx context.Context, u *model.User, sd secretData
 	case sd.MasterPasswordHash != "":
 		ok = u.HasMasterPassword() && accounts.CheckPassword(u, sd.MasterPasswordHash)
 	case sd.OTP != "":
-		ok = h.checkProtectedOTP(ctx, u, sd.OTP, true) == nil
+		// Only accounts without a master password may use the OTP instead.
+		ok = !u.HasMasterPassword() && h.checkProtectedOTP(ctx, u, sd.OTP, true) == nil
 	}
 	if !ok {
-		h.d.Limits.TwoFactor.Allow(key)
 		return httpx.BadRequest(msgVerifyFailed)
 	}
 	return nil

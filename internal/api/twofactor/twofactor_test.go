@@ -447,6 +447,7 @@ func TestEmailDisabledByDefault(t *testing.T) {
 func TestProtectedActionOTP(t *testing.T) {
 	srv := testutil.NewServer(t, emailOn)
 	alice := srv.NewUser("alice@example.com")
+	dropMasterPassword(t, srv, alice)
 	bob := srv.NewUser("bob@example.com")
 	if st := alice.PostJSON("/api/accounts/request-otp", nil, nil); st/100 != 2 {
 		t.Fatalf("request-otp: %d", st)
@@ -460,6 +461,10 @@ func TestProtectedActionOTP(t *testing.T) {
 	// Bob cannot use Alice's code.
 	if st := bob.PostJSON("/api/accounts/verify-otp", map[string]any{"otp": otp}, nil); st != http.StatusBadRequest {
 		t.Fatalf("bob used alice's otp: %d", st)
+	}
+	// verify-otp checks without using the code up (upstream behaviour).
+	if st := alice.PostJSON("/api/accounts/verify-otp", map[string]any{"otp": otp}, nil); st/100 != 2 {
+		t.Fatalf("verify-otp: %d", st)
 	}
 	// The OTP works as the secret of a setup call, once.
 	var got map[string]any
@@ -523,14 +528,7 @@ func TestProtectedActionOTPInAccounts(t *testing.T) {
 	srv := testutil.NewServer(t, emailOn)
 	alice := srv.NewUser("alice@example.com")
 	bob := srv.NewUser("bob@example.com")
-	u, err := srv.Deps.Store.GetUser(t.Context(), alice.UserID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.PasswordHash = nil // an account without a master password
-	if err := srv.Deps.Store.UpdateUser(t.Context(), u); err != nil {
-		t.Fatal(err)
-	}
+	dropMasterPassword(t, srv, alice)
 	otp := func(c *testutil.Client) string {
 		t.Helper()
 		srv.Clock.Advance(time.Minute) // past the resend delay

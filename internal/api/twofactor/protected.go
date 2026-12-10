@@ -83,12 +83,9 @@ func (h *handler) verifyOTP(w http.ResponseWriter, r *http.Request) error {
 	if err := h.decode(w, r, &req); err != nil {
 		return err
 	}
-	key := "secret:" + u.ID
-	if h.d.Limits.TwoFactor.Blocked(key) {
-		return httpx.TooManyRequests()
-	}
-	if err := h.checkProtectedOTP(ctx, u, req.OTP, true); err != nil {
-		h.d.Limits.TwoFactor.Allow(key)
+	// Like upstream, verify-otp checks the code without using it up: the
+	// client verifies first and then sends the same code with the action.
+	if err := h.limitedOTP(ctx, u, req.OTP, false); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)
@@ -102,19 +99,32 @@ func (p protectedAction) VerifyOTP(ctx context.Context, u *model.User, otp strin
 	if !p.h.s.emailEnabled {
 		return errMailOff
 	}
-	key := "secret:" + u.ID
-	if p.h.d.Limits.TwoFactor.Blocked(key) {
+	// The OTP stands in for the master password only for accounts without
+	// one (upstream PasswordOrOtpData); for everyone else it would be a
+	// weaker second way to authorise the action.
+	if u.HasMasterPassword() {
+		return httpx.BadRequest(msgVerifyFailed)
+	}
+	return p.h.limitedOTP(ctx, u, otp, true)
+}
+
+// limitedOTP runs checkProtectedOTP under the per-user limit. Every attempt
+// takes its token up front: a "blocked?" check followed by charging only
+// failures lets a parallel burst through before the first failure counts.
+func (h *handler) limitedOTP(ctx context.Context, u *model.User, otp string, consume bool) error {
+	if !h.d.Limits.TwoFactor.Allow("secret:" + u.ID) {
 		return httpx.TooManyRequests()
 	}
-	if err := p.h.checkProtectedOTP(ctx, u, otp, true); err != nil {
-		p.h.d.Limits.TwoFactor.Allow(key)
-		return err
-	}
-	return nil
+	return h.checkProtectedOTP(ctx, u, otp, consume)
 }
 
 // checkProtectedOTP verifies (and with consume, uses up) the user's pending
 // protected-action OTP.
+//
+// One attempt is spent BEFORE the comparison, by a compare-and-swap on the
+// row: of any number of concurrent requests that read the same row only one
+// can charge it and the others fail without comparing, so no burst can
+// evaluate more guesses than the attempt limit.
 func (h *handler) checkProtectedOTP(ctx context.Context, u *model.User, otp string, consume bool) error {
 	invalid := httpx.BadRequest("Token is invalid.")
 	expired := httpx.BadRequest("Token has expired.")
@@ -138,26 +148,36 @@ func (h *handler) checkProtectedOTP(ctx context.Context, u *model.User, otp stri
 		}
 		return expired
 	}
+	charged := p
+	charged.Attempts++
+	chargedData := charged.json()
+	ok, err := h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, tf.Data, chargedData)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !ok {
+		return invalid // lost the race for this attempt
+	}
 	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeProtectedAction, strings.TrimSpace(otp), p.TokenHash) {
-		next := p
-		next.Attempts++
-		if _, err := h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, tf.Data, next.json()); err != nil {
-			return httpx.Internal(err)
-		}
 		return invalid
 	}
-	if consume {
-		used := protectedData{TokenSent: p.TokenSent, Attempts: h.s.emailAttempts}
-		ok, err := h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, tf.Data, used.json())
-		if err != nil {
+	if !consume {
+		// A correct check gives its attempt back (only if nothing changed).
+		if _, err := h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, chargedData, p.json()); err != nil {
 			return httpx.Internal(err)
 		}
-		if !ok {
-			return invalid
-		}
-		if _, err := h.d.Store.DeleteTwoFactor(ctx, u.ID, typeProtectedActions); err != nil {
-			return httpx.Internal(err)
-		}
+		return nil
+	}
+	used := protectedData{TokenSent: p.TokenSent, Attempts: h.s.emailAttempts}
+	ok, err = h.d.Store.SwapTwoFactorData(ctx, u.ID, typeProtectedActions, chargedData, used.json())
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !ok {
+		return invalid // a concurrent request charged or used the code
+	}
+	if _, err := h.d.Store.DeleteTwoFactor(ctx, u.ID, typeProtectedActions); err != nil {
+		return httpx.Internal(err)
 	}
 	return nil
 }

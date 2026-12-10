@@ -88,16 +88,24 @@ func (h *handler) consumeEmailCode(ctx context.Context, tf *model.TwoFactor, cod
 		_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, next.json())
 		return false, err
 	}
-	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmail2FA, strings.TrimSpace(code), ed.TokenHash) {
-		failed := ed
-		failed.Attempts++
-		if failed.Attempts >= h.s.emailAttempts {
-			failed.TokenHash, failed.Attempts = "", 0
-		}
-		_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, failed.json())
+	// Spend the attempt before comparing (compare-and-swap): concurrent
+	// requests that read the same row cannot all compare, so a burst gets
+	// no more guesses than the attempt limit.
+	charged := ed
+	charged.Attempts++
+	chargedData := charged.json()
+	ok, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, chargedData)
+	if err != nil || !ok {
 		return false, err
 	}
-	return h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, next.json())
+	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmail2FA, strings.TrimSpace(code), ed.TokenHash) {
+		if charged.Attempts >= h.s.emailAttempts {
+			_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, chargedData, next.json())
+			return false, err
+		}
+		return false, nil
+	}
+	return h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, chargedData, next.json())
 }
 
 func emailBody(enabled bool, email *string, object string) map[string]any {

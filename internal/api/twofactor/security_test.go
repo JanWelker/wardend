@@ -2,8 +2,12 @@ package twofactor_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/config"
@@ -37,6 +41,97 @@ func TestRecoverAndSendEmailLoginFailuresPerIP(t *testing.T) {
 	if st := alice.PostJSON("/api/two-factor/send-email-login", map[string]any{"email": alice.Email,
 		"masterPasswordHash": alice.PasswordHash(), "deviceIdentifier": alice.DeviceID}, nil); st != http.StatusOK {
 		t.Fatalf("owner blocked by another address's failures: %d", st)
+	}
+}
+
+// dropMasterPassword turns c into an account without a master password
+// (e.g. SSO or passkey-only), the only kind that may use the OTP.
+func dropMasterPassword(t *testing.T, srv *testutil.Server, c *testutil.Client) {
+	t.Helper()
+	u, err := srv.Deps.Store.GetUser(t.Context(), c.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.PasswordHash = nil
+	if err := srv.Deps.Store.UpdateUser(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requestOTP(t *testing.T, srv *testutil.Server, c *testutil.Client) string {
+	t.Helper()
+	if st := c.PostJSON("/api/accounts/request-otp", map[string]any{}, nil); st/100 != 2 {
+		t.Fatalf("request-otp %d", st)
+	}
+	m, ok := srv.Mailer.Last("ProtectedActionToken", c.Email)
+	if !ok {
+		t.Fatal("no mail")
+	}
+	return fmt.Sprint(m.Args["token"])
+}
+
+// L1: a mailed OTP must not replace the master password of an account
+// that has one (accounts.CheckSecret and twofactor's own checks).
+func TestOTPRefusedForMasterPasswordAccounts(t *testing.T) {
+	srv := testutil.NewServer(t, emailOn)
+	alice := srv.NewUser("alice@example.com")
+	code := requestOTP(t, srv, alice)
+	if st := alice.PostJSON("/api/accounts/api-key", map[string]any{"otp": code}, nil); st != http.StatusBadRequest {
+		t.Fatalf("api-key with otp instead of the master password: %d", st)
+	}
+	if st := alice.PostJSON("/api/two-factor/get-authenticator", map[string]any{"otp": code}, nil); st != http.StatusBadRequest {
+		t.Fatalf("2FA setup with otp instead of the master password: %d", st)
+	}
+	if st := alice.PostJSON("/api/accounts/api-key", map[string]any{"masterPasswordHash": alice.PasswordHash()}, nil); st != http.StatusOK {
+		t.Fatalf("api-key with the master password: %d", st)
+	}
+}
+
+// L1 regression (was PoC TestPoCOTPRace): the per-user limit and the
+// attempt counter were check-then-act, so one parallel burst evaluated far
+// more guesses than allowed. Every attempt is now charged before it is
+// checked: of a burst of 200, at most the limiter's burst gets through.
+func TestOTPBurstBounded(t *testing.T) {
+	srv := testutil.NewServer(t, emailOn, func(c *config.Config) {
+		c.TwoFactorRateLimit = config.RateLimit{PerMinute: 10, Burst: 10} // production default
+	})
+	alice := srv.NewUser("alice@example.com")
+	dropMasterPassword(t, srv, alice)
+	code := requestOTP(t, srv, alice)
+	const K = 200
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	passed, issued := 0, 0
+	start := make(chan struct{})
+	for i := range K {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			guess := fmt.Sprintf("%06d", i)
+			if guess == code {
+				guess = "999999"
+			}
+			if i == K-1 {
+				guess = code
+			}
+			<-start
+			resp := alice.Do("POST", "/api/accounts/api-key", map[string]any{"otp": guess})
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			mu.Lock()
+			defer mu.Unlock()
+			if resp.StatusCode != http.StatusTooManyRequests {
+				passed++
+			}
+			if strings.Contains(string(b), "apiKey") {
+				issued++
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if passed > 10 || issued > 1 {
+		t.Fatalf("%d of %d guesses got past the 10-attempt limit (%d keys issued)", passed, K, issued)
 	}
 }
 

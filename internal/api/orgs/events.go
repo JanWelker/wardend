@@ -245,7 +245,12 @@ func (h *handler) collectEvents(w http.ResponseWriter, r *http.Request) error {
 		if err != nil || at.After(now.Add(5*time.Minute)) || at.Before(now.AddDate(0, 0, -7)) {
 			at = now
 		}
-		ev := app.Event{Type: e.Type, ActingUserID: u.ID, DeviceType: dev.Type, IP: ip}
+		ev := app.Event{Type: e.Type, ActingUserID: u.ID, IP: ip}
+		if dev != nil {
+			// Tokens without a device (e.g. some API-key logins) carry none;
+			// the event then keeps the zero device type, as requestEvent does.
+			ev.DeviceType = dev.Type
+		}
 		switch {
 		case e.Type == evUserClientExportedVault:
 			ms, err := h.d.Store.ListUserMemberships(ctx, u.ID)

@@ -75,17 +75,24 @@ When in doubt between `port` and `needs-human`, choose `needs-human`. Do not gue
 
 ## 4. Verify
 
-Your only shell access is the wrapper below. Use these exact forms (the wrapper has no network):
+Your only shell access is the wrapper below. It runs each command in a sandbox with no network, a
+read-only `.git` and a read-only module cache; only the repository is writable. Use these exact forms:
 
 ```
 WRAPPER go build ./...
 WRAPPER gofmt -l .
 WRAPPER go vet ./...
 WRAPPER go test ./...
+WRAPPER git status
+WRAPPER git diff
 ```
 
 `WRAPPER` is the path given to you in the task message below this file. Fix anything that fails.
-`gofmt -l .` must print nothing. You may also use read-only `git status`, `git diff`, `git log`.
+`gofmt -l .` must print nothing. `git status|diff|log|show` work through the wrapper; plain `git`
+and every other command are denied. Do not leave build outputs in the repository (use
+`go build ./...`, never `-o` into the tree): files over 2 MB, symlinks and executables are not
+carried over, and an executable file makes the whole patch be refused.
+Edit files only inside the repository; reads and writes elsewhere are denied.
 If you cannot get the tree to build and pass, revert your edits for the failing item and classify it
 `needs-human` with the failure as the reason. Never leave the tree red.
 

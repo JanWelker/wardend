@@ -132,3 +132,59 @@ func TestSendAccessAttemptsConfigurable(t *testing.T) {
 		}
 	}
 }
+
+// An owner edit that loaded the send before its upload completed must not
+// write the stale, unvalidated file metadata back.
+func TestUpdateKeepsUploadedFileMeta(t *testing.T) {
+	f := newFixture(t)
+	alice := f.srv.NewUser("alice@example.com")
+	k := testutil.NewSymmetricKey()
+	resp := f.createFile(alice, k, 4, nil)
+	id := resp["sendResponse"].(map[string]any)["id"].(string)
+	stale, err := f.srv.Deps.Store.GetSend(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, msg := f.upload(alice, "/api"+resp["url"].(string), "data"); st != 200 {
+		t.Fatalf("upload: %d %s", st, msg)
+	}
+	stale.Name = "renamed"
+	if err := f.srv.Deps.Store.UpdateSend(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	alice.MustGetJSON("/api/sends/"+id, &got)
+	if got["name"] != "renamed" {
+		t.Fatalf("edit lost: %v", got["name"])
+	}
+	if st, _ := f.anon("POST", "/api/sends/access/"+resp["sendResponse"].(map[string]any)["accessId"].(string), nil, nil); st != 200 {
+		t.Fatalf("send unreachable after edit: file metadata was overwritten (%d)", st)
+	}
+
+	// The same through the API, with edits racing the upload.
+	for i := 0; i < 5; i++ {
+		resp := f.createFile(alice, k, 4, nil)
+		id := resp["sendResponse"].(map[string]any)["id"].(string)
+		body := map[string]any{"type": 1, "key": alice.UserKey.Encrypt(k.Bytes()), "name": k.EncryptString("n"),
+			"deletionDate": f.deletion(), "disabled": false}
+		var wg sync.WaitGroup
+		for j := 0; j < 4; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				alice.PutJSON("/api/sends/"+id, body, nil)
+			}()
+		}
+		if st, msg := f.upload(alice, "/api"+resp["url"].(string), "data"); st != 200 {
+			t.Fatalf("upload: %d %s", st, msg)
+		}
+		wg.Wait()
+		alice.MustGetJSON("/api/sends/"+id, &got)
+		if fo, _ := got["file"].(map[string]any); fo == nil || fo["size"] != "4" {
+			t.Fatalf("file metadata after racing edits: %v", got["file"])
+		}
+		if s, _ := f.srv.Deps.Store.GetSend(t.Context(), id); s == nil || !strings.Contains(s.Data, `"validated":true`) {
+			t.Fatalf("validated flag lost by a racing edit")
+		}
+	}
+}

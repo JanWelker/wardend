@@ -41,9 +41,13 @@ func (s *Store) CreateSend(ctx context.Context, send *model.Send) error {
 
 // UpdateSend writes the owner-editable columns of send (not the access
 // count, which only RegisterSendAccess changes, so an edit never rolls back
-// concurrent accesses). The row must belong to send.UserID.
+// concurrent accesses). The data of a file send (file id, size, validated)
+// is not owner-editable and only SetSendData writes it, so an edit based on
+// a stale read cannot undo a completed upload. The row must belong to
+// send.UserID.
 func (s *Store) UpdateSend(ctx context.Context, send *model.Send) error {
-	n, err := s.exec(ctx, `UPDATE sends SET name=?, notes=?, auth_type=?, data=?, akey=?, password_hash=?,
+	n, err := s.exec(ctx, `UPDATE sends SET name=?, notes=?, auth_type=?,
+		data=CASE WHEN atype=1 THEN data ELSE ? END, akey=?, password_hash=?,
 		password_salt=?, password_iter=?, max_access_count=?, emails=?, revision_date=?, expiration_date=?,
 		deletion_date=?, disabled=?, hide_email=? WHERE uuid=? AND user_uuid=?`,
 		send.Name, send.Notes, send.AuthType, send.Data, send.AKey, send.PasswordHash, send.PasswordSalt,

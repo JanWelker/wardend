@@ -293,12 +293,20 @@ func (h *handler) createText(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *handler) update(w http.ResponseWriter, r *http.Request) error {
-	s, err := h.requireSend(r)
-	if err != nil {
-		return err
-	}
 	var req sendRequest
 	if err := httpx.DecodeJSON(w, r, h.d.Config.MaxJSONBody, &req); err != nil {
+		return err
+	}
+	if !crypto.IsUUID(r.PathValue("id")) {
+		return errNotFound
+	}
+	// Serialised with uploads of the same send, and the send is read inside
+	// the lock, so an edit never works on file metadata from before an
+	// upload completed (UpdateSend does not write a file send's data anyway).
+	unlock := h.locks.lock(r.PathValue("id"))
+	defer unlock()
+	s, err := h.requireSend(r)
+	if err != nil {
 		return err
 	}
 	ctx := r.Context()

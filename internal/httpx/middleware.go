@@ -214,8 +214,10 @@ type CORSOptions struct {
 }
 
 // CORS answers preflight requests and sets Access-Control-Allow-Origin for
-// the origins official clients use: the web vault itself, the Safari
+// the origins official clients use (the list of upstream's
+// CoreHelpers.IsCorsOriginAllowed): the web vault itself, the Safari
 // extension ("file://") and the desktop app ("bw-desktop-file://bundle").
+// Allowed origins also get Access-Control-Allow-Credentials on every response.
 // Browser extensions use host permissions and need no CORS. Any other origin
 // gets no CORS headers, so browsers block it.
 func CORS(o CORSOptions) Middleware {
@@ -227,7 +229,13 @@ func CORS(o CORSOptions) Middleware {
 			h := w.Header()
 			h.Add("Vary", "Origin")
 			if ok {
+				// As upstream (ASP.NET AllowCredentials), the origin and the
+				// credentials flag go on actual responses too, not only on
+				// preflights: a credentialed fetch from the desktop or Safari
+				// renderer rejects a response without them. The origin is
+				// echoed only after the exact match above, never "*".
 				h.Set("Access-Control-Allow-Origin", origin)
+				h.Set("Access-Control-Allow-Credentials", "true")
 			}
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				if ok {
@@ -235,7 +243,6 @@ func CORS(o CORSOptions) Middleware {
 					if rh := r.Header.Get("Access-Control-Request-Headers"); rh != "" && isTokenList(rh) {
 						h.Set("Access-Control-Allow-Headers", rh)
 					}
-					h.Set("Access-Control-Allow-Credentials", "true")
 					h.Set("Access-Control-Max-Age", "600")
 				}
 				h.Set("Content-Type", "text/plain")

@@ -115,7 +115,11 @@ func (h *handler) limitedOTP(ctx context.Context, u *model.User, otp string, con
 	if !h.d.Limits.TwoFactor.Allow("secret:" + u.ID) {
 		return httpx.TooManyRequests()
 	}
-	return h.checkProtectedOTP(ctx, u, otp, consume)
+	err := h.checkProtectedOTP(ctx, u, otp, consume)
+	if err == nil {
+		h.d.Limits.TwoFactor.Refund("secret:" + u.ID)
+	}
+	return err
 }
 
 // checkProtectedOTP verifies (and with consume, uses up) the user's pending

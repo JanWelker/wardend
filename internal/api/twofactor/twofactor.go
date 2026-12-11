@@ -250,6 +250,7 @@ func (h *handler) verifySecret(ctx context.Context, u *model.User, sd secretData
 	if !ok {
 		return httpx.BadRequest(msgVerifyFailed)
 	}
+	h.d.Limits.TwoFactor.Refund("secret:" + u.ID) // only failures count against the budget
 	return nil
 }
 

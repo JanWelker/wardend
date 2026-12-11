@@ -112,9 +112,13 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("GET /api/emergency-access/{id}/{cipherId}/attachment/{attId}", h.attachment)
 
 	// An email with a pending emergency invitation may register even when
-	// open signups are closed (the invitation itself is the permission).
-	d.Hooks.OnRegistrationAllowed(func(ctx context.Context, email string) (bool, error) {
-		if !d.Config.EmergencyAccessAllowed {
+	// open signups are closed (the invitation itself is the permission), but,
+	// like an organization invitation, only with proof of the address: the
+	// invite token from the mail (handled by identity, which skips this hook)
+	// or a mailed verification token. Without mail nothing can prove it and
+	// the invitation alone is the permission.
+	d.Hooks.OnRegistrationAllowed(func(ctx context.Context, email string, emailVerified bool) (bool, error) {
+		if !d.Config.EmergencyAccessAllowed || (d.Config.MailEnabled() && !emailVerified) {
 			return false, nil
 		}
 		return d.Store.HasEmergencyInvite(ctx, email)

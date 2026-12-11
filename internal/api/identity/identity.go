@@ -112,8 +112,10 @@ const registerTokenLifetime = 30 * time.Minute
 
 // signupAllowed reports whether email may register through the signup
 // rules. An admin invitation row counts only when withInvitation is set
-// (see invitationCounts).
-func (h *handler) signupAllowed(ctx context.Context, email string, withInvitation bool) (bool, error) {
+// (see invitationCounts); emailVerified is handed to the modules that let
+// invited addresses register (emergency access), which ask for the same
+// proof of the address.
+func (h *handler) signupAllowed(ctx context.Context, email string, withInvitation, emailVerified bool) (bool, error) {
 	d := h.d
 	if d.Config.SignupAllowedFor(email) {
 		return true, nil
@@ -123,7 +125,7 @@ func (h *handler) signupAllowed(ctx context.Context, email string, withInvitatio
 			return ok, err
 		}
 	}
-	return d.Hooks.RegistrationAllowed(ctx, email)
+	return d.Hooks.RegistrationAllowed(ctx, email, emailVerified)
 }
 
 // invitationCounts reports whether a bare admin invitation row may let a
@@ -185,7 +187,7 @@ func (h *handler) registrationPossible(ctx context.Context, email string, info a
 	if info.OrgMemberID != "" || info.EmergencyAccessID != "" {
 		return true, nil
 	}
-	return h.signupAllowed(ctx, email, h.invitationCounts(info.EmailVerified))
+	return h.signupAllowed(ctx, email, h.invitationCounts(info.EmailVerified), info.EmailVerified)
 }
 
 func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) error {
@@ -204,7 +206,7 @@ func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) 
 	}
 	sendMail := d.Config.MailEnabled() && d.Config.SignupsVerify
 	// A mailed token proves the address, so an invitation counts then.
-	allowed, err := h.signupAllowed(ctx, email, h.invitationCounts(sendMail))
+	allowed, err := h.signupAllowed(ctx, email, h.invitationCounts(sendMail), sendMail)
 	if err != nil {
 		return httpx.Internal(err)
 	}
@@ -405,6 +407,14 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 			store.NormalizeEmail(c.Email) != email || c.EmergencyID != *req.AcceptEmergencyAccessID {
 			return httpx.BadRequest("Emergency access invitation is invalid or does not match")
 		}
+		// Like an org invite token: only while the invitation is still open
+		// (a revoked or accepted one must not open a closed server).
+		if e, err := d.Store.GetEmergencyAccessForInvitee(ctx, c.EmergencyID, email); errors.Is(err, store.ErrNotFound) ||
+			(err == nil && e.Status != 0) {
+			return httpx.BadRequest("Emergency access invitation is invalid or does not match")
+		} else if err != nil {
+			return httpx.Internal(err)
+		}
 		info.EmergencyAccessID, info.EmailVerified = c.EmergencyID, true
 	case legacy:
 		// Old clients register without a token; the email stays unverified.
@@ -460,7 +470,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 				}
 				info.InvitationTaken = taken
 				if !taken || !h.invitationCounts(info.EmailVerified) {
-					ok, err := h.signupAllowed(ctx, email, false)
+					ok, err := h.signupAllowed(ctx, email, false, info.EmailVerified)
 					if err != nil {
 						return err
 					}
@@ -479,7 +489,7 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 			}
 			info.InvitationTaken = taken
 			if (!taken || !h.invitationCounts(info.EmailVerified)) && info.EmergencyAccessID == "" && info.OrgMemberID == "" {
-				ok, err := h.signupAllowed(ctx, email, false)
+				ok, err := h.signupAllowed(ctx, email, false, info.EmailVerified)
 				if err != nil {
 					return err
 				}

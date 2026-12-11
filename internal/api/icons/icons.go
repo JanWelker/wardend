@@ -199,7 +199,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) serveInternal(w http.ResponseWriter, r *http.Request, domain string) {
-	name := domain + ".png"
+	name := domain + cacheSuffix
 	if h.neg.Has(domain) {
 		h.notFound(w, h.s.negTTL)
 		return
@@ -307,6 +307,14 @@ func (h *handler) fetchAndStore(ctx context.Context, domain, name string) {
 	h.enforceBudget()
 }
 
+// cacheSuffix versions the cache entries. Entries written before every
+// format was decoded and re-encoded (plain ".png") may hold bytes that came
+// from a remote host unparsed; they are never read and purge deletes them.
+// Bump the version whenever sanitizeIcon gets stricter.
+const cacheSuffix = ".v2.png"
+
+func currentEntry(name string) bool { return strings.HasSuffix(name, cacheSuffix) }
+
 func expired(mod, now time.Time, ttl time.Duration) bool {
 	return ttl > 0 && now.Sub(mod) >= ttl
 }
@@ -384,7 +392,7 @@ func (h *handler) enforceBudget() {
 	}
 }
 
-// purge deletes expired icons and the ".miss" files older versions wrote,
+// purge deletes expired icons and the entries older versions wrote (".miss" files, unversioned names),
 // then enforces the cache budget.
 func (h *handler) purge(ctx context.Context) error {
 	l, ok := h.d.Files.(cacheLister)
@@ -400,7 +408,7 @@ func (h *handler) purge(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if strings.HasSuffix(f.Name, ".miss") || expired(f.ModTime, now, h.s.ttl) {
+		if !currentEntry(f.Name) || expired(f.ModTime, now, h.s.ttl) {
 			_ = h.d.Files.Delete(storage.IconCache, f.Name)
 		}
 	}

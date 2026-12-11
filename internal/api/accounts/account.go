@@ -235,6 +235,20 @@ func ValidateKDF(cfg *config.Config, k KDF) error {
 	return nil
 }
 
+// KDFBelowMinimum reports whether stored KDF settings are weaker than what
+// ValidateKDF accepts now (legacy low settings that were never upgraded, or
+// from before the operator raised WARDEND_CLIENT_KDF_ITERATIONS). Values
+// above the maximum are not "below".
+func KDFBelowMinimum(cfg *config.Config, k KDF) bool {
+	switch k.Type {
+	case model.KDFPBKDF2:
+		return k.Iterations < cfg.ClientKDFIter
+	case model.KDFArgon2id:
+		return k.Iterations < 2 || k.Memory == nil || *k.Memory < 15 || k.Parallelism == nil || *k.Parallelism < 1
+	}
+	return false
+}
+
 // ApplyKDF sets validated KDF settings on u.
 func ApplyKDF(u *model.User, k KDF) {
 	u.ClientKDFType, u.ClientKDFIter = k.Type, k.Iterations

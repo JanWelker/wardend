@@ -109,6 +109,10 @@ func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials
 	return failNone
 }
 
+// otpMaxAttempts is how many guesses one emailed code allows, like the
+// e-mail two-step login and protected-action codes.
+const otpMaxAttempts = 3
+
 func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred credentials) failKind {
 	email := strings.ToLower(strings.TrimSpace(cred.email))
 	if email == "" {
@@ -145,7 +149,22 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 		return failRateLimited
 	}
 	cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
-	if err != nil || !now.Before(cur.ExpirationDate) || !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeSendOTP, strings.TrimSpace(cred.otp), cur.CodeHash) {
+	if err != nil || !now.Before(cur.ExpirationDate) {
+		return failOTPRequired
+	}
+	// Each code allows otpMaxAttempts guesses, counted before the compare
+	// (parallel guesses cannot exceed it); after that the code is void and
+	// the visitor has to ask for a new one. The rate limiter above stays.
+	if ok, err := h.d.Store.ChargeSendOTPAttempt(ctx, s.ID, email, otpMaxAttempts); err != nil {
+		h.d.Log.Error("charge send otp attempt", "err", err)
+		return failUnavailable
+	} else if !ok {
+		return failOTPRequired
+	}
+	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeSendOTP, strings.TrimSpace(cred.otp), cur.CodeHash) {
+		if err := h.d.Store.VoidSendOTPIfSpent(ctx, s.ID, email, otpMaxAttempts); err != nil {
+			h.d.Log.Error("void send otp", "err", err)
+		}
 		return failOTPRequired
 	}
 	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {

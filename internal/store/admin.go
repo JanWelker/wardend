@@ -19,6 +19,10 @@ type AdminUserRow struct {
 	Orgs            int
 	Ciphers         int
 	AttachmentBytes int64
+	KDFType         int
+	KDFIterations   int
+	KDFMemory       *int
+	KDFParallelism  *int
 }
 
 // AdminListUsers returns every user with the aggregates the admin overview
@@ -30,7 +34,8 @@ func (s *Store) AdminListUsers(ctx context.Context) ([]AdminUserRow, error) {
 		(SELECT MAX(d.updated_at) FROM devices d WHERE d.user_uuid = u.uuid),
 		(SELECT COUNT(*) FROM users_organizations m WHERE m.user_uuid = u.uuid),
 		(SELECT COUNT(*) FROM ciphers c WHERE c.user_uuid = u.uuid),
-		(SELECT COALESCE(SUM(a.file_size), 0) FROM attachments a JOIN ciphers c ON c.uuid = a.cipher_uuid WHERE c.user_uuid = u.uuid)
+		(SELECT COALESCE(SUM(a.file_size), 0) FROM attachments a JOIN ciphers c ON c.uuid = a.cipher_uuid WHERE c.user_uuid = u.uuid),
+		u.client_kdf_type, u.client_kdf_iter, u.client_kdf_memory, u.client_kdf_parallelism
 		FROM users u ORDER BY u.email`)
 	if err != nil {
 		return nil, fmt.Errorf("admin list users: %w", err)
@@ -40,7 +45,8 @@ func (s *Store) AdminListUsers(ctx context.Context) ([]AdminUserRow, error) {
 	for rows.Next() {
 		var r AdminUserRow
 		if err := rows.Scan(&r.ID, &r.Email, &r.Name, ts(&r.CreatedAt), &r.Enabled, nts(&r.VerifiedAt), &r.HasPassword,
-			nts(&r.LastActive), &r.Orgs, &r.Ciphers, &r.AttachmentBytes); err != nil {
+			nts(&r.LastActive), &r.Orgs, &r.Ciphers, &r.AttachmentBytes,
+			&r.KDFType, &r.KDFIterations, &r.KDFMemory, &r.KDFParallelism); err != nil {
 			return nil, fmt.Errorf("admin list users: %w", err)
 		}
 		out = append(out, r)

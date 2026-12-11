@@ -30,7 +30,7 @@ Implemented:
   Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
   credentials), recovery code. Passkey (WebAuthn) login.
 - Emergency access, with a minimum waiting time and notices to the grantor.
-- Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
+- Admin panel at `/admin` (users with their KDF settings, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
 - Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
   bitwarden.com/host). Privacy: device push tokens, user ids and event metadata are sent to

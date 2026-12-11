@@ -298,3 +298,56 @@ func TestAccessTokenInvalidatedByEdit(t *testing.T) {
 		t.Fatalf("token after remove-password: %d", st)
 	}
 }
+
+// A mailed code is void after maxOTPGuesses wrong guesses even when the
+// rate limiter would still allow more; the right code no longer works and a
+// new one has to be requested, which starts with a fresh budget.
+func TestEmailOTPVoidAfterWrongGuesses(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com" })
+	alice := f.srv.NewUser("alice@example.com")
+	k := testutil.NewSymmetricKey()
+	s := f.createText(alice, k, "for bob", map[string]any{"authType": 0, "emails": "bob@example.com"})
+	aid := s["accessId"].(string)
+	form := func(otp string) url.Values { return url.Values{"email": {"bob@example.com"}, "otp": {otp}} }
+	if st, _ := f.token(aid, url.Values{"email": {"bob@example.com"}}); st != 400 {
+		t.Fatalf("request code: %d", st)
+	}
+	m, _ := f.srv.Mailer.Last("SendOTP", "bob@example.com")
+	code := m.Args["code"].(string)
+	for i := 0; i < maxOTPGuesses; i++ {
+		if st, _ := f.token(aid, form(fmt.Sprintf("x%05d", i))); st != 400 {
+			t.Fatalf("wrong guess %d: %d", i, st)
+		}
+	}
+	if st, _ := f.token(aid, form(code)); st != 400 {
+		t.Fatalf("the right code after %d wrong guesses must be void: %d", maxOTPGuesses, st)
+	}
+	// Ask again: a new code is mailed and works.
+	if st, _ := f.token(aid, url.Values{"email": {"bob@example.com"}}); st != 400 {
+		t.Fatalf("request new code: %d", st)
+	}
+	m2, _ := f.srv.Mailer.Last("SendOTP", "bob@example.com")
+	if st, tok := f.token(aid, form(m2.Args["code"].(string))); st != 200 {
+		t.Fatalf("new code: %d %v", st, tok)
+	}
+}
+
+// The last allowed guess may still be the right one.
+func TestEmailOTPRightCodeOnLastAttempt(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com" })
+	alice := f.srv.NewUser("alice@example.com")
+	k := testutil.NewSymmetricKey()
+	s := f.createText(alice, k, "for bob", map[string]any{"authType": 0, "emails": "bob@example.com"})
+	aid := s["accessId"].(string)
+	f.token(aid, url.Values{"email": {"bob@example.com"}})
+	m, _ := f.srv.Mailer.Last("SendOTP", "bob@example.com")
+	for i := 0; i < maxOTPGuesses-1; i++ {
+		f.token(aid, url.Values{"email": {"bob@example.com"}, "otp": {fmt.Sprintf("x%05d", i)}})
+	}
+	if st, _ := f.token(aid, url.Values{"email": {"bob@example.com"}, "otp": {m.Args["code"].(string)}}); st != 200 {
+		t.Fatalf("right code on the last attempt: %d", st)
+	}
+}
+
+// maxOTPGuesses mirrors the handler's limit of guesses per emailed code.
+const maxOTPGuesses = 3

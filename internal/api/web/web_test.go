@@ -111,9 +111,9 @@ func TestStaticServing(t *testing.T) {
 	if st != 200 {
 		t.Fatalf("HEAD /: %d", st)
 	}
-	// connector pages carry no CSP / X-Frame-Options
+	// connector pages get their own policy (see connector_test.go)
 	st, h, _ = rawGet(t, srv, "GET", "/duo-connector.html")
-	if st != 200 || h.Get("Content-Security-Policy") != "" || h.Get("X-Frame-Options") != "" {
+	if st != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("connector: %d %v", st, h)
 	}
 	// conditional request

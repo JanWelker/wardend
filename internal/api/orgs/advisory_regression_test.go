@@ -19,7 +19,7 @@ import (
 // the flaw.
 
 // getBody returns the status and raw body of a GET.
-func getBody(c *testutil.Client, path string) (int, string) {
+func getBody(c *testutil.Client, path string) (code int, body string) {
 	resp := c.Do("GET", path, nil)
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)

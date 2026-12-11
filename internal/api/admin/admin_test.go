@@ -905,3 +905,42 @@ func TestMalformedConfiguredTokenFailsStartup(t *testing.T) {
 type fatalCatcher struct{ *testing.T }
 
 func (f *fatalCatcher) Fatalf(string, ...any) { panic("startup refused") }
+
+// The users page shows each account's KDF read-only and marks accounts whose
+// stored settings are below the current minimum (legacy low settings).
+func TestUsersPageShowsKDFAndMarksWeak(t *testing.T) {
+	srv := newSrv(t) // test servers use 5000 PBKDF2 iterations as the minimum
+	b := newBrowser(t, srv)
+	b.mustLogin()
+	srv.NewUser("alice@example.com")
+	bob := srv.NewUser("bob@example.com")
+	carol := srv.NewUser("carol@example.com")
+	db := srv.Deps.Store.DB()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE users SET client_kdf_type=0, client_kdf_iter=4000 WHERE uuid=?`, bob.UserID)
+	exec(`UPDATE users SET client_kdf_type=1, client_kdf_iter=1, client_kdf_memory=8, client_kdf_parallelism=4 WHERE uuid=?`, carol.UserID)
+	_, page := b.do(http.MethodGet, "/admin/users/overview", nil)
+	row := func(email string) string {
+		i := strings.Index(page, "<td>"+email+"</td>")
+		if i < 0 {
+			t.Fatalf("no row for %s", email)
+		}
+		j := strings.Index(page[i:], "</tr>")
+		return page[i : i+j]
+	}
+	const marker = "below the current minimum"
+	if r := row("alice@example.com"); !strings.Contains(r, "PBKDF2, 5000 iterations") || strings.Contains(r, marker) {
+		t.Errorf("default account: %s", r)
+	}
+	if r := row("bob@example.com"); !strings.Contains(r, "PBKDF2, 4000 iterations") || !strings.Contains(r, marker) {
+		t.Errorf("low PBKDF2 account: %s", r)
+	}
+	if r := row("carol@example.com"); !strings.Contains(r, "Argon2id, 1 iterations, 8 MiB, parallelism 4") || !strings.Contains(r, marker) {
+		t.Errorf("weak Argon2 account: %s", r)
+	}
+}

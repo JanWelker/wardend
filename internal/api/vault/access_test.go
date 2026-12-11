@@ -243,6 +243,8 @@ func FuzzCipherRequest(f *testing.F) {
 	f.Add(`{"type":2,"data":"{\"format_version\":1}","secureNote":{"type":0}}`)
 	f.Add(`{"type":5,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","sshKey":{"privateKey":"2.a"},"passwordHistory":[{"password":"2.a","lastUsedDate":"2024-01-01T00:00:00Z"}]}`)
 	f.Add(`{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{},"attachments2":{"x":{"fileName":"2.a","key":"2.b"}},"reprompt":1}`)
+	f.Add(`{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{"passwordRevisionDate":"2025-01-01T00:00:00Z","autofillOnPageLoad":true,"uris":[{"match":"2"}],"fido2Credentials":[{"creationDate":"2025-01-01"}]},"fields":[{"type":3,"linkedId":100}],"passwordHistory":[{"password":"2.a","lastUsedDate":"2024-01-01T00:00:00"}]}`)
+	f.Add(`{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{"passwordRevisionDate":{"a":1},"autofillOnPageLoad":"x","uris":[{"match":1e3}],"fido2Credentials":[{"creationDate":5}]},"fields":[{"type":"x","linkedId":1.5}]}`)
 	f.Fuzz(func(t *testing.T, body string) {
 		var req cipherRequest
 		if json.Unmarshal([]byte(body), &req) != nil {
@@ -256,10 +258,73 @@ func FuzzCipherRequest(f *testing.F) {
 		if req.apply(c) != nil {
 			return
 		}
-		if _, err := json.Marshal(cipherJSON(c, cipherView{})); err != nil {
+		out := cipherJSON(c, cipherView{})
+		if _, err := json.Marshal(out); err != nil {
 			t.Fatalf("render: %v", err)
 		}
+		assertTypedMembers(t, out)
 	})
+}
+
+// assertTypedMembers: whatever was stored, the typed members of a rendered
+// cipher have the type a client parses (or are null).
+func assertTypedMembers(t *testing.T, out map[string]any) {
+	t.Helper()
+	isDate := func(v any) bool {
+		if v == nil {
+			return true
+		}
+		s, ok := v.(string)
+		if !ok {
+			return false
+		}
+		_, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil
+	}
+	isNum := func(v any) bool {
+		if v == nil {
+			return true
+		}
+		_, ok := v.(int64)
+		return ok
+	}
+	if login, ok := out["login"].(map[string]any); ok {
+		for _, k := range []string{"autofillOnPageLoad", "httpAuthenticationEnabled"} {
+			if v := login[k]; v != nil {
+				if _, ok := v.(bool); !ok {
+					t.Fatalf("login.%s = %#v", k, v)
+				}
+			}
+		}
+		if v, present := login["passwordRevisionDate"]; present && !isDate(v) {
+			t.Fatalf("passwordRevisionDate = %#v", v)
+		}
+		for _, u := range anyList(login["uris"]) {
+			if m, ok := u.(map[string]any); ok && !isNum(m["match"]) {
+				t.Fatalf("uri match = %#v", m["match"])
+			}
+		}
+		for _, f := range anyList(login["fido2Credentials"]) {
+			if m, ok := f.(map[string]any); ok && !isDate(m["creationDate"]) {
+				t.Fatalf("creationDate = %#v", m["creationDate"])
+			}
+		}
+	}
+	for _, f := range anyList(out["fields"]) {
+		if m, ok := f.(map[string]any); ok && (!isNum(m["type"]) || !isNum(m["linkedId"])) {
+			t.Fatalf("field = %#v", m)
+		}
+	}
+	for _, h := range anyList(out["passwordHistory"]) {
+		if m, ok := h.(map[string]any); ok && !isDate(m["lastUsedDate"]) {
+			t.Fatalf("lastUsedDate = %#v", m["lastUsedDate"])
+		}
+	}
+}
+
+func anyList(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
 
 func TestClientAtLeast(t *testing.T) {

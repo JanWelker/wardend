@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,5 +79,56 @@ func TestRegisterSendAccess(t *testing.T) {
 	}
 	if _, err := s.GetSendForUser(ctx, "limited", "someone-else"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("other user: %v", err)
+	}
+}
+
+func TestChargeSendOTPAttemptParallel(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	u := newUser("u@example.com")
+	u.ID = "u1"
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSend(ctx, &model.Send{ID: "s1", UserID: "u1", Name: "n", Data: "{}", AKey: "k", AuthType: 0,
+		CreationDate: now, RevisionDate: now, DeletionDate: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	otp := &model.SendOTP{SendID: "s1", Email: "b@example.com", CodeHash: "h", CreationDate: now, RevisionDate: now, ExpirationDate: now.Add(time.Hour)}
+	if err := s.UpsertSendOTP(ctx, otp); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var granted atomic.Int32
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := s.ChargeSendOTPAttempt(ctx, "s1", "b@example.com", 3)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				granted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if granted.Load() != 3 {
+		t.Fatalf("%d attempts granted, want 3", granted.Load())
+	}
+	if err := s.VoidSendOTPIfSpent(ctx, "s1", "b@example.com", 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetSendOTP(ctx, "s1", "b@example.com"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("spent code still stored: %v", err)
+	}
+	// A new code starts with a fresh budget.
+	if err := s.UpsertSendOTP(ctx, otp); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.ChargeSendOTPAttempt(ctx, "s1", "b@example.com", 3); !ok {
+		t.Fatal("new code has no attempts")
 	}
 }

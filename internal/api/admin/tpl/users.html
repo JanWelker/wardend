@@ -6,7 +6,7 @@
 <button type="submit">Invite</button>
 </form>
 <table>
-<thead><tr><th>Email</th><th>Name</th><th>Created</th><th>Last active</th><th>2FA</th><th>Verified</th><th>Enabled</th><th>SSO</th><th>Orgs</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
+<thead><tr><th>Email</th><th>Name</th><th>Created</th><th>Last active</th><th>KDF</th><th>2FA</th><th>Verified</th><th>Enabled</th><th>SSO</th><th>Orgs</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
 <tbody>
 {{range .Users}}
 <tr>
@@ -14,6 +14,7 @@
 <td>{{.Name}}</td>
 <td>{{.Created}}</td>
 <td>{{.LastActive}}</td>
+<td>{{.KDF}}{{if .KDFBelowMinimum}} <strong class="warn">below the current minimum</strong>{{end}}</td>
 <td>{{if .TwoFactor}}yes{{else}}no{{end}}</td>
 <td>{{if .Verified}}yes{{else}}no{{end}}</td>
 <td>{{if .Enabled}}yes{{else}}no{{end}}</td>

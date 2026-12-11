@@ -7,6 +7,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 )
 
 // Everything the server stores and serves as an icon passes sanitizeIcon. The
@@ -28,7 +29,7 @@ const (
 
 // sanitizeIcon returns the clean bytes and content type of the image in b, or
 // false when b is not a valid image of an accepted format. SVG is not accepted.
-func sanitizeIcon(b []byte) ([]byte, string, bool) {
+func sanitizeIcon(b []byte) (clean []byte, contentType string, ok bool) {
 	var out []byte
 	ct := detectImage(b)
 	switch ct {
@@ -52,6 +53,18 @@ func sanitizeIcon(b []byte) ([]byte, string, bool) {
 	}
 	return out, ct, true
 }
+
+// leInt32 reads a signed little-endian 32-bit field.
+func leInt32(b []byte) int {
+	v := int(binary.LittleEndian.Uint32(b))
+	if v >= 1<<31 {
+		v -= 1 << 32
+	}
+	return v
+}
+
+// le32 converts a length that is bounded by the icon size limit to a field value.
+func le32(n int) uint32 { return uint32(n & math.MaxUint32) }
 
 func dimsOK(w, h int) bool { return w >= 1 && h >= 1 && w <= maxIconDim && h <= maxIconDim }
 
@@ -120,8 +133,7 @@ func parseDIB(b []byte, ico bool) (dib, bool) {
 	if len(b) < 40 || binary.LittleEndian.Uint32(b[0:]) != 40 {
 		return dib{}, false
 	}
-	w := int(int32(binary.LittleEndian.Uint32(b[4:])))
-	h := int(int32(binary.LittleEndian.Uint32(b[8:])))
+	w, h := leInt32(b[4:]), leInt32(b[8:])
 	planes := binary.LittleEndian.Uint16(b[12:])
 	bpp := int(binary.LittleEndian.Uint16(b[14:]))
 	comp := binary.LittleEndian.Uint32(b[16:])
@@ -187,7 +199,7 @@ func rebuildICO(b []byte) []byte {
 		}
 		img := b[off : off+size]
 		var e entry
-		w, h := 0, 0
+		var w, h int
 		if bytes.HasPrefix(img, []byte("\x89PNG\r\n\x1a\n")) {
 			data := reencodePNG(img)
 			if data == nil {
@@ -206,15 +218,15 @@ func rebuildICO(b []byte) []byte {
 			e.data, w, h = img[:di.imageSize], di.w, di.h
 		}
 		if w < 256 {
-			e.dir[0] = byte(w)
+			e.dir[0] = byte(w & 0xff)
 		}
 		if h < 256 {
-			e.dir[1] = byte(h)
+			e.dir[1] = byte(h & 0xff)
 		}
 		e.dir[2] = d[2] // color count, informational
 		binary.LittleEndian.PutUint16(e.dir[4:], binary.LittleEndian.Uint16(d[4:]))
 		binary.LittleEndian.PutUint16(e.dir[6:], binary.LittleEndian.Uint16(d[6:]))
-		binary.LittleEndian.PutUint32(e.dir[8:], uint32(len(e.data)))
+		binary.LittleEndian.PutUint32(e.dir[8:], le32(len(e.data)))
 		es = append(es, e)
 	}
 	out := []byte{0, 0, 1, 0, byte(n), byte(n >> 8)}
@@ -248,7 +260,7 @@ func rebuildBMP(b []byte) []byte {
 	}
 	out := append([]byte(nil), b[:total]...)
 	copy(out[6:10], []byte{0, 0, 0, 0})
-	binary.LittleEndian.PutUint32(out[2:], uint32(total))
+	binary.LittleEndian.PutUint32(out[2:], le32(total))
 	return out
 }
 
@@ -323,7 +335,7 @@ func rebuildWebP(b []byte) []byte {
 	}
 	chunk := func(tag string, body []byte) []byte {
 		c := append([]byte(tag), 0, 0, 0, 0)
-		binary.LittleEndian.PutUint32(c[4:], uint32(len(body)))
+		binary.LittleEndian.PutUint32(c[4:], le32(len(body)))
 		c = append(c, body...)
 		if len(body)%2 == 1 {
 			c = append(c, 0)
@@ -344,6 +356,6 @@ func rebuildWebP(b []byte) []byte {
 	}
 	body = append(body, chunk(bitsTag, bits)...)
 	out := []byte("RIFF\x00\x00\x00\x00")
-	binary.LittleEndian.PutUint32(out[4:], uint32(len(body)))
+	binary.LittleEndian.PutUint32(out[4:], le32(len(body)))
 	return append(out, body...)
 }

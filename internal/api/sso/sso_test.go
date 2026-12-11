@@ -649,6 +649,46 @@ func TestSSOOnlySwitchEndsPasswordSessions(t *testing.T) {
 	}
 }
 
+// F5: under SSO-only with match by email off, an account that was never
+// linked cannot log in at all; with match by email on it links on its
+// first SSO login and keeps its vault. The docs and the startup warning
+// say so.
+func TestSSOOnlyLegacyAccountNeedsMatchByEmail(t *testing.T) {
+	for _, match := range []bool{false, true} {
+		s := newSSO(t, func(c *config.Config) { c.SSO.Only = true; c.SSO.SignupsMatchEmail = match })
+		s.Provider.SetUser(user("sub-1", "legacy@example.com"))
+		s.Config.SSO.Only = false
+		legacy := s.NewUser("legacy@example.com") // registered with a password before the switch
+		s.Config.SSO.Only = true
+		if st, _ := legacy.Login(); st != http.StatusBadRequest {
+			t.Fatalf("match %v: password login under SSO-only: %d", match, st)
+		}
+		l := legacy.SSOAuthorize("web")
+		st, out := legacy.SSOToken(legacy.SSOTokenForm(l))
+		if !match {
+			if st != http.StatusBadRequest || errDesc(out) != msgFailed {
+				t.Fatalf("match off: SSO login of an unlinked account: %d %v", st, out)
+			}
+			continue
+		}
+		if st != http.StatusOK || out["Key"] != legacy.ProtectedKey {
+			t.Fatalf("match on: SSO login of an unlinked account: %d %v", st, out)
+		}
+	}
+}
+
+// F9: the purge of completed logins runs also with SSO off, so rows from
+// before the switch (with sealed provider tokens) do not stay forever.
+func TestSSOAuthPurgedWithSSOOff(t *testing.T) {
+	srv := testutil.NewServer(t)
+	for _, n := range srv.Deps.Jobs.Names() {
+		if n == "sso-auth-purge" {
+			return
+		}
+	}
+	t.Fatalf("no sso-auth-purge job with SSO off: %v", srv.Deps.Jobs.Names())
+}
+
 func TestDisabledSSORefusesEverything(t *testing.T) {
 	srv := testutil.NewServer(t)
 	c := srv.NewClient("alice@example.com")

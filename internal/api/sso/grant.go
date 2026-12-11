@@ -228,7 +228,8 @@ type resolution struct {
 //     invited it and nothing lets it sign up (SSO signups closed, mail off,
 //     no invitation row);
 //   - a real account with WARDEND_SSO_SIGNUPS_MATCH_EMAIL off: refused. The
-//     account keeps working with its password. There is no admin action
+//     account keeps working with its password (not under SSO-only, where
+//     it cannot log in at all until linked). There is no admin action
 //     that links an identity: to move existing accounts to SSO the
 //     operator turns WARDEND_SSO_SIGNUPS_MATCH_EMAIL on for the migration;
 //     otherwise the user is told to contact the administrator;

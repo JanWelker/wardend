@@ -101,6 +101,8 @@ type Provider struct {
 	now           func() time.Time
 
 	down          atomic.Bool
+	stallDisc     atomic.Pointer[chan struct{}]
+	stallJWKS     atomic.Pointer[chan struct{}]
 	Discoveries   atomic.Int64
 	JWKSFetches   atomic.Int64
 	TokenCalls    atomic.Int64
@@ -193,6 +195,20 @@ func (p *Provider) SetAnnounceHMAC(v bool) { p.mu.Lock(); p.hmacAlgs = v; p.mu.U
 // SetDown makes every endpoint answer 503.
 func (p *Provider) SetDown(v bool) { p.down.Store(v) }
 
+// StallDiscovery makes the discovery endpoint wait until release is closed
+// (nil: answer at once). A slow provider, for tests of the callers queued
+// behind a fetch.
+func (p *Provider) StallDiscovery(release chan struct{}) { p.stallDisc.Store(&release) }
+
+// StallJWKS is StallDiscovery for the JWKS endpoint.
+func (p *Provider) StallJWKS(release chan struct{}) { p.stallJWKS.Store(&release) }
+
+func stall(c *atomic.Pointer[chan struct{}]) {
+	if ch := c.Load(); ch != nil && *ch != nil {
+		<-*ch
+	}
+}
+
 // RotateKey adds a new signing key; with dropOld the old keys are no longer
 // published. ec selects an ES256 key.
 func (p *Provider) RotateKey(dropOld, ec bool) {
@@ -225,9 +241,11 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "/.well-known/openid-configuration":
 		p.Discoveries.Add(1)
+		stall(&p.stallDisc)
 		p.discovery(w)
 	case "/jwks":
 		p.JWKSFetches.Add(1)
+		stall(&p.stallJWKS)
 		p.jwks(w)
 	case "/authorize":
 		p.authorize(w, r)

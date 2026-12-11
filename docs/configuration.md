@@ -43,7 +43,7 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
 | `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
-| `WARDEND_ALLOWED_IFRAME_ANCESTORS` | empty | Extra `frame-ancestors` sources for the web vault CSP, space separated. May not contain `;`, `,`, quotes or newlines. |
+| `WARDEND_ALLOWED_IFRAME_ANCESTORS` | empty | Extra `frame-ancestors` sources for the web vault CSP and for `webauthn-connector.html`, the one connector page clients embed in an iframe, space separated. May not contain `;`, `,`, quotes or newlines. |
 | `WARDEND_ALLOWED_CONNECT_SRC` | empty | Extra `connect-src` sources for the web vault CSP, same format. |
 | `WARDEND_CLIENT_FEATURE_FLAGS` | empty | List of extra client feature flags to turn on in `/api/config`. Names are lowercase letters, digits and dashes. |
 | `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |

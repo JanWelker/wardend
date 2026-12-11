@@ -396,6 +396,9 @@ func TestAdminResetPassword(t *testing.T) {
 		t.Errorf("enrolment without mail: %d", st)
 	}
 	e.Config.SMTP.Host, e.Config.SMTP.From = "smtp.invalid", "w@example.com"
+	if st := status(owner, "PUT", o.path("/policies/3"), map[string]any{"enabled": true}); st != 200 {
+		t.Fatalf("single org policy: %d", st)
+	}
 	if st := status(owner, "PUT", o.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}); st != 200 {
 		t.Fatalf("policy: %d", st)
 	}

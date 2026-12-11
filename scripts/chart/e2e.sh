@@ -169,7 +169,8 @@ k create secret generic wardend-config --from-literal=admin-token="$hash"
 install one --set config.WARDEND_SIGNUPS_ALLOWED=true \
   --set secrets.existingSecret=wardend-config --set secrets.keys.adminToken=admin-token
 helm test one -n "$NS"
-expect one /admin/ 200
+# With a token the panel exists: it redirects to its login instead of answering 404.
+expect one /admin/ 303
 
 # --- install 2: path prefix, no persistence, plain NetworkPolicy
 install two --set domain=https://vault.example.com/vault \

@@ -80,6 +80,7 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_ORG_EVENTS_ENABLED` | `true` | Record organization audit events. |
 | `WARDEND_EVENTS_DAYS_RETAIN` | `365` | Days to keep audit events; `0` keeps them forever (maximum 36500). |
 | `WARDEND_ORG_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per organization; `0` is unlimited. |
+| `WARDEND_ATTACHMENT_PENDING_TTL` | `24h` | How long an announced attachment may wait for its file (1h to 720h). After that a background job removes it, which frees its share of the storage limit. Attachments that existed before the upgrade count as uploaded. |
 
 ## Vault, sends and attachments
 

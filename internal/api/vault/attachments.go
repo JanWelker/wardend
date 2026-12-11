@@ -220,7 +220,9 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("Cipher is not write accessible")
 	}
 	key := req.Key
-	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID, FileName: req.FileName, FileSize: size, AKey: &key}
+	now := h.d.Now()
+	// UploadedAt stays nil until the file arrives and is validated.
+	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID, FileName: req.FileName, FileSize: size, AKey: &key, CreatedAt: &now}
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		if err := h.checkAttachmentSpace(ctx, tx, c, size, 0); err != nil {
 			return err
@@ -287,7 +289,8 @@ func (h *handler) renewAttachment(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return httpx.NotFound("Attachment doesn't exist")
 	}
-	if _, err := h.d.Files.Size(storage.Attachments, attachmentPath(c.ID, att.ID)); err == nil {
+	if att.UploadedAt != nil {
+		// Upstream: only an attachment that is not validated yet can be renewed.
 		return httpx.NotFound("Attachment doesn't exist")
 	}
 	return httpx.JSON(w, map[string]any{
@@ -401,17 +404,20 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		return httpx.NotFound("Attachment doesn't exist")
 	}
 	name := attachmentPath(c.ID, att.ID)
-	// Uploads of one attachment are serialised, so the "already uploaded"
-	// check below and the write are one step: two concurrent uploads cannot
-	// both pass the check, and an uploaded file is never replaced (the
-	// attachment row and its key belong to that content).
+	// Uploads of one attachment are serialised in this process, so the
+	// "already uploaded" check and the write are one step and an uploaded file
+	// is never replaced (the attachment row and its key belong to that
+	// content). The lock does not reach other instances sharing the database:
+	// there the winner is decided by MarkAttachmentUploaded below, and a
+	// loser leaves the attachment and its file alone.
 	unlock := h.uploadLocks.lock(name)
 	defer unlock()
-	// Read the row again under the lock: it may have been deleted meanwhile.
+	// Read the row again under the lock: it may have been deleted or
+	// uploaded meanwhile.
 	if att, err = h.d.Store.GetAttachment(ctx, att.ID, c.ID); err != nil {
 		return httpx.NotFound("Attachment doesn't exist")
 	}
-	if _, err := h.d.Files.Size(storage.Attachments, name); err == nil {
+	if att.UploadedAt != nil {
 		return httpx.BadRequest("The attachment was already uploaded.")
 	}
 	left, err := h.spaceLeft(ctx, h.d.Store, c, att.FileSize)
@@ -430,43 +436,67 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	if size < att.FileSize-uploadLeeway || size > att.FileSize+uploadLeeway {
-		h.removeUpload(name, size)
-		_ = h.d.Store.DeleteAttachment(ctx, att.ID, c.ID)
+		h.dropFailedUpload(ctx, att, name, size)
 		return httpx.BadRequest("Attachment size mismatch")
 	}
 	// Record the real size and re-check the quota with it in one
 	// transaction; the announce-time check only saw the announced size.
+	// Setting uploaded_at is the commit point: only the upload whose UPDATE
+	// matches a still-pending attachment has uploaded it.
+	won := false
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		cur, err := tx.GetAttachment(ctx, att.ID, c.ID)
 		if err != nil {
 			return err
 		}
+		if cur.UploadedAt != nil {
+			return nil
+		}
 		if err := h.checkQuotaTx(ctx, tx, c.ID, size-cur.FileSize); err != nil {
 			return err
 		}
-		if size == cur.FileSize {
-			return nil
-		}
-		cur.FileSize = size
-		return tx.UpdateAttachment(ctx, cur)
+		won, err = tx.MarkAttachmentUploaded(ctx, att.ID, c.ID, size, h.d.Now())
+		return err
 	})
 	if err != nil {
-		h.removeUpload(name, size)
 		var he *httpx.Error
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			// Deleted while the file was streaming.
+			h.removeUpload(name, size)
 			return httpx.NotFound("Attachment doesn't exist")
 		case errors.As(err, &he):
 			// Over quota: drop the attachment like a size mismatch.
-			if derr := h.d.Store.DeleteAttachment(ctx, att.ID, c.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
-				h.d.Log.Warn("removing attachment failed", "err", derr)
-			}
+			h.dropFailedUpload(ctx, att, name, size)
 			return he
 		}
+		h.dropFailedUpload(ctx, att, name, size)
 		return httpx.Internal(err)
 	}
+	if !won {
+		// Another upload got there first; its file and row stay.
+		return httpx.BadRequest("The attachment was already uploaded.")
+	}
 	return httpx.NoContent(w)
+}
+
+// dropFailedUpload removes the file and the pending row of an upload that
+// failed validation. An attachment that another upload completed meanwhile
+// is left alone, file included.
+func (h *handler) dropFailedUpload(ctx context.Context, att *model.Attachment, name string, size int64) {
+	ok, err := h.d.Store.DeletePendingAttachment(ctx, att.ID, att.CipherID)
+	if err != nil {
+		h.d.Log.Warn("removing attachment failed", "err", err)
+		return
+	}
+	if ok {
+		h.removeUpload(name, size)
+		return
+	}
+	// The row is gone (deleted: nothing to protect) or was uploaded.
+	if _, err := h.d.Store.GetAttachment(ctx, att.ID, att.CipherID); errors.Is(err, store.ErrNotFound) {
+		h.removeUpload(name, size)
+	}
 }
 
 // legacy upload: the attachment row is created with the file. When replace
@@ -501,7 +531,8 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 		h.removeUpload(name, size)
 		return httpx.BadRequest("No attachment key provided")
 	}
-	att.FileName, att.FileSize, att.AKey = fileName, size, &key
+	now := h.d.Now()
+	att.FileName, att.FileSize, att.AKey, att.CreatedAt, att.UploadedAt = fileName, size, &key, &now, &now
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		if replace != nil {
 			if err := tx.DeleteAttachment(ctx, replace.ID, c.ID); err != nil {
@@ -668,6 +699,11 @@ func (h *handler) downloadAttachment(w http.ResponseWriter, r *http.Request) err
 	ctx := r.Context()
 	att, err := h.d.Store.GetAttachment(ctx, aid, cid)
 	if err != nil {
+		return httpx.NotFound("")
+	}
+	if att.UploadedAt == nil {
+		// Announced, file never received: listed like upstream lists it,
+		// but there is nothing to download.
 		return httpx.NotFound("")
 	}
 	f, _, err := h.d.Files.Open(storage.Attachments, attachmentPath(att.CipherID, att.ID))

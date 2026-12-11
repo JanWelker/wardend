@@ -100,7 +100,8 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
 	// Charged before the password is checked and refunded once it is correct:
 	// a "blocked?" read first would let parallel guesses all pass it.
-	if !d.Limits.LoginAttempt(acctKey, ip, known) {
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	fail := func(reason, msg string) error {
@@ -130,7 +131,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	} else if !accounts.CheckPassword(u, password) {
 		return fail("password", msgBadCredentials)
 	}
-	d.Limits.LoginSucceeded(acctKey, ip, known)
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}
@@ -563,7 +564,8 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 		return httpx.Internal(err)
 	}
 	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
-	if !d.Limits.LoginAttempt(acctKey, ip, known) {
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	if err != nil {
@@ -574,7 +576,7 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 		d.Log.Info("api key login failed", "user", u.ID, "ip", httpx.ClientIPString(ctx))
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
-	d.Limits.LoginSucceeded(acctKey, ip, known)
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}

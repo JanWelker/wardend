@@ -297,16 +297,17 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	// Same failure accounting as the password login (app.Limiters.LoginAttempt).
+	// Same failure accounting as the password login (app.Limiters.LoginBlocked).
 	known := false
 	if err == nil && req.DeviceIdentifier != "" && len(req.DeviceIdentifier) <= 128 {
 		_, derr := h.d.Store.GetDevice(ctx, req.DeviceIdentifier, u.ID)
 		known = derr == nil
 	}
-	if !h.d.Limits.LoginAttempt(acct, ip, known) {
+	if h.d.Limits.LoginBlocked(acct, ip, known) {
 		return httpx.TooManyRequests()
 	}
 	fail := func() error {
+		h.d.Limits.LoginFailed(acct, ip)
 		return generic
 	}
 	if err != nil {
@@ -327,7 +328,6 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 		return fail()
 	}
-	h.d.Limits.LoginSucceeded(acct, ip, known)
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeEmail)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !tf.Enabled) {
 		return generic

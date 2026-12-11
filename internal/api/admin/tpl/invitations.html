@@ -1,0 +1,20 @@
+{{template "head" .}}
+<h1>Pending invitations: {{.OrgName}}</h1>
+<p>A member joins only by opening their invitation link and accepting it while logged in to their own account.
+{{if .MailEnabled}}The links were also sent by mail.{{else}}Mail is not configured, so hand each link to its person yourself.{{end}}
+Each link works only for the account it was made for and expires after the invitation lifetime.</p>
+<table>
+<thead><tr><th>Email</th><th>Account</th><th>Invitation link</th></tr></thead>
+<tbody>
+{{range .Invitations}}
+<tr>
+<td>{{.Email}}</td><td>{{if .HasAccount}}exists{{else}}registers with the link{{end}}</td>
+<td><input type="text" readonly value="{{.URL}}" aria-label="Invitation link for {{.Email}}" size="60"></td>
+</tr>
+{{else}}
+<tr><td colspan="3">No pending invitations.</td></tr>
+{{end}}
+</tbody>
+</table>
+<p><a href="{{.Base}}/organizations/overview">Back to organizations</a></p>
+{{template "foot" .}}

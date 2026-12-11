@@ -377,6 +377,30 @@ func (h *handler) orgFromPath(r *http.Request) (id, name string, err error) {
 	return id, name, nil
 }
 
+type invitationsPage struct {
+	common
+	OrgName     string
+	MailEnabled bool
+	Invitations []orgs.PendingInvitation
+}
+
+// orgInvitations lists the organization's pending invitations with the link
+// that accepts each one. Without mail this is how an invitation reaches its
+// user: the operator copies the link and hands it over. Every view signs
+// fresh tokens; a token only works for the invited account.
+func (h *handler) orgInvitations(w http.ResponseWriter, r *http.Request, s *session) error {
+	id, name, err := h.orgFromPath(r)
+	if err != nil {
+		return err
+	}
+	inv, err := orgs.PendingInvitations(r.Context(), h.d, id)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	return h.render(w, http.StatusOK, "invitations.html", invitationsPage{common: h.common(s, "Invitations", "orgs"),
+		OrgName: name, MailEnabled: h.d.Config.MailEnabled(), Invitations: inv})
+}
+
 func (h *handler) confirmDeleteOrg(w http.ResponseWriter, r *http.Request, s *session) error {
 	id, name, err := h.orgFromPath(r)
 	if err != nil {

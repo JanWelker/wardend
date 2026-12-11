@@ -2,8 +2,7 @@
 // policies, events and org API keys (vaultwarden organizations.rs,
 // events.rs, public.rs). It installs Hooks.SetProfileOrgs,
 // Hooks.SetPolicies, Hooks.SetEvents, the "collections" and "policies" sync
-// sections, an OnAfterRegister hook (accepting invitations) and an
-// OnBeforeUserDelete hook (refusing to delete an organization's last owner).
+// sections and an OnBeforeUserDelete hook (refusing to delete an organization's last owner).
 //
 // Authorization lives in roles.go: every /api/organizations/{orgId}/...
 // route is wrapped in a guard that loads the caller's membership of exactly
@@ -116,7 +115,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	owner.Handle("POST "+o, h.putOrg)
 	owner.Handle("DELETE "+o, h.deleteOrg)
 	owner.Handle("POST "+o+"/delete", h.deleteOrg)
-	confirmedM.Handle("POST "+o+"/leave", h.leaveOrg)
+	// Any member who is not revoked may leave, Invited and Accepted ones
+	// included (declining); upstream lets only confirmed members leave.
+	member.Handle("POST "+o+"/leave", h.leaveOrg)
 	member.Handle("GET "+o+"/public-key", h.getPublicKey)
 	member.Handle("GET "+o+"/keys", h.getPublicKey)
 	recovery.Handle("POST "+o+"/keys", h.postOrgKeys)
@@ -138,6 +139,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	users.Handle("POST "+o+"/users/invite", h.invite)
 	users.Handle("POST "+o+"/users/reinvite", h.bulkReinvite)
 	users.Handle("POST "+o+"/users/{memberId}/reinvite", h.reinvite)
+	users.Handle("GET "+o+"/users/{memberId}/invite-link", h.inviteLink)
 	a.Handle("POST "+o+"/users/{memberId}/accept", h.accept)
 	users.Handle("POST "+o+"/users/confirm", h.bulkConfirm)
 	users.Handle("POST "+o+"/users/{memberId}/confirm", h.confirm)
@@ -226,7 +228,6 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		return h.userCollections(ctx, userID)
 	})
 	d.Hooks.RegisterSyncSection("policies", h.syncPolicies)
-	d.Hooks.OnAfterRegister(h.afterRegister)
 	d.Hooks.OnBeforeUserDelete(h.beforeUserDelete)
 	if mc.eventsDays > 0 {
 		d.Jobs.Every("orgs-event-retention", 6*time.Hour, h.purgeOldEvents)

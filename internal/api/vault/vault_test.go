@@ -5,6 +5,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"testing"
 	"time"
@@ -580,14 +581,29 @@ func apiMember(t *testing.T, srv *testutil.Server, owner *testutil.Client, orgID
 	if err := srv.Deps.Store.DB().QueryRow(`SELECT uuid FROM users_organizations WHERE user_uuid=? AND org_uuid=?`, u.UserID, orgID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
+	var token any
 	if srv.Config.MailEnabled() {
 		mail, ok := srv.Mailer.Last("OrgInvite", u.Email)
 		if !ok {
 			t.Fatal("no invite mail")
 		}
-		if st, msg := u.ErrorMessage("POST", p+"/users/"+id+"/accept", map[string]any{"token": mail.Args["token"]}); st != http.StatusOK {
-			t.Fatalf("accept: %d %s", st, msg)
+		token = mail.Args["token"]
+	} else {
+		// Without mail the inviter hands the invitation link over.
+		var link map[string]any
+		owner.MustGetJSON(p+"/users/"+id+"/invite-link", &link)
+		lu, err := neturl.Parse(link["loginUrl"].(string))
+		if err != nil {
+			t.Fatal(err)
 		}
+		q, err := neturl.ParseQuery(strings.TrimPrefix(lu.EscapedFragment(), "/accept-organization/?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		token = q.Get("token")
+	}
+	if st, msg := u.ErrorMessage("POST", p+"/users/"+id+"/accept", map[string]any{"token": token}); st != http.StatusOK {
+		t.Fatalf("accept: %d %s", st, msg)
 	}
 	wrapped, err := testutil.RSAEncrypt(u.PublicKey, key.Bytes())
 	if err != nil {

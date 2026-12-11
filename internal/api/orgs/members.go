@@ -62,6 +62,13 @@ func notSelf(r *http.Request, m *model.Membership, msg string) error {
 
 // ---- listing ----
 
+// pendingInvite: the member has not accepted (Invited, or revoked before
+// confirmation, which may have been while Invited). Its user is not
+// identified to the organization.
+func pendingInvite(m *model.Membership) bool {
+	return m.Status == model.MembershipInvited || (m.Status == model.MembershipRevoked && m.AKey == "")
+}
+
 func (h *handler) memberDetailsJSON(ctx context.Context, m *model.Membership, withCollections, withGroups bool) (map[string]any, error) {
 	u, err := h.d.Store.GetUser(ctx, m.UserID)
 	if err != nil {
@@ -97,8 +104,16 @@ func (h *handler) memberDetailsJSON(ctx context.Context, m *model.Membership, wi
 		}
 	}
 	var name any
-	if m.Status != model.MembershipInvited && u.HasMasterPassword() {
+	if !pendingInvite(m) && u.HasMasterPassword() {
 		name = u.Name
+	}
+	// Until the invitation is accepted the member is only an address, as
+	// upstream (no user id before acceptance): nothing tells the inviter
+	// whether an account exists or how it is set up.
+	var userID, avatar any = m.UserID, u.AvatarColor
+	hasPassword := u.HasMasterPassword()
+	if pendingInvite(m) {
+		userID, avatar, tf, hasPassword = nil, nil, false, false
 	}
 	var permissions any
 	if len(h.shownPerms(m)) > 0 {
@@ -106,11 +121,11 @@ func (h *handler) memberDetailsJSON(ctx context.Context, m *model.Membership, wi
 	}
 	return map[string]any{
 		"id":                    m.ID,
-		"userId":                m.UserID,
+		"userId":                userID,
 		"name":                  name,
 		"email":                 u.Email,
 		"externalId":            m.ExternalID,
-		"avatarColor":           u.AvatarColor,
+		"avatarColor":           avatar,
 		"groups":                groups,
 		"collections":           cols,
 		"status":                m.Status,
@@ -118,7 +133,7 @@ func (h *handler) memberDetailsJSON(ctx context.Context, m *model.Membership, wi
 		"accessAll":             m.AccessAll,
 		"twoFactorEnabled":      tf,
 		"resetPasswordEnrolled": m.ResetPasswordKey != nil,
-		"hasMasterPassword":     u.HasMasterPassword(),
+		"hasMasterPassword":     hasPassword,
 		"permissions":           permissions,
 		"ssoBound":              false,
 		"claimedByOrganization": false,
@@ -176,8 +191,12 @@ func (h *handler) miniDetails(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return httpx.Internal(err)
 		}
-		out = append(out, map[string]any{"id": m.ID, "userId": m.UserID, "type": clientType(m.Type),
-			"status": m.Status, "name": u.Name, "email": u.Email, "object": "organizationUserUserMiniDetails"})
+		var userID, name any = m.UserID, u.Name
+		if pendingInvite(m) {
+			userID, name = nil, nil
+		}
+		out = append(out, map[string]any{"id": m.ID, "userId": userID, "type": clientType(m.Type),
+			"status": m.Status, "name": name, "email": u.Email, "object": "organizationUserUserMiniDetails"})
 	}
 	return httpx.JSON(w, list(out))
 }
@@ -640,22 +659,16 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 				} else if !errors.Is(err, store.ErrNotFound) {
 					return err
 				}
-				if !mail {
-					if u.HasMasterPassword() {
-						// Without mail the invitation cannot be delivered:
-						// existing accounts are accepted directly, as upstream.
-						m.Status = model.MembershipAccepted
-					} else if err := tx.AddInvitation(ctx, email); err != nil {
+				// The membership stays Invited with or without mail: only the
+				// invited user accepts it (invite_link.go). An account without
+				// a password gets the invitation row that lets it register.
+				if !mail && !u.HasMasterPassword() {
+					if err := tx.AddInvitation(ctx, email); err != nil {
 						return err
 					}
 				}
 			}
 			m.UserID = u.ID
-			if m.Status == model.MembershipAccepted {
-				if err := h.checkUserAllowed(ctx, tx, m, "join"); err != nil {
-					return err
-				}
-			}
 			if err := tx.CreateMembership(ctx, m); err != nil {
 				return err
 			}
@@ -721,16 +734,10 @@ func (h *handler) reinviteOne(r *http.Request, id string) error {
 		if err := h.d.Store.AddInvitation(ctx, u.Email); err != nil {
 			return httpx.Internal(err)
 		}
-	default:
-		m.Status = model.MembershipAccepted
-		if err := h.checkUserAllowed(ctx, h.d.Store, m, "join"); err != nil {
-			return err
-		}
-		memberWriteHook("reinvite", m.ID)
-		if err := guarded(h.d.Store.AcceptMembership(ctx, m.ID, m.OrgID, m.Type, nil, nil)); err != nil {
-			return err
-		}
 	}
+	// Without mail an existing account is not accepted on the inviter's
+	// word: the membership stays Invited until its user opens the link
+	// (GET .../invite-link or the admin page).
 	return nil
 }
 
@@ -861,34 +868,6 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	return httpx.NoContent(w)
-}
-
-// afterRegister accepts the pending invitations of a user who registered
-// after an invitation without mail (the invitation row was taken). With an
-// invite link the client accepts through /accept after logging in.
-func (h *handler) afterRegister(ctx context.Context, u *model.User, info app.RegistrationInfo) error {
-	if !info.InvitationTaken {
-		return nil
-	}
-	ms, err := h.d.Store.ListUserMemberships(ctx, u.ID)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, m := range ms {
-		if m.Status != model.MembershipInvited {
-			continue
-		}
-		m.Status = model.MembershipAccepted
-		if err := h.checkUserAllowed(ctx, h.d.Store, m, "join"); err != nil {
-			h.d.Log.Info("invitation not accepted on registration", "member", m.ID, "reason", clientMessage(err))
-			continue
-		}
-		if _, err := h.d.Store.AcceptMembership(ctx, m.ID, m.OrgID, m.Type, nil, nil); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // beforeUserDelete refuses to delete the last confirmed owner of an organization.
@@ -1124,7 +1103,9 @@ func (h *handler) publicKeys(w http.ResponseWriter, r *http.Request) error {
 	out := []any{}
 	for _, id := range ids {
 		m, err := h.member(r, id)
-		if err != nil {
+		if err != nil || pendingInvite(m) {
+			// Invited members have no account as far as the organization
+			// knows (upstream: no user id before acceptance).
 			continue
 		}
 		u, err := h.d.Store.GetUser(ctx, m.UserID)

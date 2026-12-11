@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -905,3 +906,64 @@ func TestMalformedConfiguredTokenFailsStartup(t *testing.T) {
 type fatalCatcher struct{ *testing.T }
 
 func (f *fatalCatcher) Fatalf(string, ...any) { panic("startup refused") }
+
+// Without mail the operator hands invitation links over: the organization's
+// invitations page lists each Invited member with a link whose token the
+// invited account (and only it) accepts with. Accepted members are not
+// listed, and without a session the page is not served.
+func TestOrganizationInvitationsPage(t *testing.T) {
+	srv := newSrv(t)
+	owner, bob, carol := srv.NewUser("owner@example.com"), srv.NewUser("bob@example.com"), srv.NewUser("carol@example.com")
+	db := srv.Deps.Store.DB()
+	org, bobM, carolM := crypto.NewUUID(), crypto.NewUUID(), crypto.NewUUID()
+	for _, q := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO organizations (uuid, name, billing_email) VALUES (?,?,?)`, []any{org, "Team & Co", owner.Email}},
+		{`INSERT INTO users_organizations (uuid, user_uuid, org_uuid, status, atype) VALUES (?,?,?,2,0)`, []any{crypto.NewUUID(), owner.UserID, org}},
+		{`INSERT INTO users_organizations (uuid, user_uuid, org_uuid, status, atype) VALUES (?,?,?,0,2)`, []any{bobM, bob.UserID, org}},
+		{`INSERT INTO users_organizations (uuid, user_uuid, org_uuid, status, atype) VALUES (?,?,?,1,2)`, []any{carolM, carol.UserID, org}},
+	} {
+		if _, err := db.Exec(q.q, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.q, err)
+		}
+	}
+	b := newBrowser(t, srv)
+	if resp, _ := b.do(http.MethodGet, "/admin/organizations/"+org+"/invitations", nil); resp.StatusCode == http.StatusOK {
+		t.Fatal("invitations page served without a session")
+	}
+	b.mustLogin()
+	resp, page := b.do(http.MethodGet, "/admin/organizations/"+org+"/invitations", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("invitations page: %d", resp.StatusCode)
+	}
+	if strings.Contains(page, carol.Email) || !strings.Contains(page, bob.Email) {
+		t.Fatalf("page lists the wrong members: %q", page)
+	}
+	m := regexp.MustCompile(`value="([^"]*accept-organization[^"]*)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("no invitation link: %q", page)
+	}
+	link, err := url.Parse(html.UnescapeString(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(link.EscapedFragment(), "/accept-organization/?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("organizationUserId") != bobM || q.Get("orgUserHasExistingUser") != "true" || q.Get("organizationName") != "Team & Co" {
+		t.Errorf("link parameters: %v", q)
+	}
+	accept := "/api/organizations/" + org + "/users/" + bobM + "/accept"
+	if st := carol.JSON(http.MethodPost, accept, map[string]any{"token": q.Get("token")}, nil); st != http.StatusBadRequest {
+		t.Errorf("another account accepted with the link: %d", st)
+	}
+	if st := bob.JSON(http.MethodPost, accept, map[string]any{"token": q.Get("token")}, nil); st != http.StatusOK {
+		t.Fatalf("accept with the link: %d", st)
+	}
+	if resp, _ := b.do(http.MethodGet, "/admin/organizations/"+crypto.NewUUID()+"/invitations", nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown organization: %d", resp.StatusCode)
+	}
+}

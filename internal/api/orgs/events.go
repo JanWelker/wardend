@@ -224,7 +224,7 @@ func (h *handler) collectEvents(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var req []struct {
 		Type           int     `json:"type"`
-		Date           string  `json:"date"`
+		Date           string  `json:"date"` // accepted for compatibility, never used
 		CipherID       *string `json:"cipherId"`
 		OrganizationID *string `json:"organizationId"`
 	}
@@ -241,12 +241,11 @@ func (h *handler) collectEvents(w http.ResponseWriter, r *http.Request) error {
 	ip, _ := httpx.ClientIP(ctx)
 	now := h.d.Now()
 	for _, e := range req {
-		at, err := time.Parse(time.RFC3339Nano, e.Date)
-		// Client dates are only trusted within a window: an event cannot be
-		// back-dated beyond retention or placed in the future.
-		if err != nil || at.After(now.Add(5*time.Minute)) || at.Before(now.AddDate(0, 0, -7)) {
-			at = now
-		}
+		// The client's date is deliberately ignored, as upstream does: an
+		// event is stamped with the server's receipt time, so a member cannot
+		// back-date their own exports or views out of the window an auditor
+		// queries (or reorder the log).
+		at := now
 		ev := app.Event{Type: e.Type, ActingUserID: u.ID, IP: ip}
 		if dev != nil {
 			// Tokens without a device (e.g. some API-key logins) carry none;

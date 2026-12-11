@@ -37,7 +37,7 @@ env:
   # (KUBERNETES_VERSION in the Makefile) stay on that minor; renovate.json
   # holds the bumps back to it.
   # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.2
+  HELM_VERSION: v4.3.3
   # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
   HELM_UNITTEST_VERSION: v1.3.0
   # renovate: datasource=github-releases depName=norwoodj/helm-docs

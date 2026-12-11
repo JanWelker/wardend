@@ -19,6 +19,17 @@ GOVULNCHECK_VERSION ?= v1.11.0
 GOLANGCI_LINT_VERSION ?= v2.16.0
 FUZZTIME ?= 20s
 
+# The Helm chart and its tests. Tool versions are pinned in the CI workflow
+# (HELM_VERSION and friends); locally any recent helm 3 or 4 works, plus the
+# helm-unittest plugin, helm-docs and kubeconform on PATH.
+CHART := charts/wardend
+# The oldest Kubernetes the chart supports; kubeconform validates against it
+# and the kind cluster of `make chart-e2e` runs it.
+KUBERNETES_VERSION ?= 1.29.0
+# CI pins this to a commit; `main` is for local runs.
+CRDS_CATALOG_REF ?= main
+CRDS_SCHEMA := https://raw.githubusercontent.com/datreeio/CRDs-catalog/$(CRDS_CATALOG_REF)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
 .PHONY: help
 help: ## List the targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -69,6 +80,29 @@ tidy: ## Verify modules and fail when go mod tidy changes anything
 .PHONY: hadolint
 hadolint: ## Lint the Dockerfile
 	hadolint Dockerfile
+
+.PHONY: chart
+chart: ## Lint, render, schema-check and unit-test the Helm chart
+	@for f in $(CHART)/ci/*.yaml; do \
+	  echo "== helm lint and kubeconform: $$f"; \
+	  helm lint --strict $(CHART) -f "$$f"; \
+	  helm template wardend $(CHART) -n wardend -f "$$f" \
+	    | kubeconform -strict -summary -kubernetes-version $(KUBERNETES_VERSION) \
+	        -schema-location default -schema-location '$(CRDS_SCHEMA)'; \
+	done
+	helm unittest $(CHART)
+	@# The chart README is generated from values.yaml and must be committed.
+	helm-docs --chart-search-root $(CHART) --template-files README.md.gotmpl --dry-run | diff -u $(CHART)/README.md - \
+	  || { echo "chart README is out of date: run make chart-docs" >&2; exit 1; }
+
+.PHONY: chart-docs
+chart-docs: ## Regenerate the chart README from values.yaml
+	helm-docs --chart-search-root $(CHART) --template-files README.md.gotmpl
+
+.PHONY: chart-e2e
+chart-e2e: ## Install the chart on a kind cluster with a locally built image, then helm test
+	docker buildx build --load --build-arg VERSION=chart-e2e --build-arg COMMIT=$(COMMIT) -t wardend:chart-e2e .
+	scripts/chart/e2e.sh wardend:chart-e2e
 
 .PHONY: docker
 docker: ## Build the image for the host platform and load it as IMAGE:dev

@@ -37,7 +37,7 @@ func TestDefaults(t *testing.T) {
 	if err := h.AuthRequests().VerifyLogin(ctx, "u", "r", "c", "d", netipZero); !errors.Is(err, ErrAuthRequestInvalid) {
 		t.Fatal("default auth requests accept")
 	}
-	if ok, _ := h.RegistrationAllowed(ctx, "x@y.z"); ok {
+	if ok, _ := h.RegistrationAllowed(ctx, "x@y.z", true); ok {
 		t.Fatal("default registration allowed")
 	}
 }
@@ -45,9 +45,9 @@ func TestDefaults(t *testing.T) {
 func TestLifecycleHooks(t *testing.T) {
 	h := NewHooks()
 	ctx := context.Background()
-	h.OnRegistrationAllowed(func(context.Context, string) (bool, error) { return false, nil })
-	h.OnRegistrationAllowed(func(_ context.Context, e string) (bool, error) { return e == "ok@x.y", nil })
-	if ok, _ := h.RegistrationAllowed(ctx, "ok@x.y"); !ok {
+	h.OnRegistrationAllowed(func(context.Context, string, bool) (bool, error) { return false, nil })
+	h.OnRegistrationAllowed(func(_ context.Context, e string, _ bool) (bool, error) { return e == "ok@x.y", nil })
+	if ok, _ := h.RegistrationAllowed(ctx, "ok@x.y", false); !ok {
 		t.Fatal("any-true not honoured")
 	}
 	var calls int

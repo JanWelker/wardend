@@ -404,9 +404,6 @@ func (h *handler) activateYubiKey(w http.ResponseWriter, r *http.Request) error 
 		return httpx.BadRequest("A key is required.")
 	}
 	limKey := "2fa:" + u.ID
-	if h.d.Limits.TwoFactor.Blocked(limKey) {
-		return httpx.TooManyRequests()
-	}
 	var ids []string
 	for i, e := range entries {
 		name := "Key" + itoa(i+1)
@@ -422,15 +419,21 @@ func (h *handler) activateYubiKey(w http.ResponseWriter, r *http.Request) error 
 			if !ok {
 				return httpx.BadRequest(name + " is invalid.")
 			}
+			// Every OTP is charged before it is verified and given back
+			// when it was right (or could not be judged).
+			if !h.d.Limits.TwoFactor.Allow(limKey) {
+				return httpx.TooManyRequests()
+			}
 			valid, err := h.yubi.verify(ctx, e)
 			if err != nil {
+				h.d.Limits.TwoFactor.Refund(limKey)
 				h.d.Log.Error("yubikey OTP verification failed", "err", err)
 				return httpx.BadRequest(name + " could not be verified.")
 			}
 			if !valid {
-				h.d.Limits.TwoFactor.Allow(limKey)
 				return httpx.BadRequest(name + " is invalid.")
 			}
+			h.d.Limits.TwoFactor.Refund(limKey)
 			id = kid
 		}
 		if !slices.Contains(ids, id) {

@@ -1,0 +1,111 @@
+suite: configuration and secrets
+templates:
+  - deployment.yaml
+tests:
+  - it: the chart owns domain, data dir and listen address
+    set:
+      domain: https://vault.example.org
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DOMAIN, value: "https://vault.example.org"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATA_DIR, value: /data}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_LISTEN_ADDR, value: ":8080"}
+  - it: config values become quoted strings
+    set:
+      config:
+        WARDEND_SIGNUPS_ALLOWED: true
+        WARDEND_RATELIMIT_LOGIN_PER_MINUTE: 20
+        WARDEND_LOG_LEVEL: debug
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SIGNUPS_ALLOWED, value: "true"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RATELIMIT_LOGIN_PER_MINUTE, value: "20"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_LOG_LEVEL, value: debug}
+  - it: no secret volume without a Secret
+    asserts:
+      - notExists: {path: "spec.template.spec.volumes[2]"}
+      - lengthEqual: {path: "spec.template.spec.containers[0].volumeMounts", count: 2}
+  - it: secret keys are mounted read-only and passed as _FILE variables
+    set:
+      secrets.existingSecret: wardend-config
+      secrets.keys.adminToken: admin-token
+      secrets.keys.smtpPassword: smtp-password
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_ADMIN_TOKEN_FILE, value: /run/secrets/wardend/admin-token}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SMTP_PASSWORD_FILE, value: /run/secrets/wardend/smtp-password}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: secrets, mountPath: /run/secrets/wardend, readOnly: true}
+      - equal: {path: "spec.template.spec.volumes[2].secret.secretName", value: wardend-config}
+      - equal:
+          path: "spec.template.spec.volumes[2].secret.items"
+          value:
+            - {key: admin-token, path: admin-token}
+            - {key: smtp-password, path: smtp-password}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_ADMIN_TOKEN}
+  - it: two settings may share one Secret key
+    set:
+      secrets.existingSecret: wardend-config
+      secrets.keys.adminToken: shared
+      secrets.keys.smtpPassword: shared
+    asserts:
+      - lengthEqual: {path: "spec.template.spec.volumes[2].secret.items", count: 1}
+  - it: secret keys without a Secret fail
+    set:
+      secrets.keys.adminToken: admin-token
+    asserts:
+      - failedTemplate:
+          errorPattern: secrets.existingSecret is empty
+  - it: config may not carry chart-managed or secret settings
+    set:
+      config:
+        WARDEND_ADMIN_TOKEN: plain
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: config may not carry the _FILE variants either
+    set:
+      config:
+        WARDEND_SMTP_PASSWORD_FILE: /x
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: config may not set the domain
+    set:
+      config:
+        WARDEND_DOMAIN: https://other.example.org
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: the schema rejects a name that is not a WARDEND_ variable
+    set:
+      config:
+        SIGNUPS: "true"
+    asserts:
+      - failedTemplate: {}
+  - it: the schema rejects a domain without a scheme
+    set:
+      domain: vault.example.org
+    asserts:
+      - failedTemplate: {}
+  - it: the schema rejects an unknown top-level value
+    set:
+      replicas: 2
+    asserts:
+      - failedTemplate: {}

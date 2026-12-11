@@ -101,3 +101,56 @@ func TestCreateMembershipDropsStaleGrants(t *testing.T) {
 		t.Errorf("existing member's grants = %d, want 1", n)
 	}
 }
+
+// Every membership state change is guarded by the status and role the caller
+// decided on: against a row that changed meanwhile it reports false and
+// writes nothing.
+func TestMembershipTransitionsAreGuarded(t *testing.T) {
+	s, _, _ := staleGrantFixture(t)
+	ctx := context.Background()
+	row := func() (status, atype int) {
+		t.Helper()
+		if err := s.DB().QueryRow(`SELECT status, atype FROM users_organizations WHERE uuid='m1'`).Scan(&status, &atype); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	must := func(want bool) func(bool, error) {
+		return func(ok bool, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != want {
+				t.Fatalf("applied = %v, want %v", ok, want)
+			}
+		}
+	}
+	// m1 is a confirmed User (status 2, type 2).
+	key := "4.k"
+	must(false)(s.SetMembershipResetKey(ctx, "m1", "o1", model.MembershipAccepted, &key))
+	must(false)(s.AcceptMembership(ctx, "m1", "o1", model.MembershipUser, nil, nil))
+	must(false)(s.ConfirmMembership(ctx, "m1", "o1", model.MembershipUser, "k"))
+	must(false)(s.SetMembershipRole(ctx, &model.Membership{ID: "m1", OrgID: "o1", Type: model.MembershipAdmin},
+		model.MembershipConfirmed, model.MembershipManager))
+	must(false)(s.RestoreMembership(ctx, "m1", "o1", model.MembershipUser, model.MembershipConfirmed))
+	if st, typ := row(); st != model.MembershipConfirmed || typ != model.MembershipUser {
+		t.Fatalf("row changed by a failed guard: status %d type %d", st, typ)
+	}
+
+	if ok, err := s.RevokeMembership(ctx, "m1", "o1"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	// A restore for the wrong target status or the wrong role does nothing.
+	must(false)(s.RestoreMembership(ctx, "m1", "o1", model.MembershipUser, model.MembershipAccepted))
+	must(false)(s.RestoreMembership(ctx, "m1", "o1", model.MembershipAdmin, model.MembershipConfirmed))
+	must(true)(s.RestoreMembership(ctx, "m1", "o1", model.MembershipUser, model.MembershipConfirmed))
+	must(true)(s.SetMembershipResetKey(ctx, "m1", "o1", model.MembershipConfirmed, &key))
+	must(true)(s.SetMembershipRole(ctx, &model.Membership{ID: "m1", OrgID: "o1", Type: model.MembershipManager},
+		model.MembershipConfirmed, model.MembershipUser))
+	if st, typ := row(); st != model.MembershipConfirmed || typ != model.MembershipManager {
+		t.Fatalf("status %d type %d, want confirmed Manager", st, typ)
+	}
+	// The organization is part of every guard.
+	must(false)(s.SetMembershipResetKey(ctx, "m1", "other", model.MembershipConfirmed, nil))
+}

@@ -95,8 +95,9 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_MAX_SEND_FILE_SIZE` | `104857600` (100 MiB) | Largest single file Send, in bytes. |
 | `WARDEND_USER_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per user; `0` is unlimited. |
 | `WARDEND_USER_SEND_LIMIT` | `0` | Total Send file bytes per user; `0` is unlimited. |
-| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send per minute, after the burst. |
-| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send and client address per minute, after the burst. One client's wrong guesses never block other addresses. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send and client address. |
+| `WARDEND_SEND_ACCESS_SEND_ATTEMPTS_PER_HOUR` | `300` | Password or email-code attempts per Send (per Send and address for codes) over all clients together, after a burst of 60. Bounds guessing from many addresses; keep it above what one address can spend (`PER_MINUTE` x 60) so a single client cannot exhaust it. |
 | `WARDEND_INVITE_RATE_LIMIT_PER_HOUR` | `20` | Invitation mails one user may trigger per hour (organization and emergency access count separately); `0` disables the limit. |
 | `WARDEND_MAX_JSON_BODY` | `4194304` (4 MiB) | Largest JSON or form request body, in bytes (65536 to 536870912). |
 | `WARDEND_MAX_IMPORT_BODY` | `67108864` (64 MiB) | Largest body for import, share and key rotation requests (65536 to 1073741824). Raised to `WARDEND_MAX_JSON_BODY` if that is larger. |

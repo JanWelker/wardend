@@ -156,6 +156,9 @@ device email, email two-factor, invitations by mail) are unavailable.
 | `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
 | `WARDEND_SMTP_WORKERS` | `2` | Concurrent SMTP sessions (1 to 32). |
 | `WARDEND_SMTP_DRAIN_TIMEOUT` | `10s` | Time allowed to flush the queue at shutdown (1s to 5m). |
+| `WARDEND_SMTP_RETRY_ATTEMPTS` | `4` | Delivery attempts per mail, the first one included (1 to 10; 1 turns retries off). Only transient failures are retried: 4xx replies and network errors. 5xx replies, certificate errors and refusals to send credentials without TLS are final. Bounces are not handled. A retried mail keeps its lane (security-critical or bulk). |
+| `WARDEND_SMTP_RETRY_BACKOFF` | `30s` | Wait after the first failed attempt (1s to 1h); doubles with every further attempt, up to 16 times this value. Mails waiting for a retry are dropped at shutdown. |
+| `WARDEND_SMTP_RETRY_MAX_AGE` | `1h` | No attempt starts later than this after the mail was queued (1m to 24h). Mails that carry a code or link are also limited by its validity and never delivered after it ran out: email 2FA and protected-action codes by `WARDEND_EMAIL_2FA_EXPIRATION`, Send codes by 5 minutes, verification and email-change mails by `WARDEND_EMAIL_TOKEN_LIFETIME`, invitations by `WARDEND_INVITATION_LIFETIME`. |
 | `WARDEND_SMTP_ACCEPT_INVALID_CERTS` | `false` | Skip certificate verification of the SMTP server. Mail and credentials can then be intercepted; the server logs a warning. Do not use outside tests. |
 
 ## Two-factor authentication

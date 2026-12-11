@@ -184,3 +184,32 @@ func TestInvitations(t *testing.T) {
 		t.Fatal("taken twice")
 	}
 }
+
+// An emergency-access invitation counts for registration but not as an
+// admin or organization invitation; an admin invitation of the same address
+// upgrades the row, and an emergency one never downgrades it.
+func TestInvitationOrigin(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if err := s.AddEmergencyInvitation(ctx, "E@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.HasInvitation(ctx, "e@example.com"); !ok {
+		t.Fatal("emergency invitation missing")
+	}
+	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); ok {
+		t.Fatal("emergency invitation counted as an admin or organization one")
+	}
+	if err := s.AddInvitation(ctx, "e@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); !ok {
+		t.Fatal("admin invitation not recorded over the emergency one")
+	}
+	if err := s.AddEmergencyInvitation(ctx, "e@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); !ok {
+		t.Fatal("an emergency invitation downgraded the admin one")
+	}
+}

@@ -677,6 +677,29 @@ func TestSSOOnlyLegacyAccountNeedsMatchByEmail(t *testing.T) {
 	}
 }
 
+// F7: with SSO signups closed and mail off, an emergency-access invitation
+// (which any user can send to any address) does not let the address sign
+// up through SSO; an admin invitation does.
+func TestEmergencyInvitationDoesNotOpenSSOSignups(t *testing.T) {
+	s := newSSO(t, func(c *config.Config) { c.SSO.SignupsAllowed = false })
+	mallory := s.NewUser("mallory@example.com")
+	if st := mallory.PostJSON("/api/emergency-access/invite",
+		map[string]any{"email": "victim@example.com", "type": 0, "waitTimeDays": 1}, nil); st/100 != 2 {
+		t.Fatalf("emergency invite: %d", st)
+	}
+	if ok, err := s.Deps.Store.HasInvitation(context.Background(), "victim@example.com"); err != nil || !ok {
+		t.Fatalf("no invitation row: %v %v", ok, err)
+	}
+	s.Provider.SetUser(user("sub-v", "victim@example.com"))
+	victim := s.NewClient("victim@example.com")
+	ssoFails(t, victim)
+	// An admin invitation of the same address opens it.
+	if err := s.Deps.Store.AddInvitation(context.Background(), "victim@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	victim.MustSSOLogin()
+}
+
 // F9: the purge of completed logins runs also with SSO off, so rows from
 // before the switch (with sealed provider tokens) do not stay forever.
 func TestSSOAuthPurgedWithSSOOff(t *testing.T) {

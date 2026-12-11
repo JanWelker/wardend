@@ -263,7 +263,7 @@ func (h *handler) resolve(ctx context.Context, id *identityInfo) (*resolution, e
 	u, err := d.Store.GetUserByEmail(ctx, id.email)
 	if errors.Is(err, store.ErrNotFound) {
 		if !d.Config.SSOSignupAllowedFor(id.email) {
-			invited, err := d.Store.HasInvitation(ctx, id.email)
+			invited, err := d.Store.HasAdminOrOrgInvitation(ctx, id.email)
 			if err != nil {
 				return nil, err
 			}
@@ -296,7 +296,7 @@ func (h *handler) resolve(ctx context.Context, id *identityInfo) (*resolution, e
 		}
 	}
 	if placeholder && !d.Config.SSOSignupAllowedFor(id.email) && !d.Config.MailEnabled() {
-		invited, err := d.Store.HasInvitation(ctx, id.email)
+		invited, err := d.Store.HasAdminOrOrgInvitation(ctx, id.email)
 		if err != nil {
 			return nil, err
 		}

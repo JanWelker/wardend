@@ -231,6 +231,11 @@ func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
 		if n == 0 || n > maxEmails {
 			return httpx.BadRequest("A list of email addresses is required.")
 		}
+		for _, e := range strings.Split(list, ",") {
+			if !accounts.ValidEmail(e) {
+				return httpx.BadRequest("The email list contains an address that is not valid.")
+			}
+		}
 		if req.Password != nil && *req.Password != "" {
 			return httpx.BadRequest("A send cannot have both a password and email verification.")
 		}

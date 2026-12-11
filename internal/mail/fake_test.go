@@ -35,6 +35,13 @@ type fakeSMTP struct {
 	sawAuth  bool
 	delay    atomic.Int64 // time.Duration; set by tests while the server goroutine runs
 	notify   chan struct{}
+	// rcptReply, when set, decides the reply to the n-th RCPT TO (1-based)
+	// over the server's lifetime: "" accepts, anything else is sent as is.
+	rcptReply func(n int) string
+	// dropConn, when set, closes the n-th connection (1-based) right after accepting it.
+	dropConn func(n int) bool
+	rcpts    atomic.Int32
+	conns    atomic.Int32
 }
 
 func selfSigned(t *testing.T) (*tls.Config, *x509.CertPool) {
@@ -83,6 +90,9 @@ func (f *fakeSMTP) serve() {
 
 func (f *fakeSMTP) handle(c net.Conn) {
 	defer c.Close()
+	if n := int(f.conns.Add(1)); f.dropConn != nil && f.dropConn(n) {
+		return
+	}
 	if f.implicit {
 		tc := tls.Server(c, f.tlsCfg)
 		if tc.Handshake() != nil {
@@ -137,6 +147,12 @@ func (f *fakeSMTP) handle(c net.Conn) {
 			w("250 ok")
 		case strings.HasPrefix(up, "RCPT TO:"):
 			to = line[8:]
+			if f.rcptReply != nil {
+				if reply := f.rcptReply(int(f.rcpts.Add(1))); reply != "" {
+					w(reply)
+					continue
+				}
+			}
 			w("250 ok")
 		case up == "DATA":
 			w("354 go")

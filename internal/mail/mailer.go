@@ -54,6 +54,10 @@ type queued struct {
 	kind string
 	to   string
 	raw  []byte
+	// at is when the mail was queued; no attempt starts after at+maxAge.
+	at time.Time
+	// attempts counts the deliveries tried so far.
+	attempts int
 }
 
 // Mailer is the SMTP implementation of app.Mailer. Send* methods render the
@@ -74,7 +78,11 @@ type Mailer struct {
 	// workers always take from it first, plus one worker that serves only
 	// it, so slow bulk deliveries cannot starve it.
 	pq chan queued
-	wg sync.WaitGroup
+	// retries are the timers of mails waiting for their next attempt; they
+	// are stopped on Close (a mail not delivered by shutdown is dropped,
+	// like the rest of a queue that does not drain in time).
+	retries map[*time.Timer]struct{}
+	wg      sync.WaitGroup
 	// baseCtx outlives requests; cancelled when the drain deadline passes.
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -93,7 +101,7 @@ func New(s Settings, log *slog.Logger, now func() time.Time) (*Mailer, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mailer{s: s, snd: &sender{s: s}, log: log, now: now, q: make(chan queued, s.QueueSize),
-		pq: make(chan queued, s.PriorityQueueSize), baseCtx: ctx, cancel: cancel}
+		pq: make(chan queued, s.PriorityQueueSize), retries: map[*time.Timer]struct{}{}, baseCtx: ctx, cancel: cancel}
 	for i := 0; i < s.Workers; i++ {
 		m.wg.Add(1)
 		go m.worker()
@@ -157,11 +165,75 @@ func (m *Mailer) deliver(j queued) {
 			m.log.Error("mail worker panicked", "kind", j.kind)
 		}
 	}()
+	// A security code delivered after it expired is useless and confusing:
+	// the check also covers a mail that waited in the queue for long.
+	age := m.now().Sub(j.at)
+	if age > m.s.maxAge(j.kind) {
+		m.log.Warn("dropping mail that is too old to deliver", "kind", j.kind, "attempts", j.attempts)
+		return
+	}
+	j.attempts++
 	// The error text may contain server replies; the recipient and body
 	// are never logged.
-	if err := m.snd.send(m.baseCtx, m.s.From, j.to, j.raw); err != nil {
-		m.log.Warn("sending mail failed", "kind", j.kind, "err", err)
+	err := m.snd.send(m.baseCtx, m.s.From, j.to, j.raw)
+	if err == nil {
+		return
 	}
+	if !transient(err) || j.attempts >= m.s.RetryAttempts {
+		m.log.Warn("sending mail failed", "kind", j.kind, "attempts", j.attempts, "err", err)
+		return
+	}
+	delay := m.s.retryDelay(j.attempts)
+	if age+delay > m.s.maxAge(j.kind) {
+		m.log.Warn("sending mail failed, too old to retry", "kind", j.kind, "attempts", j.attempts, "err", err)
+		return
+	}
+	m.log.Info("sending mail failed, will retry", "kind", j.kind, "attempts", j.attempts, "in", delay, "err", err)
+	m.schedule(j, delay, delay)
+}
+
+// schedule queues j again after wait, in the lane of its kind. When the
+// lane is full at that moment the mail waits another step (its age limit
+// still applies), so a retry never blocks a worker and never exceeds the
+// lane's capacity.
+func (m *Mailer) schedule(j queued, wait, step time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
+		m.mu.Lock()
+		delete(m.retries, t)
+		m.mu.Unlock()
+		m.requeue(j, step)
+	})
+	m.retries[t] = struct{}{}
+}
+
+func (m *Mailer) requeue(j queued, step time.Duration) {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return
+	}
+	q := m.q
+	if priorityKinds[j.kind] {
+		q = m.pq
+	}
+	select {
+	case q <- j:
+		m.mu.RUnlock()
+		return
+	default:
+	}
+	m.mu.RUnlock()
+	if m.now().Sub(j.at)+step > m.s.maxAge(j.kind) {
+		m.log.Warn("mail queue full, dropping retry", "kind", j.kind)
+		return
+	}
+	m.schedule(j, step, step)
 }
 
 // Close stops accepting mail and waits for queued mail to be delivered,
@@ -175,6 +247,12 @@ func (m *Mailer) Close(ctx context.Context) error {
 	m.closed = true
 	close(m.q)
 	close(m.pq)
+	for t := range m.retries {
+		if t.Stop() {
+			m.log.Warn("mail waiting for a retry dropped at shutdown")
+		}
+		delete(m.retries, t)
+	}
 	m.mu.Unlock()
 	done := make(chan struct{})
 	go func() { m.wg.Wait(); close(done) }()
@@ -220,7 +298,7 @@ func (m *Mailer) enqueue(kind, to string, c content) error {
 		q = m.pq
 	}
 	select {
-	case q <- queued{kind: kind, to: to, raw: raw}:
+	case q <- queued{kind: kind, to: to, raw: raw, at: m.now()}:
 		return nil
 	default:
 		m.log.Warn("mail queue full, dropping mail", "kind", kind)

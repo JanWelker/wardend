@@ -475,10 +475,27 @@ func (p policyHook) EnforceTwoFactorPolicy(ctx context.Context, userID, actingUs
 
 // checkUserAllowed enforces the two-step login and single organization
 // policies when a membership becomes active (join, confirm, restore) or
-// changes role (modify). Owners and Admins are exempt; invited and revoked
-// memberships are not checked.
+// changes role (modify). Invited and revoked memberships are not checked.
+//
+// The Owner/Admin exemption belongs to the organization whose policy it is:
+// joining as Owner or Admin exempts the user from the target organization's
+// own policies only. The single organization policies of the user's other
+// organizations are judged by the user's role in those organizations, as
+// upstream does (SingleOrganizationPolicyRequirement.CanJoinOrganization).
 func (h *handler) checkUserAllowed(ctx context.Context, st *store.Store, m *model.Membership, action string) error {
-	if rank(m.Type) >= rank(model.MembershipAdmin) || m.Status <= model.MembershipInvited {
+	if m.Status <= model.MembershipInvited {
+		return nil
+	}
+	others, err := st.ListUserPolicies(ctx, m.UserID, policySingleOrg, model.MembershipAccepted, model.MembershipConfirmed)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	for _, up := range others {
+		if up.Policy.OrgID != m.OrgID && rank(up.MemberType) < rank(model.MembershipAdmin) {
+			return httpx.BadRequest(fmt.Sprintf("Cannot %s because another organization policy forbids it (membership %s)", action, m.ID))
+		}
+	}
+	if rank(m.Type) >= rank(model.MembershipAdmin) {
 		return nil
 	}
 	if p, err := st.GetPolicy(ctx, m.OrgID, policyTwoFactor); err == nil && p.Enabled {
@@ -491,15 +508,6 @@ func (h *handler) checkUserAllowed(ctx context.Context, st *store.Store, m *mode
 		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
-	}
-	others, err := st.ListUserPolicies(ctx, m.UserID, policySingleOrg, model.MembershipAccepted, model.MembershipConfirmed)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	for _, up := range others {
-		if up.Policy.OrgID != m.OrgID && rank(up.MemberType) < rank(model.MembershipAdmin) {
-			return httpx.BadRequest(fmt.Sprintf("Cannot %s because another organization policy forbids it (membership %s)", action, m.ID))
-		}
 	}
 	if p, err := st.GetPolicy(ctx, m.OrgID, policySingleOrg); err == nil && p.Enabled {
 		n, err := st.CountOtherMemberships(ctx, m.UserID, m.OrgID, action != "modify")

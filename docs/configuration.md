@@ -40,7 +40,7 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
 | `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, attachments and send files. The container image sets `/data`. Must be writable by the server user. |
-| `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. |
+| `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
 | `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
 | `WARDEND_ALLOWED_IFRAME_ANCESTORS` | empty | Extra `frame-ancestors` sources for the web vault CSP, space separated. May not contain `;`, `,`, quotes or newlines. |

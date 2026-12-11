@@ -88,4 +88,9 @@ func (r *Router) adapt(h HandlerFunc) http.Handler {
 }
 
 // ServeHTTP dispatches to the registered routes.
-func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.mux.ServeHTTP(w, req) }
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if ri, ok := req.Context().Value(routeKey{}).(*routeInfo); ok {
+		defer func() { ri.pattern = req.Pattern }() // Go sets Pattern on the request it dispatches
+	}
+	r.mux.ServeHTTP(w, req)
+}

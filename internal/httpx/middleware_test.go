@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -317,10 +318,48 @@ func TestLoggingOmitsQueryString(t *testing.T) {
 			t.Errorf("log contains %q: %s", s, out)
 		}
 	}
-	for _, want := range []string{"path=/api/x", "status=200", "bytes=5", "method=GET"} {
+	for _, want := range []string{"route=unmatched", "status=200", "bytes=5", "method=GET"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log missing %q: %s", want, out)
 		}
+	}
+}
+
+func TestLoggingRouteNotPathAtInfo(t *testing.T) {
+	r := NewRouter(nil)
+	r.Handle("GET /icons/{domain}/icon.png", func(w http.ResponseWriter, _ *http.Request) error { return NoContent(w) })
+	var info, dbg bytes.Buffer
+	for _, c := range []struct {
+		buf *bytes.Buffer
+		lvl slog.Level
+	}{{&info, slog.LevelInfo}, {&dbg, slog.LevelDebug}} {
+		l := slog.New(slog.NewTextHandler(c.buf, &slog.HandlerOptions{Level: c.lvl}))
+		h := Logging(l)(r)
+		serve(h, httptest.NewRequest(http.MethodGet, "/icons/private-bank.example/icon.png", http.NoBody))
+	}
+	if strings.Contains(info.String(), "private-bank.example") || !strings.Contains(info.String(), "route=\"GET /icons/{domain}/icon.png\"") {
+		t.Errorf("info log: %s", info.String())
+	}
+	if !strings.Contains(dbg.String(), "path=/icons/private-bank.example/icon.png") {
+		t.Errorf("debug log keeps the path: %s", dbg.String())
+	}
+}
+
+func TestLogErr(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fs.PathError{Op: "open", Path: "private-bank.example.png", Err: errors.New("permission denied")}, "permission denied"},
+		{errors.New("550 5.1.1 <alice@example.com> user unknown\nforged"), "550 5.1.1 <<email>> user unknown" + "forged"},
+		{nil, ""},
+	} {
+		if got := LogErr(c.err); got != c.want {
+			t.Errorf("LogErr(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+	if a, b := HashForLog(" Alice@Example.com"), HashForLog("alice@example.com"); a != b || strings.Contains(a, "alice") {
+		t.Errorf("HashForLog %q %q", a, b)
 	}
 }
 

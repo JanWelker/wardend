@@ -1,7 +1,12 @@
 package icons_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +21,18 @@ import (
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
-var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
+var pngBytes = func() []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 7)
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}()
 
 func fakeNet(t *testing.T, h http.Handler, private ...string) *httptest.Server {
 	t.Helper()
@@ -261,5 +277,44 @@ func TestSingleFlightAndConcurrencyCap(t *testing.T) {
 	// upstream never saw two requests at the same time.
 	if m := maxActive.Load(); m != 1 {
 		t.Fatalf("max concurrent upstream requests = %d, want 1", m)
+	}
+}
+
+// The endpoint serves the image, not the remote bytes: a PNG with a metadata
+// chunk and data after IEND comes out without either, and still decodes.
+func TestHandlerServesOnlyTheImage(t *testing.T) {
+	payload := []byte("C2-PAYLOAD:arbitrary attacker data relayed by the vault server")
+	end := len(pngBytes) - 12
+	chunk := append([]byte{0, 0, 0, byte(len(payload))}, []byte("tEXt")...)
+	chunk = append(chunk, payload...)
+	chunk = binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+	dirty := append(append(append([]byte(nil), pngBytes[:end]...), chunk...), pngBytes[end:]...)
+	dirty = append(dirty, []byte("TRAILER-AFTER-END:")...)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			w.Write(dirty)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<html><head></head><body></body></html>`)
+	})
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil)
+	r, body := get(t, srv, "/icons/attacker.example/icon.png")
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("status %d type %q", r.StatusCode, r.Header.Get("Content-Type"))
+	}
+	if bytes.Contains(body, payload) || bytes.Contains(body, []byte("TRAILER-AFTER-END")) {
+		t.Fatalf("icon served with attacker metadata/trailer intact (%d bytes)", len(body))
+	}
+	if _, err := png.Decode(bytes.NewReader(body)); err != nil {
+		t.Fatalf("served icon is not a PNG: %v", err)
+	}
+	for _, h := range []string{"X-Content-Type-Options", "Content-Security-Policy"} {
+		if r.Header.Get(h) == "" {
+			t.Errorf("header %s missing", h)
+		}
 	}
 }

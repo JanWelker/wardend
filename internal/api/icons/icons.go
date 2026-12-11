@@ -8,7 +8,8 @@
 //     rejects non-global addresses AFTER DNS resolution and only allows ports
 //     80/443, so DNS rebinding and redirects to internal hosts fail at connect;
 //   - redirects are limited to 5 hops, each re-validated;
-//   - bodies are size-limited, bytes are checked by magic number, SVG is refused
+//   - bodies are size-limited, bytes are decoded or parsed as an image and rebuilt (sanitizeIcon: no metadata,
+//     no trailing data), SVG is refused
 //     and the response carries nosniff plus a restrictive CSP;
 //   - fetches are rate limited per client IP, de-duplicated per domain and
 //     capped globally.
@@ -319,10 +320,13 @@ func (h *handler) cached(name string) ([]byte, bool) {
 		return nil, false
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxIconBytes+1))
-	if err != nil || detectImage(b) == "" { // re-check what is on disk
+	if err != nil {
 		return nil, false
 	}
-	return b, true
+	// Re-check what is on disk, and serve the sanitised form: entries cached
+	// before icons were sanitised may still carry metadata or trailing data.
+	clean, _, ok := sanitizeIcon(b)
+	return clean, ok
 }
 
 func (h *handler) write(w http.ResponseWriter, data []byte) {

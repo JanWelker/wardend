@@ -162,14 +162,6 @@ func TestAdvisoryShareOfOrgCipherToOtherOrgLeavesNoLink(t *testing.T) {
 	}
 }
 
-func withID(body map[string]any, id string) map[string]any {
-	out := map[string]any{"id": id}
-	for k, v := range body {
-		out[k] = v
-	}
-	return out
-}
-
 // GHSA-7ccc-c43j-4p36: the write check was short-circuited because the owner
 // of a personal item can always write it, so a plain member could move a
 // personal item into the organization with no collection, creating an item

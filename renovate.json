@@ -5,6 +5,19 @@
   ],
   "packageRules": [
     {
+      "description": "image.tag in the chart's values stays empty: the chart defaults to its appVersion and the release job sets image.digest. A pinned digest in the tag field renders an invalid image reference.",
+      "matchManagers": [
+        "helm-values"
+      ],
+      "matchFileNames": [
+        "charts/wardend/values.yaml"
+      ],
+      "matchDepNames": [
+        "ghcr.io/janwelker/wardend"
+      ],
+      "enabled": false
+    },
+    {
       "description": "The web vault must match what the server implements, and its tags are dates (v2026.10.1) that read as a semver major: a human reviews every bump and merges it together with the checksum.",
       "matchDepNames": [
         "dani-garcia/bw_web_builds"

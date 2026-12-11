@@ -1,7 +1,6 @@
 ---
 # CodeQL analysis of the Go code. Results appear in the Security tab; the
-# `CodeQL` check is not part of ci-ok, add it to the ruleset separately if it
-# should block merges.
+# `CodeQL` check is required by the main ruleset.
 name: CodeQL
 
 "on":

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -200,11 +202,17 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 	if size > h.d.Config.MaxAttachmentSize {
 		return httpx.BadRequest("Max file size is " + displaySize(h.d.Config.MaxAttachmentSize) + ".")
 	}
-	if strings.TrimSpace(req.FileName) == "" || len(req.FileName) > maxAttachmentName {
+	if strings.TrimSpace(req.FileName) == "" {
 		return httpx.BadRequest("The FileName field is required.")
 	}
-	if strings.TrimSpace(req.Key) == "" || len(req.Key) > maxKeyFieldLen {
+	if !accounts.ValidEncString(req.FileName, maxAttachmentName) {
+		return httpx.BadRequest("The FileName field is not a valid encrypted string.")
+	}
+	if strings.TrimSpace(req.Key) == "" {
 		return httpx.BadRequest("The Key field is required.")
+	}
+	if !accounts.ValidEncString(req.Key, maxKeyFieldLen) {
+		return httpx.BadRequest("The Key field is not a valid encrypted string.")
 	}
 	sc := scopeUser
 	if req.AdminRequest != nil && *req.AdminRequest {
@@ -361,7 +369,7 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 				h.removeUpload(name, size)
 				return 0, "", "", nil, httpx.BadRequest("Only one file may be uploaded.")
 			}
-			fileName = p.FileName()
+			fileName = rawPartFileName(p)
 			n, err := h.d.Files.Put(r.Context(), storage.Attachments, name, p, limit)
 			p.Close()
 			if err != nil {
@@ -398,6 +406,17 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 		return 0, "", "", nil, httpx.BadRequest("No file was uploaded.")
 	}
 	return size, fileName, key, lastKnown, nil
+}
+
+// rawPartFileName returns the filename parameter of the part as sent.
+// multipart.Part.FileName applies filepath.Base, which would cut an
+// encrypted name (base64 contains "/") at its last slash.
+func rawPartFileName(p *multipart.Part) string {
+	_, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+	if err != nil {
+		return p.FileName()
+	}
+	return params["filename"]
 }
 
 func (h *handler) removeUpload(name string, size int64) {
@@ -567,13 +586,20 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 			return err
 		}
 	}
-	if fileName == "" || len(fileName) > maxAttachmentName {
+	// Both are stored and synced as given, so they must be encrypted strings
+	// (a plaintext name would mean a client leaked it). Rows that exist
+	// already are not re-validated.
+	if !accounts.ValidEncString(fileName, maxAttachmentName) {
 		h.removeUpload(name, size)
 		return httpx.BadRequest("No filename provided")
 	}
 	if key == "" {
 		h.removeUpload(name, size)
 		return httpx.BadRequest("No attachment key provided")
+	}
+	if !accounts.ValidEncString(key, maxKeyFieldLen) {
+		h.removeUpload(name, size)
+		return httpx.BadRequest("The attachment key is not a valid encrypted string.")
 	}
 	now := h.d.Now()
 	att.FileName, att.FileSize, att.AKey, att.CreatedAt, att.UploadedAt = fileName, size, &key, &now, &now

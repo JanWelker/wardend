@@ -214,6 +214,13 @@ func (c *cipherRequest) validate() *validationError {
 		if len(id) > 200 || len(a.FileName) > maxAttachmentName || len(a.Key) > maxKeyLen {
 			return &validationError{"Attachments2", "Invalid attachment data."}
 		}
+		// Re-keying (rotation, sharing) writes both; what is given must be an
+		// encrypted string. An empty value is accepted for compatibility with
+		// attachments that never had a key.
+		if (a.FileName != "" && !accounts.ValidEncString(a.FileName, maxAttachmentName)) ||
+			(a.Key != "" && !accounts.ValidEncString(a.Key, maxKeyLen)) {
+			return &validationError{"Attachments2", "The attachment file name or key is not a valid encrypted string."}
+		}
 	}
 	return nil
 }

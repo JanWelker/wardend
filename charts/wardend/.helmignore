@@ -1,0 +1,7 @@
+# Test suites, CI values and the helm-docs template stay out of the package.
+# Anchored: an unanchored tests/ would also drop templates/tests/, the helm test pod.
+/ci/
+/tests/
+/README.md.gotmpl
+*.tgz
+.DS_Store

@@ -711,8 +711,9 @@ func (h *handler) reinviteOne(r *http.Request, id string) error {
 		if err := h.checkUserAllowed(ctx, h.d.Store, m, "join"); err != nil {
 			return err
 		}
-		if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-			return httpx.Internal(err)
+		memberWriteHook("reinvite", m.ID)
+		if err := guarded(h.d.Store.AcceptMembership(ctx, m.ID, m.OrgID, m.Type, nil, nil)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -811,11 +812,12 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	var resetKey *string
 	if auto {
 		if req.ResetPasswordKey == nil || !accounts.ValidEncString(*req.ResetPasswordKey, accounts.MaxKeyLen) {
 			return httpx.BadRequest("Reset password key is required, but not provided.")
 		}
-		m.ResetPasswordKey = req.ResetPasswordKey
+		resetKey = req.ResetPasswordKey
 	}
 	if m.InvitedByEmail == nil {
 		m.InvitedByEmail = c.InvitedByEmail
@@ -824,8 +826,9 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request) error {
 	if err := h.checkUserAllowed(ctx, h.d.Store, m, "join"); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-		return httpx.Internal(err)
+	memberWriteHook("accept", m.ID)
+	if err := guarded(h.d.Store.AcceptMembership(ctx, m.ID, orgID, m.Type, c.InvitedByEmail, resetKey)); err != nil {
+		return err
 	}
 	if _, err := h.d.Store.TakeInvitation(ctx, u.Email); err != nil {
 		h.d.Log.Error("take invitation", "err", err)
@@ -866,7 +869,7 @@ func (h *handler) afterRegister(ctx context.Context, u *model.User, info app.Reg
 			h.d.Log.Info("invitation not accepted on registration", "member", m.ID, "reason", clientMessage(err))
 			continue
 		}
-		if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
+		if _, err := h.d.Store.AcceptMembership(ctx, m.ID, m.OrgID, m.Type, nil, nil); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -915,8 +918,9 @@ func (h *handler) confirmOne(r *http.Request, id, key string) error {
 	if err := h.checkUserAllowed(ctx, h.d.Store, m, "confirm"); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-		return httpx.Internal(err)
+	memberWriteHook("confirm", m.ID)
+	if err := guarded(h.d.Store.ConfirmMembership(ctx, m.ID, m.OrgID, m.Type, key)); err != nil {
+		return err
 	}
 	h.logEvent(r, app.Event{Type: evOrgUserConfirmed, OrgUserID: m.ID})
 	h.touch(ctx, m.UserID)
@@ -1006,12 +1010,17 @@ func (h *handler) editMember(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Internal(err)
 		}
 	}
+	// The checks above were made against the member's status and role as
+	// loaded; the write is guarded by both, so a revoke or a role change by
+	// another request in between (an Admin may edit themselves) is not undone.
+	fromStatus, fromType := m.Status, m.Type
 	applyType(m, g)
+	memberWriteHook("edit", m.ID)
 	err = h.keepingOwner(ctx, m.OrgID, "Can't change the type of the last owner", func(tx *store.Store) error {
 		if err := h.checkUserAllowed(ctx, tx, m, "modify"); err != nil {
 			return err
 		}
-		if err := tx.UpdateMembership(ctx, m); err != nil {
+		if err := guarded(tx.SetMembershipRole(ctx, m, fromStatus, fromType)); err != nil {
 			return err
 		}
 		return h.saveAssignments(ctx, tx, m, g)
@@ -1201,8 +1210,9 @@ func (h *handler) restoreOne(r *http.Request, id string) error {
 	if err := h.checkUserAllowed(ctx, h.d.Store, m, "restore"); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-		return httpx.Internal(err)
+	memberWriteHook("restore", m.ID)
+	if err := guarded(h.d.Store.RestoreMembership(ctx, m.ID, m.OrgID, m.Type, st)); err != nil {
+		return err
 	}
 	h.logEvent(r, app.Event{Type: evOrgUserRestored, OrgUserID: m.ID})
 	h.touch(ctx, m.UserID)

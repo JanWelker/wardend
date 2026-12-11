@@ -174,13 +174,13 @@ func (h *handler) activateAuthenticator(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return httpx.BadRequest("Invalid TOTP secret.")
 	}
+	// Charged before the comparison, given back only when the code was right.
 	limKey := "2fa:" + u.ID
-	if h.d.Limits.TwoFactor.Blocked(limKey) {
+	if !h.d.Limits.TwoFactor.Allow(limKey) {
 		return httpx.TooManyRequests()
 	}
 	step, ok := matchTOTP(keyBytes, strings.TrimSpace(string(req.Token)), h.d.Now(), h.s.totpSteps)
 	if !ok {
-		h.d.Limits.TwoFactor.Allow(limKey)
 		return httpx.BadRequest("Invalid token.")
 	}
 	key := strings.ToUpper(req.Key)
@@ -196,12 +196,12 @@ func (h *handler) activateAuthenticator(w http.ResponseWriter, r *http.Request) 
 			Enabled: true, Data: key, LastUsed: step})
 	})
 	if errors.Is(err, errReplay) {
-		h.d.Limits.TwoFactor.Allow(limKey)
 		return httpx.BadRequest("Invalid token.")
 	}
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	h.d.Limits.TwoFactor.Refund(limKey)
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
 	return httpx.JSON(w, authenticatorBody(true, key, "twoFactorAuthenticatorUpdate"))
 }

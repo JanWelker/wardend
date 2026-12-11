@@ -27,7 +27,7 @@ type Hooks struct {
 	authRequests AuthRequests
 	protected    ProtectedActionVerifier
 
-	registrationAllowed []func(ctx context.Context, email string) (bool, error)
+	registrationAllowed []func(ctx context.Context, email string, emailVerified bool) (bool, error)
 	afterRegister       []func(ctx context.Context, u *model.User, info RegistrationInfo) error
 	beforeUserDelete    []func(ctx context.Context, tx *store.Store, u *model.User) error
 	afterEmailChange    []func(ctx context.Context, u *model.User, oldEmail string) error
@@ -304,20 +304,23 @@ type RegistrationInfo struct {
 
 // OnRegistrationAllowed adds a check consulted when open signups are closed:
 // if any check returns true, the email may register (e.g. emergency access
-// invited the email).
-func (h *Hooks) OnRegistrationAllowed(f func(ctx context.Context, email string) (bool, error)) {
+// invited the email). emailVerified says whether the request proved control
+// of the address (a mailed verification token); a check that grants an
+// invitation to whoever knows the address must require it when the server
+// can send mail.
+func (h *Hooks) OnRegistrationAllowed(f func(ctx context.Context, email string, emailVerified bool) (bool, error)) {
 	h.mu.Lock()
 	h.registrationAllowed = append(h.registrationAllowed, f)
 	h.mu.Unlock()
 }
 
 // RegistrationAllowed runs the checks added with OnRegistrationAllowed.
-func (h *Hooks) RegistrationAllowed(ctx context.Context, email string) (bool, error) {
+func (h *Hooks) RegistrationAllowed(ctx context.Context, email string, emailVerified bool) (bool, error) {
 	h.mu.RLock()
-	fs := append([]func(context.Context, string) (bool, error){}, h.registrationAllowed...)
+	fs := append([]func(context.Context, string, bool) (bool, error){}, h.registrationAllowed...)
 	h.mu.RUnlock()
 	for _, f := range fs {
-		ok, err := f(ctx, email)
+		ok, err := f(ctx, email, emailVerified)
 		if err != nil {
 			return false, err
 		}

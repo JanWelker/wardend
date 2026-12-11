@@ -47,7 +47,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	var providers []int
 	byType := map[int]*model.TwoFactor{}
 	for _, t := range tfs {
-		if t.Enabled && h.usable(t.Type) {
+		if t.Enabled && h.usableRow(t) {
 			providers = append(providers, t.Type)
 			byType[t.Type] = t
 		}
@@ -72,7 +72,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	if in.Provider != nil {
 		selected = *in.Provider
 	}
-	required := func() error { return h.twoFactorRequired(ctx, u, providers) }
+	required := func() error { return h.twoFactorRequired(ctx, u, providers, in) }
 	if selected != TypeRemember && selected != TypeRecoveryCode && !slices.Contains(providers, selected) {
 		return app.TwoFactorResult{}, required()
 	}
@@ -123,6 +123,8 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		ok, err = h.verifyTOTP(ctx, byType[TypeAuthenticator], in.Token)
 	case TypeEmail:
 		ok, err = h.consumeEmailCode(ctx, byType[TypeEmail], in.Token)
+	case TypeDuo:
+		ok, err = h.verifyDuoLogin(ctx, in, byType[TypeDuo])
 	case TypeWebAuthn:
 		ok, err = h.verifyWebAuthnLogin(ctx, u, in.Token)
 	case TypeRecoveryCode:
@@ -202,12 +204,26 @@ func (h *handler) checkRemember(in app.TwoFactorLogin) bool {
 
 // twoFactorRequired builds the "Two factor required." answer with the data
 // each provider needs on the prompt.
-func (h *handler) twoFactorRequired(ctx context.Context, u *model.User, providers []int) error {
+func (h *handler) twoFactorRequired(ctx context.Context, u *model.User, providers []int, in app.TwoFactorLogin) error {
 	p2 := map[string]any{}
 	for _, t := range providers {
 		key := itoa(t)
 		p2[key] = nil
 		switch t {
+		case TypeDuo:
+			prompt, err := h.duoPrompt(ctx, in)
+			if err != nil && len(providers) == 1 {
+				return httpx.Internal(err)
+			}
+			if err != nil {
+				// Duo unreachable or misconfigured: offer the other
+				// providers instead of failing the whole login.
+				h.d.Log.Error("duo prompt failed", "user", u.ID, "err", err)
+				delete(p2, key)
+				providers = slices.DeleteFunc(slices.Clone(providers), func(p int) bool { return p == TypeDuo })
+				continue
+			}
+			p2[key] = prompt
 		case TypeWebAuthn:
 			opts, err := h.webAuthnLoginOptions(ctx, u)
 			if err != nil {

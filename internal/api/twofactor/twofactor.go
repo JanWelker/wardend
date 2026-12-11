@@ -6,8 +6,6 @@
 // Hooks.SetTwoFactor.
 //
 // Not implemented, by design:
-//   - Duo (types 2 and 6): needs a Duo account and outbound OIDC calls; it is
-//     always reported as unavailable.
 //   - YubiKey OTP (type 3): needs outbound calls to YubiCloud with HMAC
 //     verification and API credentials; reported as unavailable.
 //   - The U2F-to-WebAuthn migration and the U2F appid extension.
@@ -123,6 +121,7 @@ type handler struct {
 	s     settings
 	wa2fa *webauthn.WebAuthn // nil when the domain cannot be a WebAuthn RP
 	waPK  *webauthn.WebAuthn // passkey login (also accepts browser extension origins)
+	duo   *duoService
 
 	lastIssued atomic.Int64 // see issuedAt
 }
@@ -138,6 +137,9 @@ func newHandler(d *app.Deps) (*handler, error) {
 		// disables WebAuthn, the server still starts.
 		d.Log.Warn("webauthn disabled: domain is not a valid relying party", "err", err)
 		h.wa2fa, h.waPK = nil, nil
+	}
+	if h.duo, err = newDuo(d.Config); err != nil {
+		return nil, err
 	}
 	return h, nil
 }
@@ -172,6 +174,11 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("DELETE /api/two-factor/email", h.disableEmail)
 	tf.Handle("POST /api/two-factor/send-email-login", h.sendEmailLogin)
 
+	a.Handle("POST /api/two-factor/get-duo", h.getDuo)
+	a.Handle("POST /api/two-factor/duo", h.activateDuo)
+	a.Handle("PUT /api/two-factor/duo", h.activateDuo)
+	a.Handle("DELETE /api/two-factor/duo", h.deleteDuo)
+
 	a.Handle("POST /api/two-factor/get-webauthn", h.getWebAuthn)
 	a.Handle("POST /api/two-factor/get-webauthn-challenge", h.webAuthnChallenge)
 	a.Handle("POST /api/two-factor/webauthn", h.activateWebAuthn)
@@ -194,6 +201,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	d.Hooks.SetProtectedAction(protectedAction{h: h})
 	d.Hooks.RegisterGrant("webauthn", h.webAuthnGrant)
 	d.Jobs.Every("twofactor-incomplete-logins", time.Minute, h.notifyIncomplete)
+	d.Jobs.Every("twofactor-duo-contexts", 5*time.Minute, h.purgeDuoContexts)
 	return nil
 }
 
@@ -213,7 +221,7 @@ func (h *handler) usable(t int) bool {
 	case TypeRemember:
 		return !h.d.Config.Disable2FARemember
 	}
-	// Duo, YubiKey, U2F: not supported.
+	// U2F, unknown types and providers this server lacks the config for.
 	return false
 }
 
@@ -305,7 +313,7 @@ func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) error {
 	}
 	data := []any{}
 	for _, t := range tfs {
-		if !h.usable(t.Type) {
+		if !h.usableRow(t) {
 			continue
 		}
 		p := map[string]any{"enabled": t.Enabled, "type": t.Type, "object": "twoFactorProvider"}

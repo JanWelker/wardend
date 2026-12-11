@@ -227,9 +227,43 @@ func TestEmailChange(t *testing.T) {
 	c := srv.NewUser("hank@example.com")
 	srv.NewUser("taken@example.com")
 
-	if st := c.PostJSON("/api/accounts/email-token", map[string]any{
-		"masterPasswordHash": c.PasswordHash(), "newEmail": "taken@example.com"}, nil); st != http.StatusBadRequest {
-		t.Fatalf("taken email: %d", st)
+	// A registered address must be indistinguishable from a free one: same
+	// status and body, no token mailed to it (its owner gets a notice), and
+	// the second step cannot be completed.
+	probe := func(email string) (int, string) {
+		return c.ErrorMessage("POST", "/api/accounts/email-token", map[string]any{
+			"masterPasswordHash": c.PasswordHash(), "newEmail": email})
+	}
+	stTaken, msgTaken := probe("taken@example.com")
+	stFree, msgFree := probe("free@example.com")
+	if stTaken != stFree || msgTaken != msgFree || stTaken != http.StatusOK {
+		t.Fatalf("email-token distinguishes registered addresses: taken -> %d %q, free -> %d %q", stTaken, msgTaken, stFree, msgFree)
+	}
+	if _, ok := srv.Mailer.Last("ChangeEmail", "taken@example.com"); ok {
+		t.Fatal("a change-email token was mailed to a registered address")
+	}
+	if _, ok := srv.Mailer.Last("ChangeEmailExisting", "taken@example.com"); !ok {
+		t.Fatal("the owner of the registered address got no notice")
+	}
+	if _, ok := srv.Mailer.Last("ChangeEmail", "free@example.com"); !ok {
+		t.Fatal("no token mailed to the free address")
+	}
+	if st, msg := probe("taken@example.com"); st != http.StatusOK {
+		t.Fatalf("repeat probe: %d %q", st, msg)
+	}
+	takenMK := testutil.MasterKey(c.Password, "taken@example.com", c.KDFIter)
+	for _, email := range []string{"taken@example.com", "free@example.com"} {
+		probe(email)
+		st, msg := c.ErrorMessage("POST", "/api/accounts/email", map[string]any{
+			"masterPasswordHash":    c.PasswordHash(),
+			"newEmail":              email,
+			"newMasterPasswordHash": testutil.MasterPasswordHash(takenMK, c.Password),
+			"key":                   testutil.StretchMasterKey(takenMK).Encrypt(c.UserKey.Bytes()),
+			"token":                 "123456",
+		})
+		if st != http.StatusBadRequest || msg != "Token mismatch" {
+			t.Fatalf("step two for %s: %d %q", email, st, msg)
+		}
 	}
 	c.MustPostJSON("/api/accounts/email-token", map[string]any{
 		"masterPasswordHash": c.PasswordHash(), "newEmail": "Hank2@Example.com"}, nil)

@@ -23,6 +23,27 @@ tests:
       sso.clientId: wardend
     asserts:
       - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "8443"}
+  - it: a host name ending in digits is not a port
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://keycloak01/realms/x
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: keycloak01}
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "443"}
+  - it: an http authority without a port uses 80
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: http://localhost/realms/x
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "80"}
   - it: a Cilium policy takes the configured SSO names and ranges
     set:
       networkPolicy.type: cilium

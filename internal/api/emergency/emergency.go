@@ -588,8 +588,11 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 	if grantee != nil {
 		granteeID, granteeUserID = grantee.ID, grantee.ID
 	}
+	errAlready := httpx.BadRequest("Grantee user already invited: " + email)
+	// Early answer, so a duplicate does not spend the invitation budget; the
+	// decision that counts is the one inside the transaction below.
 	if _, err := h.d.Store.FindEmergencyForPair(ctx, grantor.ID, granteeID, email); err == nil {
-		return httpx.BadRequest("Grantee user already invited: " + email)
+		return errAlready
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
@@ -602,8 +605,26 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 		ID: crypto.NewUUID(), GrantorID: grantor.ID, Email: &email, Type: req.Type.v, Status: StatusInvited,
 		WaitTimeDays: req.WaitTimeDays, UpdatedAt: now, CreatedAt: now,
 	}
-	if err := h.d.Store.CreateEmergencyAccess(ctx, e); err != nil {
-		return httpx.Internal(err)
+	// The existence check and the insert are one transaction, and the unique
+	// indexes of migration 0501 back it up (a writer that slips in anyway
+	// gets ErrConflict), so parallel invites cannot create several grants for
+	// one grantor and grantee.
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.FindEmergencyForPair(ctx, grantor.ID, granteeID, email); err == nil {
+			return errAlready
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return httpx.Internal(err)
+		}
+		if err := tx.CreateEmergencyAccess(ctx, e); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return errAlready
+			}
+			return httpx.Internal(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	h.touch(ctx, grantor.ID)
 	h.noticeFor(ctx, e, app.EmergencyNoticeInvited)

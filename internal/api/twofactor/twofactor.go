@@ -86,6 +86,11 @@ type settings struct {
 	emailTokenSize  int
 	incompleteAfter time.Duration // 0 disables incomplete-2FA mails
 	totpSteps       int64         // accepted time steps before/after the current one
+
+	// Persistent second-factor lockout (see lockout in login.go).
+	lockoutThreshold int
+	lockoutBase      time.Duration
+	lockoutMax       time.Duration
 }
 
 func loadSettings(cfg *config.Config) (settings, error) {
@@ -99,10 +104,16 @@ func loadSettings(cfg *config.Config) (settings, error) {
 		emailTokenSize: r.Int("WARDEND_EMAIL_2FA_TOKEN_SIZE", 6, 6, 20),
 		incompleteAfter: time.Duration(r.Int("WARDEND_INCOMPLETE_2FA_TIME_LIMIT_MINUTES", 3, 0, 24*60)) *
 			time.Minute,
-		totpSteps: 1,
+		totpSteps:        1,
+		lockoutThreshold: r.Int("WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD", 5, 3, 1000),
+		lockoutBase:      r.Duration("WARDEND_TWO_FACTOR_LOCKOUT_BASE", 15*time.Minute, time.Minute, 30*24*time.Hour),
+		lockoutMax:       r.Duration("WARDEND_TWO_FACTOR_LOCKOUT_MAX", 24*time.Hour, time.Minute, 365*24*time.Hour),
 	}
 	if r.Bool("WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT", false) {
 		s.totpSteps = 0
+	}
+	if s.lockoutMax < s.lockoutBase {
+		r.Fail("WARDEND_TWO_FACTOR_LOCKOUT_MAX", "must be at least WARDEND_TWO_FACTOR_LOCKOUT_BASE (%s), got %s", s.lockoutBase, s.lockoutMax)
 	}
 	return s, r.Err()
 }

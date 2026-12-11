@@ -172,6 +172,9 @@ passkey login are available. Duo and YubiKey OTP are not.
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
 | `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
+| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Wrong second factors (after a correct password) that lock two-step login for a user (3 to 1000). A recovery code still works while locked. |
+| `WARDEND_TWO_FACTOR_LOCKOUT_BASE` | `15m` | Length of the first lockout; every further lockout without a successful two-step login in between doubles it (1m to 720h). |
+| `WARDEND_TWO_FACTOR_LOCKOUT_MAX` | `24h` | Upper bound for the doubled lockout (1m to 8760h). Must not be shorter than `WARDEND_TWO_FACTOR_LOCKOUT_BASE`. Invalid values stop the server at startup. |
 
 ## Icons
 

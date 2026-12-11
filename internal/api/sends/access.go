@@ -199,6 +199,14 @@ func (h *handler) sendAccessGrant(w http.ResponseWriter, r *http.Request, f http
 	if ref == "" {
 		return grantErr(400, "invalid_request", "send_id cannot be blank", reasonSendIDRequired)
 	}
+	// Every reason a send cannot be reached answers identically (unknown id,
+	// disabled, expired, exhausted, or email protection without mail). A
+	// reachable protected send does say how to authenticate
+	// (password_hash_b64_required / email_required) because official clients
+	// prompt only on those answers; upstream's grant validator distinguishes
+	// the same way. Anyone holding a still-valid send id can therefore learn
+	// that it exists and how it is protected, but ids are 128-bit random, and
+	// guesses are charged to the per-send limiter before they are checked.
 	gone := grantErr(400, "invalid_grant", "send_id is invalid.", reasonSendIDInvalid)
 	id, ok := parseSendRef(ref)
 	if !ok {

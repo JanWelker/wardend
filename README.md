@@ -24,20 +24,22 @@ Implemented:
 - Sends: text and file Sends with password, expiry, access count and email-address restriction.
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
   events, password reset, public API import. Optional (see `docs/configuration.md`).
-- Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, recovery code.
-  Passkey (WebAuthn) login.
+- Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
+  Prompt (the legacy iframe prompt is not supported), recovery code. Passkey (WebAuthn) login.
 - Emergency access.
 - Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
+- Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
+  bitwarden.com/host). Privacy: device push tokens, user ids and event metadata are sent to
+  Bitwarden's relay; vault data is not. See `docs/configuration.md`.
 - Site icons: fetched by the server, or redirected to an external service.
 - Outbound mail over SMTP (STARTTLS, implicit TLS or plain for local relays).
 - Rate limits on login, unauthenticated endpoints, admin login and two-factor.
 
 Not implemented:
 
-- Duo and YubiKey OTP two-factor.
+- YubiKey OTP two-factor.
 - Single sign-on (SSO).
-- The mobile push relay: mobile clients get updates by polling and WebSocket only.
 - Databases other than SQLite (no PostgreSQL or MySQL).
 - Editing configuration at runtime from the admin panel. Configuration is environment
   variables only.

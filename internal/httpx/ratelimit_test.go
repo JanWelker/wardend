@@ -96,21 +96,22 @@ func TestLimiterKeysIndependent(t *testing.T) {
 
 func TestLimiterMaxKeysEvictsLRU(t *testing.T) {
 	clk := newFakeClock()
-	l := NewLimiter(1, 1, 3, clk.Now)
+	l := NewLimiter(1, 2, 3, clk.Now) // burst 2: one Allow leaves a token
 	l.Allow("a")
 	l.Allow("b")
 	l.Allow("c")
-	l.Allow("a") // touch a: b is now least recently used
-	l.Allow("d") // evicts b
+	l.Allow("a")       // touch a (now blocked): b is the oldest with a token
+	if !l.Allow("d") { // evicts b
+		t.Fatal("d refused although b could be evicted")
+	}
 	if l.Len() != 3 {
 		t.Fatalf("len = %d", l.Len())
 	}
-	// b was evicted: fresh bucket allows again. a is still tracked and empty.
 	if l.Allow("a") {
 		t.Error("a should still be tracked and empty")
 	}
-	if !l.Allow("b") {
-		t.Error("b was evicted and should get a fresh bucket")
+	if _, ok := l.buckets["b"]; ok {
+		t.Error("b should have been evicted")
 	}
 	for i := 0; i < 1000; i++ {
 		l.Allow(fmt.Sprintf("key-%d", i))
@@ -118,6 +119,103 @@ func TestLimiterMaxKeysEvictsLRU(t *testing.T) {
 			t.Fatalf("len %d exceeds max", l.Len())
 		}
 	}
+}
+
+func blockKey(l *Limiter, k string) {
+	for range 100 {
+		if !l.Allow(k) {
+			return
+		}
+	}
+}
+
+func TestLimiterFloodCannotResetBlockedBucket(t *testing.T) {
+	clk := newFakeClock()
+	l := NewLimiter(1, 2, 10, clk.Now)
+	blockKey(l, "victim")
+	for i := 0; i < 5000; i++ {
+		l.Allow(fmt.Sprintf("attacker-%d", i))
+		if !l.Blocked("victim") {
+			t.Fatalf("victim bucket reset after %d flood keys", i)
+		}
+		if l.Len() > 10 {
+			t.Fatalf("len %d", l.Len())
+		}
+	}
+}
+
+func TestLimiterAllBlockedRefusesNewKey(t *testing.T) {
+	clk := newFakeClock()
+	l := NewLimiter(1, 1, 3, clk.Now)
+	for _, k := range []string{"a", "b", "c"} {
+		blockKey(l, k)
+	}
+	if l.Allow("new") {
+		t.Error("new key admitted although every bucket is blocked")
+	}
+	if l.Len() != 3 || !l.Blocked("a") || !l.Blocked("b") || !l.Blocked("c") {
+		t.Error("table changed by refused key")
+	}
+	clk.Advance(2 * time.Minute) // buckets refill, so they are evictable again
+	if !l.Allow("new") {
+		t.Error("new key refused after buckets refilled")
+	}
+}
+
+func TestLimiterRefund(t *testing.T) {
+	clk := newFakeClock()
+	l := NewLimiter(1, 2, 10, clk.Now)
+	l.Refund("none") // unknown key: no bucket created
+	if l.Len() != 0 {
+		t.Fatal("Refund created a bucket")
+	}
+	l.Allow("k")
+	l.Allow("k")
+	if !l.Blocked("k") {
+		t.Fatal("want blocked")
+	}
+	l.Refund("k")
+	if l.Blocked("k") || !l.Allow("k") || l.Allow("k") {
+		t.Error("refund should restore exactly one token")
+	}
+	l.Refund("k")
+	l.Refund("k")
+	l.Refund("k")
+	n := 0
+	for l.Allow("k") && n < 10 {
+		n++
+	}
+	if n != 2 {
+		t.Errorf("refund exceeded burst: %d tokens", n)
+	}
+}
+
+// FuzzLimiterEvictionInvariant: whatever the key sequence, the table stays
+// bounded and a blocked bucket is never dropped by new keys (the clock is
+// frozen, so blocked buckets stay blocked).
+func FuzzLimiterEvictionInvariant(f *testing.F) {
+	f.Add([]byte("abcabcxyzzy"))
+	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+	f.Fuzz(func(t *testing.T, keys []byte) {
+		clk := newFakeClock()
+		l := NewLimiter(1, 2, 4, clk.Now)
+		blocked := map[string]bool{}
+		for _, k := range keys {
+			key := string(rune('a' + k%16))
+			l.Allow(key)
+			if l.Len() > 4 {
+				t.Fatalf("len %d", l.Len())
+			}
+			if l.Blocked(key) {
+				blocked[key] = true
+			}
+			for b := range blocked {
+				if !l.Blocked(b) {
+					t.Fatalf("blocked key %q lost its block", b)
+				}
+			}
+		}
+	})
 }
 
 func TestLimiterDefaultMaxKeys(t *testing.T) {

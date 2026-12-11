@@ -105,6 +105,7 @@ func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials
 	if !checkPassword(s, *cred.password) {
 		return failPasswordInvalid
 	}
+	h.passwords.Refund(s.ID) // a correct password does not use up the guess budget
 	return failNone
 }
 
@@ -150,6 +151,7 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {
 		return failOTPRequired // lost a race with a parallel request: the code is single use
 	}
+	h.otps.Refund(s.ID + ":" + email)
 	return failNone
 }
 

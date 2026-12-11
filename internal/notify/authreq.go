@@ -2,8 +2,11 @@ package notify
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -36,13 +39,57 @@ const (
 	// maxPendingPerUser caps unanswered requests per user, so nobody can
 	// flood a victim's devices with approval prompts.
 	maxPendingPerUser = 10
+	// liveWindow: a device whose refresh token was used this recently is
+	// logged in and running, so it is not sitting on the login screen
+	// asking another device for approval.
+	liveWindow = 5 * time.Minute
+	// approvalBurst approvals per user, refilled at approvalsPerHour. A
+	// person approves a handful of logins a day at most.
+	approvalBurst    = 5
+	approvalsPerHour = 5
 
 	eventUserRequestedDeviceApproval = 1010
 	eventApprovedAuthRequest         = 1513
 	eventRejectedAuthRequest         = 1514
 )
 
-type authRequestAPI struct{ d *app.Deps }
+type authRequestAPI struct {
+	d         *app.Deps
+	live      *liveGuard
+	approvals *httpx.Limiter // per user id
+}
+
+func newApprovalLimiter(d *app.Deps) *httpx.Limiter {
+	return httpx.NewLimiter(approvalsPerHour/60.0, approvalBurst, 100_000, d.Now)
+}
+
+// liveGuard tells whether a known device is logged in and in use right now.
+//
+// Deviation from upstream (issue #9): official clients send nothing on
+// POST /api/auth-requests that only the real device holds (the body is
+// email, deviceIdentifier, accessCode, publicKey, type; the identifier is
+// listed by GET /api/devices to any access token). So a holder of a stolen
+// access token can claim another known device of the same type. What the
+// server can see is whether that device is demonstrably running: it holds
+// an authenticated hub connection, or its refresh token was used within
+// liveWindow. A device on the login screen has neither (clients close the
+// hub and stop refreshing on logout), so the legitimate flow is unaffected,
+// while impersonating a device that is in use is refused.
+type liveGuard struct {
+	d         *app.Deps
+	connected func(userID, deviceID string) bool
+}
+
+func (g *liveGuard) deviceLive(u *model.User, dev *model.Device) bool {
+	if g.connected(u.ID, dev.ID) {
+		return true
+	}
+	// A refresh chain started under an older security stamp is dead.
+	if dev.RefreshTokenHash == "" || dev.RefreshRotatedAt == nil || dev.RefreshStamp != u.SecurityStamp {
+		return false
+	}
+	return g.d.Now().Before(dev.RefreshRotatedAt.Add(liveWindow))
+}
 
 func (a *authRequestAPI) register(r *httpx.Router) {
 	au := r.With(a.d.RequireAuth())
@@ -107,7 +154,13 @@ func (a *authRequestAPI) create(w http.ResponseWriter, r *http.Request) error {
 	// The public key is an RSA-2048 SPKI in base64 (~400 chars); the access
 	// code a short random string.
 	if email == "" || len(email) > 320 || in.AccessCode == "" || len(in.AccessCode) > 256 ||
-		in.PublicKey == "" || len(in.PublicKey) > 2048 || !crypto.IsUUID(in.DeviceIdentifier) {
+		!crypto.IsUUID(in.DeviceIdentifier) {
+		return httpx.BadRequest("Invalid request.")
+	}
+	// Deviation from upstream, which stores any string: the key must be an
+	// RSA SPKI the approval can be checked against (see validApprovalKey).
+	// Checked before the account lookup, so it reveals nothing.
+	if _, ok := parseRequestKey(in.PublicKey); !ok {
 		return httpx.BadRequest("Invalid request.")
 	}
 	devType := deviceTypeHeader(r)
@@ -141,6 +194,10 @@ func (a *authRequestAPI) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		return httpx.Internal(err)
+	}
+	if a.live.deviceLive(u, dev) {
+		a.d.Log.Info("auth request refused: requesting device is logged in", "ip", ip)
+		return fake()
 	}
 	n, err := a.d.Store.CountPendingAuthRequests(ctx, u.ID, a.cutoff())
 	if err != nil {
@@ -235,7 +292,11 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 	}
 	now := a.d.Now().UTC()
 	if in.RequestApproved {
-		if !validApprovalKey(in.Key) || (in.MasterPasswordHash != nil && len(*in.MasterPasswordHash) > 1024) {
+		pub, ok := parseRequestKey(req.PublicKey)
+		if in.MasterPasswordHash != nil && *in.MasterPasswordHash == "" {
+			in.MasterPasswordHash = nil
+		}
+		if !ok || !validApprovalKey(in.Key, pub) || (in.MasterPasswordHash != nil && !validApprovalKey(*in.MasterPasswordHash, pub)) {
 			return httpx.BadRequest("Invalid request.")
 		}
 		// Deviation from upstream: a device cannot approve its own request.
@@ -244,6 +305,11 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 		// into a fresh device session with its own refresh token.
 		if crypto.ConstantTimeEqual(dev.ID, req.RequestDeviceIdentifier) {
 			return httpx.BadRequest("Invalid request.")
+		}
+		// Deviation from upstream: approvals are rate limited per user, so a
+		// stolen access token cannot mint device sessions in a loop.
+		if !a.approvals.Allow(u.ID) {
+			return httpx.TooManyRequests()
 		}
 		// Atomic: only one answer can win.
 		ok, err := a.d.Store.ApproveAuthRequest(ctx, req.ID, u.ID, in.Key, in.MasterPasswordHash, dev.ID, now, a.cutoff())
@@ -273,25 +339,50 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 
 func ptr[T any](v T) *T { return &v }
 
+// maxPublicKeyLen bounds the base64 SPKI of a request key; an RSA-4096
+// SPKI is about 740 characters.
+const maxPublicKeyLen = 2048
+
+// parseRequestKey parses the request's public key: base64 of a DER SPKI
+// holding an RSA key of 2048, 3072 or 4096 bits (clients generate 2048).
+func parseRequestKey(s string) (*rsa.PublicKey, bool) {
+	if s == "" || len(s) > maxPublicKeyLen {
+		return nil, false
+	}
+	der, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, false
+	}
+	k, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, false
+	}
+	pub, ok := k.(*rsa.PublicKey)
+	if !ok {
+		return nil, false
+	}
+	switch pub.N.BitLen() {
+	case 2048, 3072, 4096:
+		return pub, true
+	}
+	return nil, false
+}
+
 // validApprovalKey reports whether key is what an approving client sends:
-// the user key encrypted to the request's RSA public key, an EncString of
-// type 4 (RSA-OAEP-SHA1, "4.<base64>") whose ciphertext is one RSA block of
-// a 2048, 3072 or 4096 bit key. The server cannot check that it decrypts,
-// but anything else is not a real approval.
-func validApprovalKey(key string) bool {
+// a value encrypted to the request's RSA public key, an EncString of type 4
+// (RSA-OAEP-SHA1, "4.<base64>") whose ciphertext is exactly one block of
+// that key's modulus and numerically below it. The server cannot check
+// that it decrypts, but anything else is not a real approval.
+func validApprovalKey(key string, pub *rsa.PublicKey) bool {
 	b64, ok := strings.CutPrefix(key, "4.")
-	if !ok || len(key) > 8192 {
+	if !ok || pub == nil || len(key) > 2+base64.StdEncoding.EncodedLen(pub.Size()) {
 		return false
 	}
 	ct, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
+	if err != nil || len(ct) != pub.Size() {
 		return false
 	}
-	switch len(ct) {
-	case 256, 384, 512:
-		return true
-	}
-	return false
+	return new(big.Int).SetBytes(ct).Cmp(pub.N) < 0
 }
 
 // response is the unauthenticated poll of the requesting device. It proves
@@ -324,7 +415,10 @@ func (a *authRequestAPI) response(w http.ResponseWriter, r *http.Request) error 
 
 // ---- app.AuthRequests ----
 
-type loginVerifier struct{ d *app.Deps }
+type loginVerifier struct {
+	d    *app.Deps
+	live *liveGuard
+}
 
 var _ app.AuthRequests = loginVerifier{}
 
@@ -349,12 +443,63 @@ func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode, 
 		!crypto.ConstantTimeEqual(req.RequestDeviceIdentifier, deviceIdentifier) {
 		return app.ErrAuthRequestInvalid
 	}
+	// The device may have come online since the request was created.
+	u, err := v.d.Store.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	dev, err := v.d.Store.GetDevice(ctx, req.RequestDeviceIdentifier, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return app.ErrAuthRequestInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if v.live.deviceLive(u, dev) {
+		return app.ErrAuthRequestInvalid
+	}
 	return nil
 }
 
-// MarkUsed consumes the request; only the first call returns true.
+// MarkUsed consumes the request; only the first call returns true. The
+// account is then mailed about the login (deviation from upstream, which
+// sends no mail for known devices): the request names a device the account
+// already knows, so the new-device mail does not fire, and this mail is
+// what tells the owner that an approval, possibly made with a stolen access
+// token, produced a new session.
 func (v loginVerifier) MarkUsed(ctx context.Context, id string) (bool, error) {
-	return v.d.Store.MarkAuthRequestUsed(ctx, id, v.d.Now().UTC())
+	ok, err := v.d.Store.MarkAuthRequestUsed(ctx, id, v.d.Now().UTC())
+	if err != nil || !ok {
+		return ok, err
+	}
+	if v.d.Config.MailEnabled() {
+		if err := v.mailLogin(ctx, id); err != nil {
+			v.d.Log.Error("sending auth request login email", "err", err)
+		}
+	}
+	return true, nil
+}
+
+func (v loginVerifier) mailLogin(ctx context.Context, id string) error {
+	req, err := v.d.Store.GetAuthRequest(ctx, id)
+	if err != nil {
+		return err
+	}
+	u, err := v.d.Store.GetUser(ctx, req.UserID)
+	if err != nil {
+		return err
+	}
+	reqName, approverName, approverType := "", "", -1
+	if dev, err := v.d.Store.GetDevice(ctx, req.RequestDeviceIdentifier, u.ID); err == nil {
+		reqName = dev.Name
+	}
+	if req.ResponseDeviceID != nil {
+		if dev, err := v.d.Store.GetDevice(ctx, *req.ResponseDeviceID, u.ID); err == nil {
+			approverName, approverType = dev.Name, dev.Type
+		}
+	}
+	return v.d.Mailer.SendAuthRequestLogin(ctx, u.Email, httpx.ClientIPString(ctx), v.d.Now(),
+		reqName, req.DeviceType, approverName, approverType)
 }
 
 func purgeJob(d *app.Deps) func(context.Context) error {

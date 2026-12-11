@@ -162,10 +162,24 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 			} else if err != nil {
 				return err
 			}
-			if !mail && u.HasMasterPassword() {
-				nm.Status = model.MembershipAccepted
-			}
 			nm.UserID = u.ID
+			if !mail && u.HasMasterPassword() {
+				// Without mail an existing account is accepted at once, like
+				// the interactive invite, so the same join checks apply (two-step
+				// login, single organization). bitwarden/server's import always
+				// invites and checks on accept; a member refused here is added as
+				// Invited instead, and the check runs again when an admin
+				// re-invites them.
+				nm.Status = model.MembershipAccepted
+				if err := h.checkUserAllowed(ctx, tx, nm, "join"); err != nil {
+					var he *httpx.Error
+					if !errors.As(err, &he) || he.Status >= 500 {
+						return err
+					}
+					h.d.Log.Info("import: member added as invited", "member", nm.ID, "reason", clientMessage(err))
+					nm.Status = model.MembershipInvited
+				}
+			}
 			return tx.CreateMembership(ctx, nm)
 		})
 		if err != nil {

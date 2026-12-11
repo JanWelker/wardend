@@ -30,15 +30,21 @@ func (h *handler) loadMemberAccess(ctx context.Context, m *model.Membership) (*s
 }
 
 // managedByRole: for Managers and above, whether the member manages the
-// collection: Owners and Admins all, a Manager with access to all
-// collections (own flag or group) all, otherwise those assigned with the
-// manage option or with full read/write access.
+// collection: Owners and Admins all (the organization setting "allow admin
+// access to all collection items" is always on here), a Manager with access
+// to all collections (own flag or group) all, otherwise only those with the
+// manage option (store.MemberAccess.ExplicitManage).
+//
+// Full read/write access ("can edit") is not the manage option. Treating it
+// as such let a Manager rename or delete a collection and rewrite its access
+// lists with nothing but "can edit" on it; vaultwarden fixed the same as
+// GHSA-h4hq-rgvh-wh27, and bitwarden/server (which turned Managers into Users
+// with the manage option on their collections) requires the manage option.
 func managedByRole(m *model.Membership, ma *store.MemberAccess, colID string) bool {
 	if atLeast(m, model.MembershipAdmin) || m.AccessAll || ma.GroupFull {
 		return true
 	}
-	a, ok := ma.Assigned(colID)
-	return ok && (a.Manage || (!a.ReadOnly && !a.HidePasswords))
+	return ma.ExplicitManage(colID)
 }
 
 // memberMay reports whether the confirmed member m may do a with the
@@ -58,6 +64,13 @@ func (h *handler) memberMay(ctx context.Context, a colAction, m *model.Membershi
 		return false, err
 	}
 	if rank(m.Type) >= rank(model.MembershipManager) {
+		if a == colDelete && !atLeast(m, model.MembershipAdmin) && !m.AccessAll {
+			// The clients are told collection deletion is limited to Owners,
+			// Admins and Delete any collection (limitCollectionDeletion), as
+			// in bitwarden/server the manage option alone does not allow it.
+			// A Manager with the access_all flag is shown that permission.
+			return false, nil
+		}
 		return managedByRole(m, ma, colID), nil
 	}
 	// A User's access to all collections only extends their own vault; it

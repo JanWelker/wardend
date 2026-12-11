@@ -1,8 +1,10 @@
 package orgs_test
 
 import (
+	"context"
 	"testing"
 
+	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
@@ -35,16 +37,22 @@ func TestCrossOrgIDsOnEveryOrgRoute(t *testing.T) {
 	enc := a.Key.EncryptString("x")
 
 	// Account recovery on in B, victim enrolled.
-	if st := status(bob, "PUT", b.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}); st != 200 {
-		t.Fatalf("policy: %d", st)
+	// Written to the store: the API refuses account recovery without the
+	// single organization policy, which this test's shared members rule out.
+	recovery := func(orgID string) {
+		t.Helper()
+		err := e.Deps.Store.UpsertPolicy(context.Background(), &model.OrgPolicy{ID: crypto.NewUUID(), OrgID: orgID,
+			Type: 8, Enabled: true, Data: `{"autoEnrollEnabled":false}`, RevisionDate: e.Clock.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
+	recovery(b.ID)
 	if st := status(victim, "PUT", b.path("/users/"+victim.UserID+"/reset-password-enrollment"),
-		map[string]any{"resetPasswordKey": "4.abc", "masterPasswordHash": victim.PasswordHash()}); st != 200 {
+		map[string]any{"resetPasswordKey": testutil.EncRSA, "masterPasswordHash": victim.PasswordHash()}); st != 200 {
 		t.Fatalf("enrol: %d", st)
 	}
-	if st := status(alice, "PUT", a.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}); st != 200 {
-		t.Fatalf("policy A: %d", st)
-	}
+	recovery(a.ID)
 
 	snapshot := func() string {
 		t.Helper()

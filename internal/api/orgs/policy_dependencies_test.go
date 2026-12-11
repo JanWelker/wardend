@@ -105,7 +105,7 @@ func TestPolicyDependenciesLegacyStateAndRecovery(t *testing.T) {
 		t.Fatalf("editing the legacy policy: %d", st)
 	}
 	if st := status(victim, "PUT", a.path("/users/"+victim.UserID+"/reset-password-enrollment"),
-		map[string]any{"resetPasswordKey": "4.abc", "masterPasswordHash": victim.PasswordHash()}); st != 200 {
+		map[string]any{"resetPasswordKey": testutil.EncRSA, "masterPasswordHash": victim.PasswordHash()}); st != 200 {
 		t.Fatalf("enrol: %d", st)
 	}
 	// Account recovery re-checks at reset time: the member also belongs to

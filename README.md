@@ -11,6 +11,7 @@ endpoints a self-hosted server needs. wardend is not affiliated with Bitwarden I
 > **Warning: young project, not audited.** wardend has not had an independent security review
 > and has little production history. Review the code and the [security policy](SECURITY.md)
 > before you trust it with real secrets. Keep backups, and keep your vault exports somewhere else.
+> 0.1.0 is the first release.
 
 ## Features
 
@@ -23,7 +24,7 @@ Implemented:
   `/api/sync`, equivalent domains.
 - Sends: text and file Sends with password, expiry, access count and email-address restriction.
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
-  events, password reset, public API import. Optional (see `docs/configuration.md`). A member
+  events, password reset, public API import (the directory connector's sync of members and groups). Optional (see `docs/configuration.md`). A member
   joins only by accepting their invitation; without mail the inviter hands the invitation link
   over (admin panel or API), where vaultwarden would add existing accounts at once.
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
@@ -45,23 +46,41 @@ Implemented:
 
 Not implemented:
 
-- Key Connector and trusted-device encryption (SSO without a master password), per-organization
-  SSO configuration (one provider per instance), SCIM provisioning.
+- Key Connector and trusted-device encryption (two Bitwarden ways to use SSO without ever setting
+  a master password; here the master password always stays), per-organization SSO configuration
+  (one provider per instance), SCIM provisioning (automatic creation of users and groups by an
+  identity provider).
 - MySQL and MariaDB.
-- Moving data between databases (SQLite to PostgreSQL, or from vaultwarden). Pointing an
-  existing install at PostgreSQL starts an empty database; wardend refuses to start that way while
-  the data directory still holds a SQLite database with accounts.
+- Moving data between databases (SQLite to PostgreSQL, or from vaultwarden). There is no tool
+  for it: the only way is to export from a client and import into the new instance. Pointing an
+  existing install at an empty PostgreSQL database would start an empty vault, so wardend refuses
+  to start that way while the data directory still holds a SQLite database with accounts.
+  The error names two ways out: unset `WARDEND_DATABASE_URL` to keep using SQLite, or set
+  `WARDEND_DATABASE_IGNORE_SQLITE=true` to start with the empty PostgreSQL database (the old
+  SQLite database then stays unused, nothing is copied).
 - More than one instance: the websocket hub and the rate limiters live in memory, so even
   with PostgreSQL the server runs as a single process.
 - Editing configuration at runtime from the admin panel. Configuration is environment
   variables only.
-- The organization "My Items" default collections.
+- The organization "My Items" default collections (a personal collection that Bitwarden can create
+  for every member of an organization).
+
+## Compatibility
+
+- The bundled web vault is v2026.10.1 (see `WEB_VAULT_VERSION` in the `Dockerfile`).
+- The project's automated end-to-end test drives the official Bitwarden CLI, version 2026.11.1
+  (`.github/bw-cli/package.json`). The browser extension, the desktop and the mobile apps are
+  not part of that test.
+- An account that uses the newer (version 2) account cryptography can log in only from a client
+  that sends its version and is at least 2026.10.1 (desktop 2026.10.2). An older client gets
+  `invalid_client_version` with the message "Please update your app to continue using this
+  server". Accounts that do not use it are not checked.
 
 ## Quick start
 
 wardend listens on plain HTTP. The Bitwarden clients require HTTPS, so run it behind a
 reverse proxy that terminates TLS (see below). `WARDEND_DOMAIN` is required and must be the
-public URL clients use; `http` is accepted only for `localhost`.
+public URL clients use; `http` is accepted only for `localhost`, `*.localhost` and loopback addresses.
 
 ```sh
 docker run -d --name wardend \
@@ -109,10 +128,10 @@ The image has a health check (`wardend healthcheck`, a request to `/alive`).
 
 ### Kubernetes (Helm)
 
-A Helm chart is published with every release as a signed OCI artifact. It runs a single pod
-(the server keeps state in memory; with SQLite also the database) with a persistent volume, restricted Pod Security settings, and
-optional `HTTPRoute`, `Ingress` and network policies. Secrets (admin token, SMTP password) are
-read from a Secret you manage.
+A Helm chart is published with every release as an OCI artifact, signed with cosign (the
+chart of 0.1.0 is the one exception, see [docs/verifying.md](docs/verifying.md)). It runs a single pod with a
+persistent volume, restricted Pod Security settings, and optional `HTTPRoute`, `Ingress` and
+network policies. Secrets (admin token, SMTP password) are read from a Secret you manage.
 
 ```sh
 helm install wardend oci://ghcr.io/janwelker/charts/wardend --version <version> \
@@ -121,20 +140,18 @@ helm install wardend oci://ghcr.io/janwelker/charts/wardend --version <version> 
 ```
 
 Needs Kubernetes 1.29 or newer. The chart README documents every value, secrets, persistence,
-exposure, network policy and upgrades: [charts/wardend/README.md](charts/wardend/README.md).
-Secrets come only from an existing Secret (`secrets.existingSecret`, `secrets.keys`), never
-from values. For PostgreSQL the chart reads the connection URI from an existing Secret, or
-creates the database with the CloudNativePG operator (`postgres.*` values). `image.tag` is empty by default, so the image is the one of the chart's release
-(a released chart pins its digest). Back up the data volume before an upgrade.
+exposure, network policy, PostgreSQL and upgrades: [charts/wardend/README.md](charts/wardend/README.md).
+Back up the data volume before an upgrade.
 
 ### Admin token
 
 The admin panel is off until you set `WARDEND_ADMIN_TOKEN` (or `WARDEND_ADMIN_TOKEN_FILE`) to an
 Argon2id hash. Plain-text tokens are refused. Create the hash from a password of 12 or more
-characters:
+characters without spaces (`wardend hash` reads one word from the first line of its input and
+exits with a usage message otherwise):
 
 ```sh
-echo 'a long admin password' | docker run --rm -i ghcr.io/janwelker/wardend:latest hash
+echo 'a-long-admin-password' | docker run --rm -i ghcr.io/janwelker/wardend:latest hash
 ```
 
 The result is a string starting with `$argon2id$`. Put it in a file and use the `_FILE`
@@ -187,34 +204,9 @@ explains how to report a vulnerability.
 
 ## Verifying releases
 
-Release images and binaries are built by the release workflow, signed with cosign (keyless) and
-carry SLSA build provenance attestations. The release notes list the digest.
-
-```sh
-cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
-  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
-```
-
-A release also publishes the Helm chart as `oci://ghcr.io/janwelker/charts/wardend`. The
-`chart` job of the release workflow packages it with the release version, pins the image digest
-of the same release into its values, and signs the chart with cosign (keyless, same identity as
-the image). It creates no SLSA attestation for the chart. `helm pull oci://ghcr.io/janwelker/charts/wardend --version <version>` prints the `Digest:` to
-use:
-
-```sh
-cosign verify ghcr.io/janwelker/charts/wardend@sha256:<digest> \
-  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
-
-Binary archives, the SPDX SBOM and `SHA256SUMS` are attested too:
-
-```sh
-gh attestation verify wardend_<version>_linux_amd64.tar.gz --repo JanWelker/wardend
-sha256sum -c --strict SHA256SUMS
-```
+Images, binaries, the SBOM and the Helm chart are built by the release workflow and signed with
+cosign. The commands, and one exception for chart 0.1.0, are in
+[docs/verifying.md](docs/verifying.md).
 
 ## Development
 
@@ -222,7 +214,7 @@ sha256sum -c --strict SHA256SUMS
 export PATH=/usr/local/go/bin:$PATH   # wherever Go lives
 make help           # list targets
 make check          # fmt, vet, lint, test, vuln (the PR gate without Docker)
-make test           # unit tests, race detector, shuffled, coverage
+make test           # unit tests, race detector, shuffled, coverage (the race detector needs cgo and a C compiler)
 make fuzz           # every Fuzz* target for 20s each (FUZZTIME=1m to change)
 make hadolint       # lint the Dockerfile (needs hadolint)
 make chart          # Helm chart: lint, kubeconform, helm-unittest, README check
@@ -230,8 +222,14 @@ make chart-docs     # regenerate charts/wardend/README.md after editing values.y
 make chart-e2e      # install on a kind cluster with a local image, then helm test (needs docker and kind)
 ```
 
-`make test` runs against SQLite; set `WARDEND_TEST_DATABASE_URL` to a PostgreSQL URL to run the
-same suite against PostgreSQL (each test gets its own schema; see `CLAUDE.md`).
+`make test` and `make check` run `go test -race`, which needs a C compiler. Without one, run
+`go test ./...` instead. The tests use SQLite; set `WARDEND_TEST_DATABASE_URL` to a PostgreSQL URL to run the
+same suite against PostgreSQL (each test gets its own schema; see `CLAUDE.md`):
+
+```sh
+WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...
+```
+
 `make chart` needs helm with the unittest plugin, helm-docs and kubeconform; `make chart-e2e`
 also needs docker and kind. CI runs the same targets (the `chart` and `chart-e2e` jobs among
 them), plus an end-to-end job that registers an account and drives a container with the
@@ -246,3 +244,8 @@ opens pull requests with ports. A human reviews every one. See
 ## Licence
 
 AGPL-3.0, see [LICENSE](LICENSE). vaultwarden, the behavioural reference, is AGPL-3.0 as well.
+
+The container image also contains the Bitwarden web vault, built by
+[bw_web_builds](https://github.com/dani-garcia/bw_web_builds), which has its own licences, and
+the Go dependencies of the binary, which keep theirs. The image's AGPL-3.0 label describes
+wardend's own code. The SPDX SBOM published with each release lists the Go modules.

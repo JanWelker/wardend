@@ -48,7 +48,7 @@ func adminExempt(t int) bool {
 // Policy types the dependency table names that app does not declare.
 const (
 	policyMaximumVaultTimeout = int(app.PolicyMaximumVaultTimeout)
-	policyUriMatchDefaults    = 16
+	policyURIMatchDefaults    = 16
 	policyVaultBanner         = 20 // upstream OrganizationUserNotification
 	policyFillAssist          = 22
 )
@@ -62,7 +62,7 @@ const (
 var policyRequires = map[int][]int{
 	policyResetPassword:       {policySingleOrg},
 	policyMaximumVaultTimeout: {policySingleOrg},
-	policyUriMatchDefaults:    {policySingleOrg},
+	policyURIMatchDefaults:    {policySingleOrg},
 	policyVaultBanner:         {policySingleOrg},
 	policyFillAssist:          {policySingleOrg},
 }
@@ -85,7 +85,7 @@ var policyNames = map[int]string{
 	int(app.PolicyFreeFamiliesSponsorship):    "Remove sponsored Families plan",
 	int(app.PolicyRemoveUnlockWithPin):        "Remove Unlock with PIN",
 	int(app.PolicyRestrictedItemTypes):        "Remove card item type",
-	policyUriMatchDefaults:                    "Default URI match detection",
+	policyURIMatchDefaults:                    "Default URI match detection",
 	policyVaultBanner:                         "Vault banner",
 	policyFillAssist:                          "Activate fill assist",
 }

@@ -10,12 +10,12 @@ import (
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
-func putPolicy(c *testutil.Client, o *org, typ string, enabled bool) (int, string) {
+func putPolicy(c *testutil.Client, o *org, typ string, enabled bool) (code int, msg string) {
 	resp := c.Do("PUT", o.path("/policies/"+typ), map[string]any{"enabled": enabled, "data": map[string]any{}})
 	defer resp.Body.Close()
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	msg, _ := out["message"].(string)
+	msg, _ = out["message"].(string)
 	return resp.StatusCode, msg
 }
 

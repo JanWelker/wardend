@@ -175,6 +175,11 @@ func (h *handler) saveCipher(ctx context.Context, tx *store.Store, ua *userAcces
 		}
 	}
 	c.UpdatedAt = h.d.Now()
+	if c.OrgID == nil {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return false, err
+		}
+	}
 	if o.isNew {
 		if err := tx.CreateCipher(ctx, c); err != nil {
 			return false, err

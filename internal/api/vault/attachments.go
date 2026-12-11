@@ -617,8 +617,15 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 		}
 		return tx.CreateAttachment(ctx, att)
 	})
+	if f := afterUploadTx.Load(); f != nil {
+		err = (*f)(err)
+	}
 	if err != nil {
-		h.removeUpload(name, size)
+		// Only a file whose row certainly does not exist is removed: when the
+		// commit failed with an unknown outcome the row may be there.
+		if _, gerr := h.d.Store.GetAttachment(ctx, att.ID, c.ID); errors.Is(gerr, store.ErrNotFound) {
+			h.removeUpload(name, size)
+		}
 		return txError(err)
 	}
 	return nil

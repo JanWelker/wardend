@@ -319,19 +319,6 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	if err := checkPolicyDependencies(ctx, h.d.Store, orgID, t, p.Enabled, body.Enabled); err != nil {
 		return err
 	}
-	newlyEnabled := body.Enabled && !p.Enabled
-	if newlyEnabled {
-		switch t {
-		case policyTwoFactor:
-			if err := h.enforceTwoFactor(r); err != nil {
-				return err
-			}
-		case policySingleOrg:
-			if err := h.enforceSingleOrg(r); err != nil {
-				return err
-			}
-		}
-	}
 	data := "null"
 	if d := bytes.TrimSpace(body.Data); len(d) > 0 {
 		var compact bytes.Buffer
@@ -344,21 +331,47 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	// Checked again next to the write: the transaction serialises two
 	// requests that would each pass the check above (turning Account
 	// recovery on while Single organization goes off).
+	newlyEnabled := false
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		cur, err := tx.GetPolicy(ctx, orgID, t)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return httpx.Internal(err)
 		}
-		if err := checkPolicyDependencies(ctx, tx, orgID, t, cur != nil && cur.Enabled, body.Enabled); err != nil {
+		wasEnabled := cur != nil && cur.Enabled
+		if err := checkPolicyDependencies(ctx, tx, orgID, t, wasEnabled, body.Enabled); err != nil {
 			return err
+		}
+		if f := beforePolicySave.Load(); f != nil {
+			if err := (*f)(); err != nil {
+				return err
+			}
 		}
 		if err := tx.UpsertPolicy(ctx, p); err != nil {
 			return httpx.Internal(err)
 		}
+		newlyEnabled = body.Enabled && !wasEnabled
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	// Members are revoked (and mailed) only once the policy is saved: a
+	// save that fails must not leave members removed for a policy that is
+	// not on. Upstream enforces before saving. An error part way (a failed
+	// read; revocations log their own failures) leaves the policy on and is
+	// reported; turning the policy off and on again repeats the enforcement,
+	// and the two-step login policy is enforced at login as well.
+	if newlyEnabled {
+		switch t {
+		case policyTwoFactor:
+			if err := h.enforceTwoFactor(r); err != nil {
+				return err
+			}
+		case policySingleOrg:
+			if err := h.enforceSingleOrg(r); err != nil {
+				return err
+			}
+		}
 	}
 	h.logEvent(r, app.Event{Type: evPolicyUpdated, PolicyID: p.ID})
 	h.touchOrg(ctx, orgID)

@@ -9,7 +9,10 @@ import (
 // typedBody is a login with the typed members upstream binds to models:
 // DateTime, bool, enum and int members of the login, its URIs, passkeys,
 // custom fields and password history. mutate changes it into a bad request.
-func typedBody(c *testutil.Client, mutate func(login map[string]any, field, hist, uri, fido map[string]any)) map[string]any {
+// typedParts are the objects of typedBody a case may change.
+type typedParts struct{ login, field, hist, uri, fido map[string]any }
+
+func typedBody(c *testutil.Client, mutate func(p *typedParts)) map[string]any {
 	enc := c.UserKey.EncryptString("x")
 	fido := map[string]any{"credentialId": enc, "keyValue": enc, "rpId": enc, "creationDate": "2025-01-01T00:00:00.000Z"}
 	uri := map[string]any{"uri": enc, "match": 3}
@@ -18,7 +21,7 @@ func typedBody(c *testutil.Client, mutate func(login map[string]any, field, hist
 	login := map[string]any{"username": enc, "passwordRevisionDate": "2026-01-01T00:00:00Z", "autofillOnPageLoad": true,
 		"httpAuthenticationEnabled": false}
 	if mutate != nil {
-		mutate(login, field, hist, uri, fido)
+		mutate(&typedParts{login, field, hist, uri, fido})
 	}
 	login["uris"] = []any{uri}
 	login["fido2Credentials"] = []any{fido}
@@ -30,39 +33,40 @@ func typedBody(c *testutil.Client, mutate func(login map[string]any, field, hist
 func TestCipherTypedMembers(t *testing.T) {
 	srv := testutil.NewServer(t)
 	alice := srv.NewUser("alice@example.com")
-	type mut = func(login, field, hist, uri, fido map[string]any)
+	type mut = func(p *typedParts)
 	cases := []struct {
 		name   string
 		mutate mut
 		ok     bool
 	}{
 		{"all well-formed", nil, true},
-		{"nulls", func(l, f, h, u, g map[string]any) {
-			l["passwordRevisionDate"], l["autofillOnPageLoad"], u["match"], f["linkedId"], g["creationDate"] = nil, nil, nil, nil, nil
+		{"nulls", func(p *typedParts) {
+			p.login["passwordRevisionDate"], p.login["autofillOnPageLoad"], p.uri["match"] = nil, nil, nil
+			p.field["linkedId"], p.fido["creationDate"] = nil, nil
 		}, true},
-		{"numeric strings of enums", func(l, f, h, u, g map[string]any) { u["match"], f["type"] = "2", "1" }, true},
-		{"date without zone", func(l, f, h, u, g map[string]any) { g["creationDate"] = "2025-01-01T00:00:00.123" }, true},
-		{"fido2 creationDate text", func(l, f, h, u, g map[string]any) { g["creationDate"] = "not-a-date" }, false},
-		{"fido2 creationDate object", func(l, f, h, u, g map[string]any) { g["creationDate"] = map[string]any{"a": 1} }, false},
-		{"fido2 creationDate number", func(l, f, h, u, g map[string]any) { g["creationDate"] = 1735689600 }, false},
-		{"passwordRevisionDate object", func(l, f, h, u, g map[string]any) { l["passwordRevisionDate"] = map[string]any{"not": "a date"} }, false},
-		{"passwordRevisionDate text", func(l, f, h, u, g map[string]any) { l["passwordRevisionDate"] = "yesterday" }, false},
-		{"autofillOnPageLoad text", func(l, f, h, u, g map[string]any) { l["autofillOnPageLoad"] = "sometimes" }, false},
-		{"autofillOnPageLoad number", func(l, f, h, u, g map[string]any) { l["autofillOnPageLoad"] = 1 }, false},
-		{"httpAuthenticationEnabled text", func(l, f, h, u, g map[string]any) { l["httpAuthenticationEnabled"] = "yes" }, false},
-		{"uri match out of range", func(l, f, h, u, g map[string]any) { u["match"] = 6 }, false},
-		{"uri match negative", func(l, f, h, u, g map[string]any) { u["match"] = -1 }, false},
-		{"uri match fraction", func(l, f, h, u, g map[string]any) { u["match"] = 1.5 }, false},
-		{"uri match text", func(l, f, h, u, g map[string]any) { u["match"] = "domain" }, false},
-		{"uri match object", func(l, f, h, u, g map[string]any) { u["match"] = map[string]any{} }, false},
-		{"field type out of range", func(l, f, h, u, g map[string]any) { f["type"] = 4 }, false},
-		{"field type text", func(l, f, h, u, g map[string]any) { f["type"] = "hidden" }, false},
-		{"field linkedId object", func(l, f, h, u, g map[string]any) { f["linkedId"] = map[string]any{"x": 1} }, false},
-		{"field linkedId text", func(l, f, h, u, g map[string]any) { f["linkedId"] = "abc" }, false},
-		{"field linkedId fraction", func(l, f, h, u, g map[string]any) { f["linkedId"] = 1.5 }, false},
-		{"field linkedId too large", func(l, f, h, u, g map[string]any) { f["linkedId"] = int64(1) << 40 }, false},
-		{"history lastUsedDate text", func(l, f, h, u, g map[string]any) { h["lastUsedDate"] = "never" }, false},
-		{"history lastUsedDate object", func(l, f, h, u, g map[string]any) { h["lastUsedDate"] = []any{} }, false},
+		{"numeric strings of enums", func(p *typedParts) { p.uri["match"], p.field["type"] = "2", "1" }, true},
+		{"date without zone", func(p *typedParts) { p.fido["creationDate"] = "2025-01-01T00:00:00.123" }, true},
+		{"fido2 creationDate text", func(p *typedParts) { p.fido["creationDate"] = "not-a-date" }, false},
+		{"fido2 creationDate object", func(p *typedParts) { p.fido["creationDate"] = map[string]any{"a": 1} }, false},
+		{"fido2 creationDate number", func(p *typedParts) { p.fido["creationDate"] = 1735689600 }, false},
+		{"passwordRevisionDate object", func(p *typedParts) { p.login["passwordRevisionDate"] = map[string]any{"not": "a date"} }, false},
+		{"passwordRevisionDate text", func(p *typedParts) { p.login["passwordRevisionDate"] = "yesterday" }, false},
+		{"autofillOnPageLoad text", func(p *typedParts) { p.login["autofillOnPageLoad"] = "sometimes" }, false},
+		{"autofillOnPageLoad number", func(p *typedParts) { p.login["autofillOnPageLoad"] = 1 }, false},
+		{"httpAuthenticationEnabled text", func(p *typedParts) { p.login["httpAuthenticationEnabled"] = "yes" }, false},
+		{"uri match out of range", func(p *typedParts) { p.uri["match"] = 6 }, false},
+		{"uri match negative", func(p *typedParts) { p.uri["match"] = -1 }, false},
+		{"uri match fraction", func(p *typedParts) { p.uri["match"] = 1.5 }, false},
+		{"uri match text", func(p *typedParts) { p.uri["match"] = "domain" }, false},
+		{"uri match object", func(p *typedParts) { p.uri["match"] = map[string]any{} }, false},
+		{"field type out of range", func(p *typedParts) { p.field["type"] = 4 }, false},
+		{"field type text", func(p *typedParts) { p.field["type"] = "hidden" }, false},
+		{"field linkedId object", func(p *typedParts) { p.field["linkedId"] = map[string]any{"x": 1} }, false},
+		{"field linkedId text", func(p *typedParts) { p.field["linkedId"] = "abc" }, false},
+		{"field linkedId fraction", func(p *typedParts) { p.field["linkedId"] = 1.5 }, false},
+		{"field linkedId too large", func(p *typedParts) { p.field["linkedId"] = int64(1) << 40 }, false},
+		{"history lastUsedDate text", func(p *typedParts) { p.hist["lastUsedDate"] = "never" }, false},
+		{"history lastUsedDate object", func(p *typedParts) { p.hist["lastUsedDate"] = []any{} }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,7 +110,7 @@ func TestCipherTypedMembersEveryWritePath(t *testing.T) {
 	ownerCipher := orgCipher(t, owner, o.ID, col)
 
 	bad := func(c *testutil.Client, org any) map[string]any {
-		b := typedBody(c, func(l, f, h, u, g map[string]any) { g["creationDate"] = "not-a-date" })
+		b := typedBody(c, func(p *typedParts) { p.fido["creationDate"] = "not-a-date" })
 		b["organizationId"] = org
 		return b
 	}

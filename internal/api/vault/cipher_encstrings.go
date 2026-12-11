@@ -45,10 +45,10 @@ type typedLeaf struct {
 	min, max int64
 }
 
-func typedLeaves(kind leafKind, min, max int64, names ...string) map[string]typedLeaf {
+func typedLeaves(kind leafKind, lo, hi int64, names ...string) map[string]typedLeaf {
 	m := make(map[string]typedLeaf, len(names))
 	for _, n := range names {
-		m[strings.ToLower(n)] = typedLeaf{kind, min, max}
+		m[strings.ToLower(n)] = typedLeaf{kind, lo, hi}
 	}
 	return m
 }

@@ -407,7 +407,7 @@ func boolOrNil(v any) any {
 
 // enumOrNil renders a stored enum or integer as a number in min..max (old
 // clients sent numeric strings), anything else as null.
-func enumOrNil(v any, min, max int64) any {
+func enumOrNil(v any, lo, hi int64) any {
 	var n int64
 	var err error
 	switch x := v.(type) {
@@ -418,7 +418,7 @@ func enumOrNil(v any, min, max int64) any {
 	default:
 		return nil
 	}
-	if err != nil || n < min || n > max {
+	if err != nil || n < lo || n > hi {
 		return nil
 	}
 	return n

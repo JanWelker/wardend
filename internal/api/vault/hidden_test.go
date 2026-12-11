@@ -247,3 +247,27 @@ func TestFullEditorsChangeHiddenParts(t *testing.T) {
 		t.Fatalf("admin route: %d", st)
 	}
 }
+
+// Card security codes are not hidden by the clients (not gated on
+// viewPassword), so a hide-passwords editor may change them like any field
+// they can see.
+func TestHidePasswordsEditorChangesCardCode(t *testing.T) {
+	s := newHideSetup(t, false)
+	card := func(c *testutil.Client, code string) map[string]any {
+		return map[string]any{"type": 3, "organizationId": s.org.ID, "name": c.UserKey.EncryptString("card"),
+			"card": map[string]any{"number": c.UserKey.EncryptString("4111"), "code": c.UserKey.EncryptString(code)}}
+	}
+	var out map[string]any
+	if st := s.owner.PostJSON("/api/ciphers/create", map[string]any{"cipher": card(s.owner, "123"), "collectionIds": []string{s.col}}, &out); st != http.StatusOK {
+		t.Fatalf("create: %d", st)
+	}
+	id := out["id"].(string)
+	upd := card(s.hider, "999")
+	if st := s.hider.PutJSON("/api/ciphers/"+id, upd, nil); st != http.StatusOK {
+		t.Fatalf("update: %d", st)
+	}
+	s.owner.MustGetJSON("/api/ciphers/"+id, &out)
+	if out["card"].(map[string]any)["code"] != upd["card"].(map[string]any)["code"] {
+		t.Fatal("card code edit by a hide-passwords editor was dropped")
+	}
+}

@@ -12,21 +12,26 @@ import (
 // Hide-passwords editors ("can edit, except passwords").
 //
 // A member whose best assignment to an organization cipher has
-// hide_passwords set is told viewPassword=false, and official clients then
-// hide the login password, the TOTP seed, passkeys, hidden custom fields and
-// the password history. The values still reach the client (they are
-// encrypted with the organization key the member holds), so hiding them is
-// a client matter; what the server must make sure is that such a member
-// cannot *replace* them: otherwise they could plant a password or TOTP seed
-// of their choosing that everyone else in the collection then uses.
+// hide_passwords set is told viewPassword=false. Neither this server nor
+// bitwarden/server redacts anything in responses for such a member (the
+// values are encrypted with the organization key the member holds anyway);
+// the official clients hide them: the login password (no reveal or copy) and
+// the values of hidden custom fields are gated on viewPassword, the TOTP seed
+// is never shown (only the current code) and passkeys only show their
+// creation date. Card security codes and SSH private keys are NOT gated on
+// viewPassword in the clients, so they are not protected here either: a
+// member who may see a value may also edit it.
 //
-// keepHidden therefore copies the hidden parts of the stored cipher over
-// whatever the request carried, on every update of an existing organization
-// cipher. The request is not refused, because clients send back the values
-// they received (or placeholders). bitwarden/server did this for the login
-// password, TOTP and passkeys in PM-17733 (CipherService
-// ValidateViewPasswordUserAsync, 2025); wardend also keeps hidden custom
-// fields and the password history, which the clients hide as well.
+// What the server must make sure is that such a member cannot *replace* the
+// protected values: otherwise they could plant a password or TOTP seed of
+// their choosing that everyone else in the collection then uses. keepHidden
+// therefore copies the login password, TOTP, passkeys, hidden custom fields
+// (any item type) and the password history (old passwords) of the stored
+// cipher over whatever the request carried, on every update of an existing
+// organization cipher. The request is not refused, because clients send back
+// the values they received (or placeholders). bitwarden/server keeps the
+// password, TOTP and passkeys (PM-17733, CipherService
+// ValidateViewPasswordUserAsync, 2025).
 //
 // Three changes cannot be merged that way and are refused instead:
 //   - a different cipher key: the content would be re-encrypted under a key
@@ -175,7 +180,8 @@ func mergeHiddenFields(stored, updated *string) (*string, error) {
 		}
 		visible = append(visible, f)
 	}
-	out := make([]any, 0, len(oldList)+len(visible))
+	// Grown by append: no capacity arithmetic on request-derived lengths.
+	var out []any
 	j := 0
 	for i, f := range oldList {
 		if !hiddenField(f) {
@@ -194,6 +200,9 @@ func mergeHiddenFields(stored, updated *string) (*string, error) {
 	}
 	if len(out) == 0 && stored == nil {
 		return nil, nil
+	}
+	if out == nil {
+		out = []any{} // "[]", not "null"
 	}
 	s, err := encodeAny(out)
 	if err != nil {

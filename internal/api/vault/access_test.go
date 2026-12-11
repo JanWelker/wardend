@@ -160,12 +160,12 @@ func TestCipherRequestApply(t *testing.T) {
 		body  string
 		valid bool
 	}{
-		{"login", `{"type":1,"name":"2.a|b|c","login":{"username":"2.a|b|c","uris":[{"uri":"2.a|b|c","response":"x"}]},"response":"y"}`, true},
-		{"note", `{"type":2,"name":"2.a|b|c","secureNote":{"type":0}}`, true},
-		{"missing data", `{"type":3,"name":"2.a|b|c"}`, false},
-		{"array data", `{"type":3,"name":"2.a|b|c","card":[]}`, false},
-		{"fields not array", `{"type":2,"name":"2.a|b|c","secureNote":{},"fields":{}}`, false},
-		{"history null password", `{"type":2,"name":"2.a|b|c","secureNote":{},"passwordHistory":[{"password":null}]}`, false},
+		{"login", `{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{"username":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","uris":[{"uri":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","response":"x"}]},"response":"y"}`, true},
+		{"note", `{"type":2,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","secureNote":{"type":0}}`, true},
+		{"missing data", `{"type":3,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}`, false},
+		{"array data", `{"type":3,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","card":[]}`, false},
+		{"fields not array", `{"type":2,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","secureNote":{},"fields":{}}`, false},
+		{"history null password", `{"type":2,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","secureNote":{},"passwordHistory":[{"password":null}]}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestCipherRequestApply(t *testing.T) {
 			b, _ := json.Marshal(out)
 			var round map[string]any
 			json.Unmarshal(b, &round)
-			if round["object"] != "cipherDetails" || round["name"] != "2.a|b|c" {
+			if round["object"] != "cipherDetails" || round["name"] != "2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" {
 				t.Fatalf("json: %s", b)
 			}
 			if tc.name == "login" {
@@ -239,10 +239,10 @@ func TestParseSize(t *testing.T) {
 // FuzzCipherRequest feeds attacker-controlled cipher JSON through decode,
 // validation, storage form and response rendering.
 func FuzzCipherRequest(f *testing.F) {
-	f.Add(`{"type":1,"name":"2.a|b|c","login":{"uris":[{"uri":"2.x","match":null}]},"fields":[{"type":0,"name":"2.a","value":"2.b"}]}`)
+	f.Add(`{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{"uris":[{"uri":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","match":null}]},"fields":[{"type":0,"name":"2.a","value":"2.b"}]}`)
 	f.Add(`{"type":2,"data":"{\"format_version\":1}","secureNote":{"type":0}}`)
-	f.Add(`{"type":5,"name":"2.a|b|c","sshKey":{"privateKey":"2.a"},"passwordHistory":[{"password":"2.a","lastUsedDate":"2024-01-01T00:00:00Z"}]}`)
-	f.Add(`{"type":1,"name":"2.a|b|c","login":{},"attachments2":{"x":{"fileName":"2.a","key":"2.b"}},"reprompt":1}`)
+	f.Add(`{"type":5,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","sshKey":{"privateKey":"2.a"},"passwordHistory":[{"password":"2.a","lastUsedDate":"2024-01-01T00:00:00Z"}]}`)
+	f.Add(`{"type":1,"name":"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=","login":{},"attachments2":{"x":{"fileName":"2.a","key":"2.b"}},"reprompt":1}`)
 	f.Fuzz(func(t *testing.T, body string) {
 		var req cipherRequest
 		if json.Unmarshal([]byte(body), &req) != nil {

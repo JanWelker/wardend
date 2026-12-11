@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -44,6 +45,9 @@ func validFolderName(name string) error {
 	}
 	if len(name) > maxFolderNameLen {
 		return httpx.BadRequest("The field Name exceeds the maximum encrypted value length.")
+	}
+	if !accounts.ValidEncString(name, maxFolderNameLen) {
+		return httpx.BadRequest("The field Name is not a valid encrypted string.")
 	}
 	return nil
 }

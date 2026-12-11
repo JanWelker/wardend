@@ -192,7 +192,7 @@ func TestSingleOrgPolicy(t *testing.T) {
 	v := e.NewUser("v@example.com")
 	e.add(owner, o, v, model.MembershipUser, nil)
 	if st := status(v, "POST", "/api/organizations", map[string]any{"name": "x", "billingEmail": v.Email,
-		"collectionName": o.Key.EncryptString("c"), "key": "4.abc"}); st != 400 {
+		"collectionName": o.Key.EncryptString("c"), "key": testutil.EncRSA}); st != 400 {
 		t.Errorf("create org under single-org policy: %d", st)
 	}
 	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": 2}); st != 400 {
@@ -391,7 +391,7 @@ func TestAdminResetPassword(t *testing.T) {
 	ownerID := e.memberID(o, owner.Email)
 	e.add(owner, o, admin, model.MembershipAdmin, nil)
 	// Not without mail.
-	if st := status(u, "PUT", o.path("/users/"+u.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": "4.abc",
+	if st := status(u, "PUT", o.path("/users/"+u.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": testutil.EncRSA,
 		"masterPasswordHash": u.PasswordHash()}); st != 400 {
 		t.Errorf("enrolment without mail: %d", st)
 	}
@@ -400,12 +400,12 @@ func TestAdminResetPassword(t *testing.T) {
 		t.Fatalf("policy: %d", st)
 	}
 	enroll := func(c *testutil.Client, pw string) int {
-		return status(c, "PUT", o.path("/users/"+c.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": "4.abc", "masterPasswordHash": pw})
+		return status(c, "PUT", o.path("/users/"+c.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": testutil.EncRSA, "masterPasswordHash": pw})
 	}
 	if st := enroll(u, "wrong"); st != 400 {
 		t.Errorf("enrol with a wrong password: %d", st)
 	}
-	if st := status(u, "PUT", o.path("/users/"+owner.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": "4.abc",
+	if st := status(u, "PUT", o.path("/users/"+owner.UserID+"/reset-password-enrollment"), map[string]any{"resetPasswordKey": testutil.EncRSA,
 		"masterPasswordHash": u.PasswordHash()}); st != 400 {
 		t.Errorf("enrol someone else: %d", st)
 	}
@@ -417,11 +417,11 @@ func TestAdminResetPassword(t *testing.T) {
 	}
 	var det map[string]any
 	admin.MustGetJSON(o.path("/users/"+id+"/reset-password-details"), &det)
-	if det["resetPasswordKey"] != "4.abc" {
+	if det["resetPasswordKey"] != testutil.EncRSA {
 		t.Errorf("details: %v", det)
 	}
 	// An admin can't recover an owner; a user can't recover anyone.
-	reset := map[string]any{"newMasterPasswordHash": "new-hash", "key": "2.a|b|c"}
+	reset := map[string]any{"newMasterPasswordHash": "new-hash", "key": testutil.EncSym}
 	if st := status(admin, "PUT", o.path("/users/"+ownerID+"/reset-password"), reset); st != 400 {
 		t.Errorf("admin recovering owner: %d", st)
 	}

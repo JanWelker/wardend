@@ -263,6 +263,11 @@ func TestValidation(t *testing.T) {
 		"max access 0":     {"maxAccessCount": 0},
 		"no name":          {"name": ""},
 		"no key":           {"key": ""},
+		"plain key":        {"key": "plain-send-key"},
+		"plain name":       {"name": "plain send name"},
+		"plain notes":      {"notes": "plain notes"},
+		"plain text":       {"text": map[string]any{"text": "plain text", "hidden": false}},
+		"key without mac":  {"key": "2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA=="},
 		"no text":          {"text": nil},
 		"password w/o pw":  {"authType": 1},
 		"email w/o mail":   {"authType": 0, "emails": "a@example.com"},
@@ -275,13 +280,13 @@ func TestValidation(t *testing.T) {
 		}
 	}
 	// PascalCase and string numbers are accepted (older clients).
-	body := map[string]any{"Type": 0, "Key": "k", "Name": "n", "MaxAccessCount": "5",
-		"Text": map[string]any{"Text": "t", "Hidden": false}, "DeletionDate": f.deletion(), "Disabled": false}
+	body := map[string]any{"Type": 0, "Key": testutil.EncSym, "Name": testutil.EncSym, "MaxAccessCount": "5",
+		"Text": map[string]any{"Text": testutil.EncSym, "Hidden": false}, "DeletionDate": f.deletion(), "Disabled": false}
 	var out map[string]any
 	if st := alice.PostJSON("/api/sends", body, &out); st != 200 || out["maxAccessCount"].(float64) != 5 {
 		t.Fatalf("pascal: %d %v", st, out)
 	}
-	if out["text"].(map[string]any)["text"] != "t" {
+	if out["text"].(map[string]any)["text"] != testutil.EncSym {
 		t.Fatalf("text keys not normalized: %v", out["text"])
 	}
 }
@@ -702,8 +707,8 @@ func TestUploadSizeChecks(t *testing.T) {
 	k := testutil.NewSymmetricKey()
 
 	t.Run("declared above limit", func(t *testing.T) {
-		b := map[string]any{"type": 1, "key": "k", "name": "n", "fileLength": 5 << 20,
-			"file": map[string]any{"fileName": "f"}, "deletionDate": f.deletion()}
+		b := map[string]any{"type": 1, "key": testutil.EncSym, "name": testutil.EncSym, "fileLength": 5 << 20,
+			"file": map[string]any{"fileName": testutil.EncSym}, "deletionDate": f.deletion()}
 		if st := alice.PostJSON("/api/sends/file/v2", b, nil); st != 400 {
 			t.Fatalf("status %d", st)
 		}
@@ -774,8 +779,8 @@ func TestUserQuota(t *testing.T) {
 	bob := f.srv.NewUser("bob@example.com")
 	k := testutil.NewSymmetricKey()
 	f.createFile(alice, k, 600, nil)
-	b := map[string]any{"type": 1, "key": "k", "name": "n", "fileLength": 600,
-		"file": map[string]any{"fileName": "f"}, "deletionDate": f.deletion()}
+	b := map[string]any{"type": 1, "key": testutil.EncSym, "name": testutil.EncSym, "fileLength": 600,
+		"file": map[string]any{"fileName": testutil.EncSym}, "deletionDate": f.deletion()}
 	if st := alice.PostJSON("/api/sends/file/v2", b, nil); st != 400 {
 		t.Fatalf("over quota: %d", st)
 	}

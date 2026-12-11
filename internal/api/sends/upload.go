@@ -33,6 +33,9 @@ func fileData(raw json.RawMessage, fileID string, size int64, validated bool) (s
 	if n, _ := m["fileName"].(string); n == "" {
 		return "", httpx.BadRequest("Send data not provided")
 	}
+	if err := checkEncField(m, "fileName", "Send file name is not valid."); err != nil {
+		return "", err
+	}
 	delete(m, "response")
 	m["id"] = fileID
 	m["size"] = size

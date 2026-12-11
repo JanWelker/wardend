@@ -330,7 +330,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return httpx.BadRequest("All existing reset password keys must be included in the rotation")
 		}
-		if key == nil || strings.TrimSpace(*key) == "" || len(*key) > accounts.MaxEncStringLen {
+		if key == nil || !accounts.ValidEncString(*key, accounts.MaxEncStringLen) {
 			return httpx.BadRequest("Account recovery keys cannot be null or empty during rotation.")
 		}
 	}
@@ -348,7 +348,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return httpx.BadRequest("All existing trusted device keys must be included in the rotation")
 		}
-		if !accounts.ValidEncString(k.user, accounts.MaxEncStringLen) || strings.TrimSpace(k.pub) == "" || len(k.pub) > accounts.MaxEncStringLen {
+		if !accounts.ValidEncString(k.user, accounts.MaxEncStringLen) || !accounts.ValidEncString(k.pub, accounts.MaxEncStringLen) {
 			return httpx.BadRequest("Invalid trusted device keys.")
 		}
 		trusted = append(trusted, d)

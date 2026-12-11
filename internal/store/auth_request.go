@@ -73,12 +73,18 @@ func (s *Store) CountPendingAuthRequests(ctx context.Context, userID string, not
 // unanswered request of userID created at or after notBefore, while the user's
 // security stamp still is stamp (the approver authenticated with it; a
 // rotation in between, such as a password change, refuses the approval);
-// false otherwise. The stamp is stored with the approval.
+// false otherwise. The stamp is stored with the approval. A request that a
+// newer pending request of the same device has superseded cannot be approved
+// (upstream: only the most recent pending request per device).
 func (s *Store) ApproveAuthRequest(ctx context.Context, id, userID, encKey string, masterPasswordHash *string, deviceID, stamp string, now, notBefore time.Time) (bool, error) {
 	n, err := s.exec(ctx, `UPDATE auth_requests SET approved=1, enc_key=?, master_password_hash=?,
 		response_device_id=?, response_date=?, user_stamp=? WHERE uuid=? AND user_uuid=? AND approved IS NULL AND creation_date>=?
-		AND (SELECT security_stamp FROM users WHERE uuid=?)=?`,
-		encKey, masterPasswordHash, deviceID, tv(now), stamp, id, userID, tv(notBefore), userID, stamp)
+		AND (SELECT security_stamp FROM users WHERE uuid=?)=?
+		AND NOT EXISTS (SELECT 1 FROM auth_requests n WHERE n.user_uuid=auth_requests.user_uuid
+			AND n.request_device_identifier=auth_requests.request_device_identifier
+			AND n.approved IS NULL AND n.creation_date>=? AND (n.creation_date>auth_requests.creation_date
+				OR (n.creation_date=auth_requests.creation_date AND n.rowid>auth_requests.rowid)))`,
+		encKey, masterPasswordHash, deviceID, tv(now), stamp, id, userID, tv(notBefore), userID, stamp, tv(notBefore))
 	return n == 1, err
 }
 

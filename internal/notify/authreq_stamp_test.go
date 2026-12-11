@@ -91,3 +91,22 @@ func TestAuthRequestPendingDroppedOnStampRotation(t *testing.T) {
 		t.Fatalf("pending request after rotation: %v, want ErrNotFound", err)
 	}
 }
+
+// Only the newest pending request of a device can be approved: an older one
+// (for example created by someone who knows the device id) is refused, while
+// the newest one still works.
+func TestAuthRequestSupersededNotApprovable(t *testing.T) {
+	srv := testutil.NewServer(t)
+	dev1 := login(t, srv, "alice@example.com")
+	dev2 := secondDevice(t, dev1)
+
+	older := request(t, srv, dev1)
+	newer := request(t, srv, dev1)
+
+	if st := dev2.PutJSON("/api/auth-requests/"+older.id, approveBody(dev2, older.priv.pub, t), nil); st != http.StatusBadRequest {
+		t.Fatalf("approving a superseded request: %d, want 400", st)
+	}
+	if st := dev2.PutJSON("/api/auth-requests/"+newer.id, approveBody(dev2, newer.priv.pub, t), nil); st != http.StatusOK {
+		t.Fatalf("approving the newest request: %d", st)
+	}
+}

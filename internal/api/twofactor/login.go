@@ -122,7 +122,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	case TypeAuthenticator:
 		ok, err = h.verifyTOTP(ctx, byType[TypeAuthenticator], in.Token)
 	case TypeEmail:
-		ok, err = h.consumeEmailCode(ctx, byType[TypeEmail], in.Token)
+		ok, err = h.consumeEmailCode(ctx, byType[TypeEmail], in.Device.ID, in.Token)
 	case TypeDuo:
 		ok, err = h.verifyDuoLogin(ctx, in, byType[TypeDuo])
 	case TypeWebAuthn:

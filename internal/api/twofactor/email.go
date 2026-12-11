@@ -19,13 +19,66 @@ import (
 // emailData is stored in twofactor.data for email 2FA (type 1) and for a
 // pending setup (type 1002).
 //
-// Deviation from upstream: the code is stored as its SHA-256 hash, not in
-// clear, and an expired code is refused before it is compared.
+// Deviation from upstream: codes are stored as keyed hashes, not in clear,
+// and an expired code is refused before it is compared. Like upstream, a
+// login code is bound to the device whose login asked for it (upstream keys
+// its OTP provider by user, stamp and device identifier): a code mailed for
+// device A completes no login on device B, and a request from B does not
+// replace A's pending code.
 type emailData struct {
-	Email     string `json:"email"`
-	TokenHash string `json:"tokenHash,omitempty"`
+	Email string      `json:"email"`
+	Codes []emailCode `json:"codes,omitempty"`
+}
+
+// emailCode is one pending code. Device is the device identifier of the login
+// that requested it; the setup code (type 1002) has none.
+type emailCode struct {
+	Device    string `json:"device"`
+	TokenHash string `json:"tokenHash"`
 	TokenSent int64  `json:"tokenSent"` // unix seconds
 	Attempts  int    `json:"attempts"`
+}
+
+// maxEmailCodes bounds the pending codes of one account, so requests naming
+// many device identifiers cannot grow the row without limit; the oldest is
+// dropped first.
+const maxEmailCodes = 8
+
+// find returns the index of the code of device, or -1.
+func (ed emailData) find(device string) int {
+	for i, c := range ed.Codes {
+		if c.Device == device {
+			return i
+		}
+	}
+	return -1
+}
+
+// with returns the codes with device's code replaced by a fresh one, expired
+// codes of other devices dropped and the list capped.
+func (ed emailData) with(device, hash string, now time.Time, expiry time.Duration) emailData {
+	next := emailData{Email: ed.Email}
+	for _, c := range ed.Codes {
+		if c.Device != device && now.Sub(time.Unix(c.TokenSent, 0)) <= expiry {
+			next.Codes = append(next.Codes, c)
+		}
+	}
+	next.Codes = append(next.Codes, emailCode{Device: device, TokenHash: hash, TokenSent: now.Unix()})
+	if n := len(next.Codes); n > maxEmailCodes {
+		next.Codes = next.Codes[n-maxEmailCodes:]
+	}
+	return next
+}
+
+// without returns ed minus the code of device.
+func (ed emailData) without(device string) emailData {
+	next := emailData{Email: ed.Email}
+	for _, c := range ed.Codes {
+		if c.Device != device {
+			next.Codes = append(next.Codes, c)
+		}
+	}
+	return next
 }
 
 func parseEmailData(s string) (emailData, error) {
@@ -54,37 +107,67 @@ func obscureEmail(email string) string {
 	return string(name[:keep]) + strings.Repeat("*", len(name)-keep) + "@" + domain
 }
 
-// issueEmailCode stores a fresh code in the row (replacing any previous
-// one) and mails it.
-func (h *handler) issueEmailCode(ctx context.Context, tf *model.TwoFactor, ed emailData) error {
+// issueEmailCode stores a fresh code for device in the row (replacing that
+// device's previous one, keeping the other devices' codes) and mails it. exists
+// says whether the row is already stored; an existing row is changed by
+// compare-and-swap, so two devices asking at once both keep their code.
+func (h *handler) issueEmailCode(ctx context.Context, tf *model.TwoFactor, device string, exists bool) error {
 	code := crypto.RandomDigits(h.s.emailTokenSize)
-	ed.TokenHash, ed.TokenSent, ed.Attempts = crypto.HashCode(h.d.CodeKey, crypto.PurposeEmail2FA, code), h.d.Now().Unix(), 0
-	tf.Data = ed.json()
-	if err := h.d.Store.UpsertTwoFactor(ctx, tf); err != nil {
-		return httpx.Internal(err)
+	hash := crypto.HashCode(h.d.CodeKey, crypto.PurposeEmail2FA, code)
+	now := h.d.Now()
+	var email string
+	for try := 0; ; try++ {
+		ed, err := parseEmailData(tf.Data)
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		email = ed.Email
+		next := ed.with(device, hash, now, h.s.emailExpiry)
+		if !exists {
+			tf.Data = next.json()
+			if err := h.d.Store.UpsertTwoFactor(ctx, tf); err != nil {
+				return httpx.Internal(err)
+			}
+			break
+		}
+		ok, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, tf.Data, next.json())
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		if ok {
+			break
+		}
+		if try >= 5 {
+			return httpx.Internal(errors.New("email 2FA row kept changing"))
+		}
+		if tf, err = h.d.Store.GetTwoFactor(ctx, tf.UserID, tf.Type); err != nil {
+			return httpx.Internal(err)
+		}
 	}
-	if err := h.d.Mailer.SendTwoFactorEmail(ctx, ed.Email, code); err != nil {
+	if err := h.d.Mailer.SendTwoFactorEmail(ctx, email, code); err != nil {
 		return httpx.Internal(err)
 	}
 	return nil
 }
 
-// consumeEmailCode checks code against the row and, on success, clears it so
-// it is single use. Wrong codes count attempts; after the limit the code is
-// dropped. The row is only rewritten if nobody changed it meanwhile, so two
-// concurrent requests cannot both use one code.
-func (h *handler) consumeEmailCode(ctx context.Context, tf *model.TwoFactor, code string) (bool, error) {
+// consumeEmailCode checks code against the code issued to device and, on
+// success, clears it so it is single use. A code issued to another device never
+// matches. Wrong codes count attempts; after the limit the code is dropped. The
+// row is only rewritten if nobody changed it meanwhile, so two concurrent
+// requests cannot both use one code.
+func (h *handler) consumeEmailCode(ctx context.Context, tf *model.TwoFactor, device, code string) (bool, error) {
 	ed, err := parseEmailData(tf.Data)
 	if err != nil {
 		return false, err
 	}
-	if ed.TokenHash == "" {
+	i := ed.find(device)
+	if i < 0 || ed.Codes[i].TokenHash == "" {
 		return false, nil
 	}
 	orig := tf.Data
-	next := ed
-	next.TokenHash, next.Attempts = "", 0
-	if h.d.Now().Sub(time.Unix(ed.TokenSent, 0)) > h.s.emailExpiry {
+	cur := ed.Codes[i]
+	next := ed.without(device)
+	if h.d.Now().Sub(time.Unix(cur.TokenSent, 0)) > h.s.emailExpiry {
 		_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, next.json())
 		return false, err
 	}
@@ -92,14 +175,15 @@ func (h *handler) consumeEmailCode(ctx context.Context, tf *model.TwoFactor, cod
 	// requests that read the same row cannot all compare, so a burst gets
 	// no more guesses than the attempt limit.
 	charged := ed
-	charged.Attempts++
+	charged.Codes = append([]emailCode(nil), ed.Codes...)
+	charged.Codes[i].Attempts++
 	chargedData := charged.json()
 	ok, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, orig, chargedData)
 	if err != nil || !ok {
 		return false, err
 	}
-	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmail2FA, strings.TrimSpace(code), ed.TokenHash) {
-		if charged.Attempts >= h.s.emailAttempts {
+	if !crypto.CodeMatches(h.d.CodeKey, crypto.PurposeEmail2FA, strings.TrimSpace(code), cur.TokenHash) {
+		if charged.Codes[i].Attempts >= h.s.emailAttempts {
 			_, err := h.d.Store.SwapTwoFactorData(ctx, tf.UserID, tf.Type, chargedData, next.json())
 			return false, err
 		}
@@ -172,7 +256,8 @@ func (h *handler) sendEmailSetup(w http.ResponseWriter, r *http.Request) error {
 		return httpx.TooManyRequests()
 	}
 	tf := &model.TwoFactor{ID: crypto.NewUUID(), UserID: u.ID, Type: typeEmailVerificationChallenge, Enabled: true}
-	if err := h.issueEmailCode(ctx, tf, emailData{Email: email}); err != nil {
+	tf.Data = emailData{Email: email}.json()
+	if err := h.issueEmailCode(ctx, tf, "", false); err != nil {
 		return err
 	}
 	return httpx.JSON(w, map[string]any{})
@@ -210,7 +295,7 @@ func (h *handler) activateEmail(w http.ResponseWriter, r *http.Request) error {
 	if ed.Email != store.NormalizeEmail(req.Email) {
 		return httpx.BadRequest("Invalid token.")
 	}
-	ok, err := h.consumeEmailCode(ctx, tf, string(req.Token))
+	ok, err := h.consumeEmailCode(ctx, tf, "", string(req.Token))
 	if err != nil {
 		return httpx.Internal(err)
 	}
@@ -310,7 +395,9 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		h.d.Limits.LoginFailed(acct, ip)
 		return generic
 	}
-	if err != nil {
+	// The code is bound to the requesting device, so one must be named (the
+	// official clients always send it).
+	if err != nil || req.DeviceIdentifier == "" || len(req.DeviceIdentifier) > 128 {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 		return fail()
 	}
@@ -338,11 +425,8 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	if !h.d.Limits.TwoFactor.Allow("mail:" + u.ID) {
 		return httpx.TooManyRequests()
 	}
-	ed, err := parseEmailData(tf.Data)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	if err := h.issueEmailCode(ctx, tf, ed); err != nil {
+	// The code is bound to the device of this login (see emailData).
+	if err := h.issueEmailCode(ctx, tf, req.DeviceIdentifier, true); err != nil {
 		return err
 	}
 	return httpx.JSON(w, map[string]any{})

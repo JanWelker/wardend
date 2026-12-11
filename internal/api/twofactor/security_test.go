@@ -205,10 +205,16 @@ func storedTokenHash(t *testing.T, srv *testutil.Server, userID string, typ int)
 		t.Fatal(err)
 	}
 	var d struct {
-		TokenHash string `json:"tokenHash"`
+		Codes []struct {
+			TokenHash string `json:"tokenHash"`
+		} `json:"codes"`
+		TokenHash string `json:"tokenHash"` // protected-action OTP rows
 	}
 	if err := json.Unmarshal([]byte(tf.Data), &d); err != nil {
 		t.Fatal(err)
+	}
+	if len(d.Codes) > 0 {
+		return d.Codes[0].TokenHash
 	}
 	return d.TokenHash
 }

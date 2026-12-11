@@ -189,7 +189,7 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   `accounts.CheckSecret`), `SetAuthRequests`
   (login with device), `RegisterGrant` (extra grant types on /identity/connect/token; finish
   with `identity.CompleteLogin`), `OnRegistrationAllowed`, `OnAfterRegister`,
-  `OnBeforeUserDelete` (runs in the delete transaction; refuse or clean up files),
+  `OnBeforeUserDelete` (runs in the delete transaction; refuse or clean up rows only), `OnUserDeleteCleanup` (collects files in the transaction, removes them after commit),
   `OnAfterEmailChange`, `RegisterSyncSection` (sends/orgs contribute their fields of
   /api/sync), `SetEvents` + `Events().Log` (org audit events). Background work: `d.Jobs.Every(name, interval, fn)`.
 - **Mail/push.** `d.Mailer` and `d.Notifier` always exist (recording no-ops until the mail and

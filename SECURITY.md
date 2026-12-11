@@ -39,9 +39,12 @@ cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
 gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
 ```
 
+The Helm chart is signed the same way (cosign, keyless, same identity) but carries no
+build provenance attestation; see the README for the command.
+
 ## Scope
 
-In scope: the server, its API, the container image and the release pipeline.
+In scope: the server, its API, the container image, the Helm chart and the release pipeline.
 
 Out of scope: the official Bitwarden clients and the web vault bundled in the
 image (report those to Bitwarden and to `dani-garcia/bw_web_builds`), and

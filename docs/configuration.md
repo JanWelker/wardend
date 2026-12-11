@@ -29,7 +29,9 @@ An empty variable counts as unset, so the default applies.
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
-the value does not show up in `docker inspect` or the process environment.
+the value does not show up in `docker inspect` or the process environment. The Helm chart
+does this for you: it mounts the keys listed in `secrets.keys` from an existing Secret and sets
+the `_FILE` variables (see the chart README).
 
 ## Core
 
@@ -64,7 +66,7 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_EMERGENCY_ACCESS_ALLOWED` | `true` | Enable emergency access. |
 | `WARDEND_EMERGENCY_ACCESS_MIN_DELAY` | `24h` | Cooling-off after an emergency contact is confirmed, or changed to more access (View to Takeover, or a shorter wait time): during it a request cannot be approved by hand, is not approved automatically, and an approved grant cannot be used. Automatic approval comes at the later of the contact's wait time and the end of the cooling-off. Protects against a stolen access token setting up a takeover in seconds (official clients send no master password on these routes). `0` turns it off (upstream behaviour); at most `720h`. Independent of this setting, the grantor is mailed at every step toward access, and changing the master password or deauthorizing sessions cancels pending recoveries and undoes confirmations still in their cooling-off. |
 | `WARDEND_EMAIL_TOKEN_LIFETIME` | `24h` | Validity of email verification, account deletion and email change codes (5m to 168h). |
-| `WARDEND_REQUIRE_DEVICE_EMAIL` | `false` | Require an emailed code to log in from a new device. Needs SMTP. |
+| `WARDEND_REQUIRE_DEVICE_EMAIL` | `false` | Refuse the login from a new device when the new-device notice mail to the owner cannot be sent; a retry is again a new device. With `false` the notice is still mailed when SMTP is configured, but a failure is only logged. Needs SMTP. The mail is a notice, not a code the user must enter. |
 | `WARDEND_CLIENT_KDF_ITERATIONS` | `600000` | PBKDF2 iterations for new accounts and the answer for unknown email addresses (100000 to 10000000). Clients may choose a higher value, never below 100000. |
 | `WARDEND_PASSWORD_ITERATIONS` | `600000` | Server-side PBKDF2 rounds applied on top of the client's master password hash (100000 to 10000000). |
 | `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |

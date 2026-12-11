@@ -27,7 +27,7 @@ Implemented:
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
   Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
   credentials), recovery code. Passkey (WebAuthn) login.
-- Emergency access.
+- Emergency access, with a minimum waiting time and notices to the grantor.
 - Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
 - Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
@@ -108,7 +108,11 @@ helm install wardend oci://ghcr.io/janwelker/charts/wardend --version <version> 
   --set domain=https://vault.example.com
 ```
 
-Every value is documented in [charts/wardend/README.md](charts/wardend/README.md).
+Needs Kubernetes 1.29 or newer. The chart README documents every value, secrets, persistence,
+exposure, network policy and upgrades: [charts/wardend/README.md](charts/wardend/README.md).
+Secrets come only from an existing Secret (`secrets.existingSecret`, `secrets.keys`), never
+from values. `image.tag` is empty by default, so the image is the one of the chart's release
+(a released chart pins its digest). Back up the data volume before an upgrade.
 
 ### Admin token
 
@@ -159,6 +163,11 @@ only unless `WARDEND_WEB_VAULT_DIR` points at a web vault directory.
   off unless configured. No outbound calls except the ones you enable (mail, icon fetching,
   breach report).
 - The image is `FROM scratch`, runs as a non-root user and supports a read-only root filesystem.
+- Encrypted values are validated when they are written, and writes that change a user's keys
+  or vault data are guarded against concurrent changes.
+
+Where wardend is stricter than bitwarden/server or vaultwarden, or behaves in a way operators
+notice, it is listed in [docs/differences.md](docs/differences.md).
 
 What the server cannot protect you from is described in [SECURITY.md](SECURITY.md), which also
 explains how to report a vulnerability.
@@ -173,6 +182,18 @@ cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
   --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
+```
+
+A release also publishes the Helm chart as `oci://ghcr.io/janwelker/charts/wardend`. The
+`chart` job of the release workflow packages it with the release version, pins the image digest
+of the same release into its values, and signs the chart with cosign (keyless, same identity as
+the image). It creates no SLSA attestation for the chart. `helm pull oci://ghcr.io/janwelker/charts/wardend --version <version>` prints the `Digest:` to
+use:
+
+```sh
+cosign verify ghcr.io/janwelker/charts/wardend@sha256:<digest> \
+  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Binary archives, the SPDX SBOM and `SHA256SUMS` are attested too:
@@ -191,10 +212,15 @@ make check          # fmt, vet, lint, test, vuln (the PR gate without Docker)
 make test           # unit tests, race detector, shuffled, coverage
 make fuzz           # every Fuzz* target for 20s each (FUZZTIME=1m to change)
 make hadolint       # lint the Dockerfile (needs hadolint)
+make chart          # Helm chart: lint, kubeconform, helm-unittest, README check
+make chart-docs     # regenerate charts/wardend/README.md after editing values.yaml
+make chart-e2e      # install on a kind cluster with a local image, then helm test (needs docker and kind)
 ```
 
-CI runs the same targets, plus an end-to-end job that registers an account and drives a
-container with the official Bitwarden CLI. See `CLAUDE.md` for the code layout and conventions.
+`make chart` needs helm with the unittest plugin, helm-docs and kubeconform; `make chart-e2e`
+also needs docker and kind. CI runs the same targets (the `chart` and `chart-e2e` jobs among
+them), plus an end-to-end job that registers an account and drives a container with the
+official Bitwarden CLI. See `CLAUDE.md` for the code layout and conventions.
 
 ## Upstream tracking
 

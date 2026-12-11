@@ -6,8 +6,6 @@
 // Hooks.SetTwoFactor.
 //
 // Not implemented, by design:
-//   - Duo (types 2 and 6): needs a Duo account and outbound OIDC calls; it is
-//     always reported as unavailable.
 //   - The U2F-to-WebAuthn migration and the U2F appid extension.
 //
 // Setup flows follow the current official API: a "get-*" call verifies the
@@ -84,6 +82,11 @@ type settings struct {
 	emailTokenSize  int
 	incompleteAfter time.Duration // 0 disables incomplete-2FA mails
 	totpSteps       int64         // accepted time steps before/after the current one
+
+	// Persistent second-factor lockout (see lockout in login.go).
+	lockoutThreshold int
+	lockoutBase      time.Duration
+	lockoutMax       time.Duration
 }
 
 func loadSettings(cfg *config.Config) (settings, error) {
@@ -97,10 +100,16 @@ func loadSettings(cfg *config.Config) (settings, error) {
 		emailTokenSize: r.Int("WARDEND_EMAIL_2FA_TOKEN_SIZE", 6, 6, 20),
 		incompleteAfter: time.Duration(r.Int("WARDEND_INCOMPLETE_2FA_TIME_LIMIT_MINUTES", 3, 0, 24*60)) *
 			time.Minute,
-		totpSteps: 1,
+		totpSteps:        1,
+		lockoutThreshold: r.Int("WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD", 5, 3, 1000),
+		lockoutBase:      r.Duration("WARDEND_TWO_FACTOR_LOCKOUT_BASE", 15*time.Minute, time.Minute, 30*24*time.Hour),
+		lockoutMax:       r.Duration("WARDEND_TWO_FACTOR_LOCKOUT_MAX", 24*time.Hour, time.Minute, 365*24*time.Hour),
 	}
 	if r.Bool("WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT", false) {
 		s.totpSteps = 0
+	}
+	if s.lockoutMax < s.lockoutBase {
+		r.Fail("WARDEND_TWO_FACTOR_LOCKOUT_MAX", "must be at least WARDEND_TWO_FACTOR_LOCKOUT_BASE (%s), got %s", s.lockoutBase, s.lockoutMax)
 	}
 	return s, r.Err()
 }
@@ -111,6 +120,7 @@ type handler struct {
 	s     settings
 	wa2fa *webauthn.WebAuthn // nil when the domain cannot be a WebAuthn RP
 	waPK  *webauthn.WebAuthn // passkey login (also accepts browser extension origins)
+	duo   *duoService
 
 	lastIssued atomic.Int64 // see issuedAt
 }
@@ -129,6 +139,9 @@ func newHandler(d *app.Deps) (*handler, error) {
 		// disables WebAuthn, the server still starts.
 		d.Log.Warn("webauthn disabled: domain is not a valid relying party", "err", err)
 		h.wa2fa, h.waPK = nil, nil
+	}
+	if h.duo, err = newDuo(d.Config); err != nil {
+		return nil, err
 	}
 	return h, nil
 }
@@ -168,6 +181,11 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("DELETE /api/two-factor/email", h.disableEmail)
 	tf.Handle("POST /api/two-factor/send-email-login", h.sendEmailLogin)
 
+	a.Handle("POST /api/two-factor/get-duo", h.getDuo)
+	a.Handle("POST /api/two-factor/duo", h.activateDuo)
+	a.Handle("PUT /api/two-factor/duo", h.activateDuo)
+	a.Handle("DELETE /api/two-factor/duo", h.deleteDuo)
+
 	a.Handle("POST /api/two-factor/get-webauthn", h.getWebAuthn)
 	a.Handle("POST /api/two-factor/get-webauthn-challenge", h.webAuthnChallenge)
 	a.Handle("POST /api/two-factor/webauthn", h.activateWebAuthn)
@@ -190,6 +208,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	d.Hooks.SetProtectedAction(protectedAction{h: h})
 	d.Hooks.RegisterGrant("webauthn", h.webAuthnGrant)
 	d.Jobs.Every("twofactor-incomplete-logins", time.Minute, h.notifyIncomplete)
+	d.Jobs.Every("twofactor-duo-contexts", 5*time.Minute, h.purgeDuoContexts)
 	return nil
 }
 
@@ -259,6 +278,7 @@ func (h *handler) verifySecret(ctx context.Context, u *model.User, sd secretData
 	if !ok {
 		return httpx.BadRequest(msgVerifyFailed)
 	}
+	h.d.Limits.TwoFactor.Refund("secret:" + u.ID) // only failures count against the budget
 	return nil
 }
 
@@ -302,7 +322,7 @@ func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) error {
 	}
 	data := []any{}
 	for _, t := range tfs {
-		if !h.usable(t.Type) {
+		if !h.usableRow(t) {
 			continue
 		}
 		p := map[string]any{"enabled": t.Enabled, "type": t.Type, "object": "twoFactorProvider"}

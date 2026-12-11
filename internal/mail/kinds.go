@@ -118,6 +118,22 @@ func (m *Mailer) SendNewDeviceLoggedIn(_ context.Context, to, ip string, at time
 	})
 }
 
+func (m *Mailer) SendAuthRequestLogin(_ context.Context, to, ip string, at time.Time, name string, typ int, approver string, approverType int) error {
+	details := deviceDetails(ip, at, name, typ)
+	if approver != "" || approverType >= 0 {
+		details = append(details, detail{"Approved by:", cleanText(approver) + " (" + model.DeviceTypeName(approverType) + ")"})
+	}
+	return m.enqueue("AuthRequestLogin", to, content{
+		Subject: "A device was approved to log in", Title: "Device logged in with approval",
+		Paras: []string{"A device logged in to your account without the master password, after another of your " +
+			"logged-in devices approved its login request (log in with device)."},
+		Details: details,
+		Footer: "If you did not approve this, someone may be using one of your sessions. Change your master password " +
+			"and deauthorize your sessions in the web vault under Settings, My account.",
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
 func (m *Mailer) SendTwoFactorEmail(_ context.Context, to, token string) error {
 	return m.enqueue("TwoFactorEmail", to, content{
 		Subject: "Your login verification code", Title: "Login verification code",
@@ -219,10 +235,22 @@ func (m *Mailer) SendSingleOrgRemovedFromOrg(_ context.Context, to, org string) 
 	})
 }
 
-func (m *Mailer) SendAdminResetPassword(_ context.Context, to, userName, org string) error {
+func (m *Mailer) SendAdminResetPassword(_ context.Context, to, userName, org string, resetPassword, resetTwoFactor bool) error {
+	who := cleanText(org) + " reset "
+	subject, title := "Your master password was reset", "Master password reset"
+	var paras []string
+	switch {
+	case resetPassword && resetTwoFactor:
+		subject, title = "Your master password and two-step login were reset", "Account recovery"
+		paras = []string{"An administrator of " + who + "the master password and removed two-step login from the account for " + cleanText(userName) + ". Sign in with the new password you were given, change it in your account settings and set up two-step login again."}
+	case resetTwoFactor:
+		subject, title = "Your two-step login was reset", "Two-step login reset"
+		paras = []string{"An administrator of " + who + "two-step login: it was removed from the account for " + cleanText(userName) + ". Sign in with your master password and set up two-step login again in your account settings."}
+	default:
+		paras = []string{"An administrator of " + who + "the master password of the account for " + cleanText(userName) + ". Sign in with the new password you were given and change it in your account settings."}
+	}
 	return m.enqueue("AdminResetPassword", to, content{
-		Subject: "Your master password was reset", Title: "Master password reset",
-		Paras:       []string{"An administrator of " + cleanText(org) + " reset the master password of the account for " + cleanText(userName) + ". Sign in with the new password you were given and change it in your account settings."},
+		Subject: subject, Title: title, Paras: paras,
 		ActionLabel: "Account settings", ActionURL: m.link("settings/account", nil),
 	})
 }

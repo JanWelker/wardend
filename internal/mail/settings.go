@@ -31,6 +31,20 @@ type Settings struct {
 	DrainTimeout       time.Duration // bound on flushing the queue at shutdown
 	AcceptInvalidCerts bool          // WARDEND_SMTP_ACCEPT_INVALID_CERTS: disables certificate verification
 
+	// Delivery retries (WARDEND_SMTP_RETRY_*). RetryAttempts counts every
+	// delivery attempt of a mail, the first one included: 1 turns retries
+	// off. Only transient failures are retried (see transient).
+	RetryAttempts int
+	RetryBackoff  time.Duration // wait after the first failure; doubles per attempt
+	RetryMaxAge   time.Duration // no attempt starts later than this after queueing
+
+	// Validity of the mails that carry a code or link, so they are not
+	// delivered after it expired (see maxAge). FromConfig reads them from
+	// the settings that decide the expiry in the other modules.
+	CodeExpiry         time.Duration // WARDEND_EMAIL_2FA_EXPIRATION
+	TokenLifetime      time.Duration // WARDEND_EMAIL_TOKEN_LIFETIME
+	InvitationLifetime time.Duration // WARDEND_INVITATION_LIFETIME
+
 	// TLS optionally supplies the base TLS config (tests inject a root
 	// pool). MinVersion is always forced to at least TLS 1.2.
 	TLS *tls.Config
@@ -51,6 +65,12 @@ func FromConfig(cfg *config.Config) (Settings, error) {
 	s.Workers = r.Int("WARDEND_SMTP_WORKERS", 2, 1, 32)
 	s.DrainTimeout = r.Duration("WARDEND_SMTP_DRAIN_TIMEOUT", 10*time.Second, time.Second, 5*time.Minute)
 	s.AcceptInvalidCerts = r.Bool("WARDEND_SMTP_ACCEPT_INVALID_CERTS", false)
+	s.RetryAttempts = r.Int("WARDEND_SMTP_RETRY_ATTEMPTS", 4, 1, 10)
+	s.RetryBackoff = r.Duration("WARDEND_SMTP_RETRY_BACKOFF", 30*time.Second, time.Second, time.Hour)
+	s.RetryMaxAge = r.Duration("WARDEND_SMTP_RETRY_MAX_AGE", time.Hour, time.Minute, 24*time.Hour)
+	// Same variable and bounds as the twofactor module, which decides the expiry.
+	s.CodeExpiry = r.Duration("WARDEND_EMAIL_2FA_EXPIRATION", 10*time.Minute, time.Minute, 24*time.Hour)
+	s.TokenLifetime, s.InvitationLifetime = cfg.EmailTokenLifetime, cfg.InvitationLifetime
 	if err := r.Err(); err != nil {
 		return s, err
 	}
@@ -92,6 +112,24 @@ func (s *Settings) validate() error {
 	}
 	if s.DrainTimeout <= 0 {
 		s.DrainTimeout = 10 * time.Second
+	}
+	if s.RetryAttempts <= 0 {
+		s.RetryAttempts = 1 // a Settings value that never asked for retries gets none
+	}
+	if s.RetryBackoff <= 0 {
+		s.RetryBackoff = 30 * time.Second
+	}
+	if s.RetryMaxAge <= 0 {
+		s.RetryMaxAge = time.Hour
+	}
+	if s.CodeExpiry <= 0 {
+		s.CodeExpiry = 10 * time.Minute
+	}
+	if s.TokenLifetime <= 0 {
+		s.TokenLifetime = 24 * time.Hour
+	}
+	if s.InvitationLifetime <= 0 {
+		s.InvitationLifetime = 5 * 24 * time.Hour
 	}
 	return nil
 }

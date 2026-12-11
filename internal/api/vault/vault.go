@@ -36,7 +36,10 @@ type handler struct {
 	d                  *app.Deps
 	orgAttachmentLimit int64
 	trashDays          int
-	maxImportBody      int64
+	// pendingAttachmentTTL is how long an announced attachment may wait for
+	// its file before the purge job removes it.
+	pendingAttachmentTTL time.Duration
+	maxImportBody        int64
 	// uploadLocks serialise uploads per attachment (key: file path).
 	uploadLocks keyedMutex
 }
@@ -45,10 +48,11 @@ type handler struct {
 func Register(r *httpx.Router, d *app.Deps) error {
 	cr := config.NewReader(d.Config.Lookup)
 	h := &handler{
-		d:                  d,
-		orgAttachmentLimit: cr.Int64("WARDEND_ORG_ATTACHMENT_LIMIT", 0, 0, 1<<50),
-		trashDays:          cr.Int("WARDEND_TRASH_AUTO_DELETE_DAYS", 0, 0, 36500),
-		maxImportBody:      cr.Int64("WARDEND_MAX_IMPORT_BODY", 64<<20, 64<<10, 1<<30),
+		d:                    d,
+		orgAttachmentLimit:   cr.Int64("WARDEND_ORG_ATTACHMENT_LIMIT", 0, 0, 1<<50),
+		trashDays:            cr.Int("WARDEND_TRASH_AUTO_DELETE_DAYS", 0, 0, 36500),
+		pendingAttachmentTTL: cr.Duration("WARDEND_ATTACHMENT_PENDING_TTL", 24*time.Hour, time.Hour, 30*24*time.Hour),
+		maxImportBody:        cr.Int64("WARDEND_MAX_IMPORT_BODY", 64<<20, 64<<10, 1<<30),
 	}
 	if err := cr.Err(); err != nil {
 		return err
@@ -80,6 +84,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("POST /api/ciphers", h.createCipher)
 	a.Handle("POST /api/ciphers/create", h.createCipherShared(scopeUser))
 	a.Handle("POST /api/ciphers/admin", h.createCipherShared(scopeAdmin))
+	a.Handle("GET /api/organizations/{orgId}/export", h.orgExport)
 	a.Handle("GET /api/ciphers/organization-details", h.orgDetails)
 	a.Handle("GET /api/ciphers/organization-details/assigned", h.orgDetailsAssigned)
 	a.Handle("GET /api/ciphers/{id}", h.getCipher(scopeUser))
@@ -162,6 +167,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	if h.trashDays > 0 {
 		d.Jobs.Every("vault-purge-trash", time.Hour, h.purgeTrash)
 	}
+	d.Jobs.Every("vault-purge-pending-attachments", 15*time.Minute, h.purgePendingAttachments)
 	return nil
 }
 
@@ -439,6 +445,54 @@ func (h *handler) purgeTrash(ctx context.Context) error {
 			return err
 		}
 		h.deleteCipherFiles(c.ID)
+	}
+	return nil
+}
+
+// purgePendingAttachments removes announced attachments whose file did not
+// arrive within the pending TTL (an upload that was abandoned), so they stop
+// counting against the storage quota and showing up in the vault. A row is
+// only deleted while it is still pending, so a file that completes while the
+// job runs is kept.
+func (h *handler) purgePendingAttachments(ctx context.Context) error {
+	stale, err := h.d.Store.ListStalePendingAttachments(ctx, h.d.Now().Add(-h.pendingAttachmentTTL))
+	if err != nil {
+		return err
+	}
+	for _, p := range stale {
+		c, err := h.d.Store.GetCipher(ctx, p.CipherID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return err
+		}
+		var users []string
+		deleted := false
+		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+			var err error
+			if deleted, err = tx.DeletePendingAttachment(ctx, p.ID, p.CipherID); err != nil || !deleted {
+				return err
+			}
+			if users, err = affectedUsers(ctx, tx, c); err != nil {
+				return err
+			}
+			return tx.TouchUsers(ctx, users, h.d.Now())
+		})
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			continue
+		}
+		// A partial file cannot exist (uploads are renamed into place), but
+		// a failed validation may have left one; remove whatever is there.
+		h.removeUpload(attachmentPath(p.CipherID, p.ID), 0)
+		org := ""
+		if c.OrgID != nil {
+			org = *c.OrgID
+		}
+		h.d.Notifier.CipherUpdate(ctx, app.SyncCipherUpdate, c.ID, users, org, nil, h.d.Now(), "")
 	}
 	return nil
 }

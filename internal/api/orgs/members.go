@@ -1148,6 +1148,36 @@ func (h *handler) bulkRevoke(w http.ResponseWriter, r *http.Request) error {
 	return bulk(w, "OrganizationUserBulkResponseModel", ids, func(id string) error { return h.revokeOne(r, id) })
 }
 
+// revokeSelf is what the clients call when a member declines to move their
+// personal items into the organization as the data ownership policy (type 5)
+// demands. Like upstream it works only while that policy is enabled for the
+// caller's organization and applies to them (Owners and Admins are exempt,
+// so the last owner can never lock the organization this way). The caller's
+// own membership is the only one it can touch: there is no id in the request.
+func (h *handler) revokeSelf(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	oc := org(r)
+	m := oc.M
+	p, err := h.orgPolicy(ctx, oc.OrgID, int(app.PolicyPersonalOwnership))
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !confirmed(m) || !p.Enabled || (adminExempt(p.Type) && rank(m.Type) >= rank(model.MembershipAdmin)) {
+		return httpx.BadRequest("User is not eligible for self-revocation. The organization data ownership policy must be enabled and the user must be a confirmed member.")
+	}
+	revoked, err := h.d.Store.RevokeMembership(ctx, m.ID, m.OrgID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !revoked {
+		return httpx.BadRequest("User is already revoked")
+	}
+	h.logEvent(r, app.Event{Type: evOrgUserSelfRevoked, OrgUserID: m.ID})
+	h.touch(ctx, m.UserID)
+	h.notifyOrgKeys(r, m.UserID)
+	return httpx.NoContent(w)
+}
+
 func (h *handler) restoreOne(r *http.Request, id string) error {
 	ctx := r.Context()
 	m, err := h.member(r, id)

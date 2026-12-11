@@ -24,7 +24,8 @@ An empty variable counts as unset, so the default applies.
 
 ### Secrets and `_FILE`
 
-`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD` and `WARDEND_HIBP_API_KEY` also accept a
+`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY` and
+`WARDEND_PUSH_INSTALLATION_KEY` also accept a
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
@@ -80,6 +81,7 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_ORG_EVENTS_ENABLED` | `true` | Record organization audit events. |
 | `WARDEND_EVENTS_DAYS_RETAIN` | `365` | Days to keep audit events; `0` keeps them forever (maximum 36500). |
 | `WARDEND_ORG_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per organization; `0` is unlimited. |
+| `WARDEND_ATTACHMENT_PENDING_TTL` | `24h` | How long an announced attachment may wait for its file (1h to 720h). After that a background job removes it, which frees its share of the storage limit. Attachments that existed before the upgrade count as uploaded. |
 
 ## Vault, sends and attachments
 
@@ -155,13 +157,16 @@ device email, email two-factor, invitations by mail) are unavailable.
 | `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
 | `WARDEND_SMTP_WORKERS` | `2` | Concurrent SMTP sessions (1 to 32). |
 | `WARDEND_SMTP_DRAIN_TIMEOUT` | `10s` | Time allowed to flush the queue at shutdown (1s to 5m). |
+| `WARDEND_SMTP_RETRY_ATTEMPTS` | `4` | Delivery attempts per mail, the first one included (1 to 10; 1 turns retries off). Only transient failures are retried: 4xx replies and network errors. 5xx replies, certificate errors and refusals to send credentials without TLS are final. Bounces are not handled. A retried mail keeps its lane (security-critical or bulk). |
+| `WARDEND_SMTP_RETRY_BACKOFF` | `30s` | Wait after the first failed attempt (1s to 1h); doubles with every further attempt, up to 16 times this value. Mails waiting for a retry are dropped at shutdown. |
+| `WARDEND_SMTP_RETRY_MAX_AGE` | `1h` | No attempt starts later than this after the mail was queued (1m to 24h). Mails that carry a code or link are also limited by its validity and never delivered after it ran out: email 2FA and protected-action codes by `WARDEND_EMAIL_2FA_EXPIRATION`, Send codes by 5 minutes, verification and email-change mails by `WARDEND_EMAIL_TOKEN_LIFETIME`, invitations by `WARDEND_INVITATION_LIFETIME`. |
 | `WARDEND_SMTP_ACCEPT_INVALID_CERTS` | `false` | Skip certificate verification of the SMTP server. Mail and credentials can then be intercepted; the server logs a warning. Do not use outside tests. |
 
 ## Two-factor authentication
 
-Authenticator apps (TOTP), email codes, WebAuthn security keys, recovery codes and
-passkey login are available. YubiKey OTP is available once its API credentials are set.
-Duo is not.
+Authenticator apps (TOTP), email codes, WebAuthn security keys, Duo (Universal Prompt),
+recovery codes and passkey login are available. YubiKey OTP is available once its API
+credentials are set.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -169,10 +174,16 @@ Duo is not.
 | `WARDEND_EMAIL_2FA_EXPIRATION` | `10m` | Validity of an emailed code (1m to 24h). |
 | `WARDEND_EMAIL_2FA_ATTEMPTS` | `3` | Wrong guesses allowed per emailed code (1 to 10). |
 | `WARDEND_EMAIL_2FA_TOKEN_SIZE` | `6` | Digits of an emailed code (6 to 20). |
+| `WARDEND_DUO_IKEY` | empty | Client ID of a Duo "Web SDK" application, used by every user who picks "use the global keys". Users can always enter the keys of their own Duo application instead. Set all three `WARDEND_DUO_*` or none. |
+| `WARDEND_DUO_SKEY` (and `_FILE`) | empty | Client secret of that application. Never shown to users. |
+| `WARDEND_DUO_HOST` | empty | API hostname of that application, `api-XXXXXXXX.duosecurity.com` (an `https://` prefix is accepted, `http` is not). Per-user hosts must match the same pattern. Duo redirects users back to the web vault's `duo-redirect-connector.html`, so the web vault must be served. Only the Universal Prompt is supported, not the legacy iframe prompt. |
 | `WARDEND_INCOMPLETE_2FA_TIME_LIMIT_MINUTES` | `3` | Minutes after which a login that stopped at the two-factor step triggers a warning mail; `0` disables it (maximum 1440). Needs email two-factor to be enabled. |
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
 | `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
+| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Wrong second factors (after a correct password) that lock two-step login for a user (3 to 1000). A recovery code still works while locked. |
+| `WARDEND_TWO_FACTOR_LOCKOUT_BASE` | `15m` | Length of the first lockout; every further lockout without a successful two-step login in between doubles it (1m to 720h). |
+| `WARDEND_TWO_FACTOR_LOCKOUT_MAX` | `24h` | Upper bound for the doubled lockout (1m to 8760h). Must not be shorter than `WARDEND_TWO_FACTOR_LOCKOUT_BASE`. Invalid values stop the server at startup. |
 | `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
 | `WARDEND_YUBICO_SECRET_KEY` (and `_FILE`) | empty | The base64 secret of that API key. Requests and answers are signed with it; unsigned or mismatched answers are refused. |
 | `WARDEND_YUBICO_SERVER` | `https://api.yubico.com/wsapi/2.0/verify` | Verify endpoint of a validation server speaking protocol 2.0, for a self-hosted one. `https` only; the certificate is verified, no proxy and no redirects are used. |
@@ -208,3 +219,30 @@ these paths.
 | `WARDEND_WS_MAX_ANONYMOUS_PER_IP` | `25` | Unauthenticated connections per client IP (1 to 1000). |
 | `WARDEND_WS_SEND_QUEUE` | `64` | Queued frames per connection before a slow client is dropped (1 to 10000). |
 | `WARDEND_WS_REVALIDATE_INTERVAL` | `2m` | How often a connection's access token is rechecked (1s to 1h). |
+
+## Mobile push relay
+
+The official mobile apps get push sync only through Bitwarden's push relay. Get an
+installation id and key at <https://bitwarden.com/host> (choose your data region), then set
+the id and key; push is off until both are set.
+
+Privacy: the relay receives each mobile device's push token, user ids, device ids and event
+metadata (event type, object id, revision date). Vault data (item contents, folder names,
+Send contents) is never sent. The server contacts only the two hosts below, over https with
+certificate verification, and follows no redirects.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_PUSH_INSTALLATION_ID` | empty | Installation id (a UUID). |
+| `WARDEND_PUSH_INSTALLATION_KEY` | empty | Installation key. Secret; also accepts `_FILE`. Never logged. |
+| `WARDEND_PUSH_ENABLED` | on when id and key are set | `false` switches push off while keeping the credentials; `true` demands id and key. |
+| `WARDEND_PUSH_RELAY_URI` | `https://push.bitwarden.com` | Relay. EU region: `https://api.bitwarden.eu`. |
+| `WARDEND_PUSH_IDENTITY_URI` | `https://identity.bitwarden.com` | Identity server that issues the relay token. EU region: `https://identity.bitwarden.eu`. |
+
+Startup fails if only one of id and key is set, if the id is not a UUID, or if a URI is not a
+plain https URL (no credentials, query or fragment). Delivery is best effort and never
+slows or fails a request: events are queued (1024, four workers), dropped with a rate-limited
+warning when the queue is full, retried a few times with backoff on network errors and 5xx
+answers, and drained on shutdown. Mobile apps register their push token with
+`PUT /api/devices/identifier/{id}/token`; devices that already have a token re-register at
+login. Organization ciphers are not pushed (as in vaultwarden).

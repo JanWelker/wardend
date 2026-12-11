@@ -41,7 +41,8 @@ internal/server/        wiring: builds Deps, registers modules, global middlewar
 internal/testutil/      test server (temp db, fake clock, recording mailer) and a Client doing real client crypto
 internal/api/<module>/  HTTP handlers; each exposes Register(r *httpx.Router, d *app.Deps) error
 internal/notify/        websocket hub, /api/auth-requests (module, registered first)
-internal/mail/          SMTP Mailer (module, registered second)
+internal/push/          mobile push relay client: app.Notifier decorator + app.DevicePush (module, registered second)
+internal/mail/          SMTP Mailer (module, registered third)
 ```
 
 API modules: `identity` (token endpoint, prelogin, registration), `accounts` (profile, keys,
@@ -99,7 +100,7 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 ## Writing a module
 
 - **Register.** `func Register(r *httpx.Router, d *app.Deps) error` in `internal/api/<module>/`,
-  already called from `internal/server` (order: notify, mail, identity, accounts, vault, sends,
+  already called from `internal/server` (order: notify, push, mail, identity, accounts, vault, sends,
   orgs, twofactor, emergency, admin, icons, web). Return an error to abort startup, e.g. for bad
   module config read with `config.NewReader(d.Config.Lookup)`. Handlers have the signature
   `func(w, r) error`; return `httpx.BadRequest/NotFound/Forbidden/...` or `httpx.Internal(err)`,

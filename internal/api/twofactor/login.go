@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -48,7 +47,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	var providers []int
 	byType := map[int]*model.TwoFactor{}
 	for _, t := range tfs {
-		if t.Enabled && h.usable(t.Type) {
+		if t.Enabled && h.usableRow(t) {
 			providers = append(providers, t.Type)
 			byType[t.Type] = t
 		}
@@ -73,7 +72,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	if in.Provider != nil {
 		selected = *in.Provider
 	}
-	required := func() error { return h.twoFactorRequired(ctx, u, providers) }
+	required := func() error { return h.twoFactorRequired(ctx, u, providers, in) }
 	if selected != TypeRemember && selected != TypeRecoveryCode && !slices.Contains(providers, selected) {
 		return app.TwoFactorResult{}, required()
 	}
@@ -103,8 +102,8 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 			"Too many requests, try again later.")
 	}
 	// Persistent lockout on top of the in-memory limit: the budget of
-	// guesses is no longer flat over time (lockoutThreshold failures lock
-	// for lockoutBase, doubling up to lockoutMax). This step is only
+	// guesses is no longer flat over time (WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD failures lock
+	// for the base duration, doubling up to the cap). This step is only
 	// reached after the master password (or an approved auth request)
 	// checked out, so nobody without it can lock a user out. A recovery
 	// code (160 bits, not guessable) still works while locked.
@@ -124,6 +123,8 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		ok, err = h.verifyTOTP(ctx, byType[TypeAuthenticator], in.Token)
 	case TypeEmail:
 		ok, err = h.consumeEmailCode(ctx, byType[TypeEmail], in.Token)
+	case TypeDuo:
+		ok, err = h.verifyDuoLogin(ctx, in, byType[TypeDuo])
 	case TypeWebAuthn:
 		ok, err = h.verifyWebAuthnLogin(ctx, u, in.Token)
 	case TypeYubiKey:
@@ -147,7 +148,7 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		h.logEvent(ctx, eventUserFailedLogIn2fa, u, dev.Type)
 		d.Log.Info("2fa login failed", "user", u.ID, "provider", selected, "ip", in.IP.String())
 		now := d.Now()
-		until, err := d.Store.RecordTwoFactorFailure(ctx, u.ID, now, lockoutThreshold, lockoutBase, lockoutMax)
+		until, err := d.Store.RecordTwoFactorFailure(ctx, u.ID, now, h.s.lockoutThreshold, h.s.lockoutBase, h.s.lockoutMax)
 		if err != nil {
 			return app.TwoFactorResult{}, httpx.Internal(err)
 		}
@@ -162,14 +163,9 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	return h.loginDone(ctx, in)
 }
 
-// Persistent 2FA lockout: every lockoutThreshold wrong second factors lock
-// two-step login for lockoutBase, doubled per further lockout, at most
-// lockoutMax; a successful two-step login resets it.
-const (
-	lockoutThreshold = 5
-	lockoutBase      = 15 * time.Minute
-	lockoutMax       = 24 * time.Hour
-)
+// Persistent 2FA lockout: every WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD wrong
+// second factors lock two-step login for the base duration, doubled per
+// further lockout, at most the cap; a successful two-step login resets it.
 
 func (h *handler) loginDone(ctx context.Context, in app.TwoFactorLogin) (app.TwoFactorResult, error) {
 	if err := h.d.Store.DeleteTwoFactorIncomplete(ctx, in.User.ID, in.Device.ID); err != nil {
@@ -210,12 +206,26 @@ func (h *handler) checkRemember(in app.TwoFactorLogin) bool {
 
 // twoFactorRequired builds the "Two factor required." answer with the data
 // each provider needs on the prompt.
-func (h *handler) twoFactorRequired(ctx context.Context, u *model.User, providers []int) error {
+func (h *handler) twoFactorRequired(ctx context.Context, u *model.User, providers []int, in app.TwoFactorLogin) error {
 	p2 := map[string]any{}
 	for _, t := range providers {
 		key := itoa(t)
 		p2[key] = nil
 		switch t {
+		case TypeDuo:
+			prompt, err := h.duoPrompt(ctx, in)
+			if err != nil && len(providers) == 1 {
+				return httpx.Internal(err)
+			}
+			if err != nil {
+				// Duo unreachable or misconfigured: offer the other
+				// providers instead of failing the whole login.
+				h.d.Log.Error("duo prompt failed", "user", u.ID, "err", err)
+				delete(p2, key)
+				providers = slices.DeleteFunc(slices.Clone(providers), func(p int) bool { return p == TypeDuo })
+				continue
+			}
+			p2[key] = prompt
 		case TypeWebAuthn:
 			opts, err := h.webAuthnLoginOptions(ctx, u)
 			if err != nil {

@@ -142,10 +142,13 @@ type Deps struct {
 	// enabled" semantics (Config.MailEnabled) and tests still read the mails.
 	KeepMailer bool
 	Notifier   Notifier
-	Files      Files
-	Limits     *Limiters
-	Hooks      *Hooks
-	Jobs       *Jobs
+	// Push registers mobile devices with the push relay; nil means off
+	// (use PushDevices).
+	Push   DevicePush
+	Files  Files
+	Limits *Limiters
+	Hooks  *Hooks
+	Jobs   *Jobs
 }
 
 // Now returns the current time from the injectable clock.

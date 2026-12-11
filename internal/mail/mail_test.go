@@ -91,6 +91,9 @@ func TestRenderAllKinds(t *testing.T) {
 		{"ChangeEmail", func() error { return m.SendChangeEmail(ctx, "a@example.com", "123456") }, "123456"},
 		{"ChangeEmailExisting", func() error { return m.SendChangeEmailExisting(ctx, "a@example.com", hostile) }, ""},
 		{"NewDeviceLoggedIn", func() error { return m.SendNewDeviceLoggedIn(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "Friday"},
+		{"AuthRequestLogin", func() error {
+			return m.SendAuthRequestLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9, hostile, 14)
+		}, "Approved by"},
 		{"TwoFactorEmail", func() error { return m.SendTwoFactorEmail(ctx, "a@example.com", "654321") }, "654321"},
 		{"IncompleteTwoFactorLogin", func() error { return m.SendIncompleteTwoFactorLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "1.2.3.4"},
 		{"RecoverTwoFactor", func() error { return m.SendRecoverTwoFactor(ctx, "a@example.com", "1.2.3.4", at) }, "1.2.3.4"},
@@ -108,7 +111,7 @@ func TestRenderAllKinds(t *testing.T) {
 		{"OrgInviteConfirmed", func() error { return m.SendOrgInviteConfirmed(ctx, "a@example.com", hostile) }, ""},
 		{"TwoFactorRemovedFromOrg", func() error { return m.SendTwoFactorRemovedFromOrg(ctx, "a@example.com", hostile) }, ""},
 		{"SingleOrgRemovedFromOrg", func() error { return m.SendSingleOrgRemovedFromOrg(ctx, "a@example.com", hostile) }, ""},
-		{"AdminResetPassword", func() error { return m.SendAdminResetPassword(ctx, "a@example.com", hostile, hostile) }, "/#/settings/account"},
+		{"AdminResetPassword", func() error { return m.SendAdminResetPassword(ctx, "a@example.com", hostile, hostile, true, true) }, "/#/settings/account"},
 		{"EmergencyInvite", func() error {
 			return m.SendEmergencyInvite(ctx, "a@example.com", "u", "e1", hostile, hostile, "tok")
 		}, "/#/accept-emergency/?email=a%40example.com&id=e1&name=%3Cscript%3E"},

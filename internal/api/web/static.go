@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -17,12 +19,13 @@ import (
 
 // static serves the web vault directory. A nil fsys means disabled.
 type static struct {
-	fsys fs.FS
-	root *os.Root
+	ancestors string // WARDEND_ALLOWED_IFRAME_ANCESTORS, extra frame-ancestors sources
+	fsys      fs.FS
+	root      *os.Root
 }
 
 func newStatic(d *app.Deps) *static {
-	s := &static{}
+	s := &static{ancestors: d.Config.AllowedIframeAncestors}
 	if !d.Config.WebVaultEnabled {
 		return s
 	}
@@ -38,6 +41,9 @@ func newStatic(d *app.Deps) *static {
 	}
 	return s
 }
+
+// maxConnectorBytes bounds a connector page read for hashing (the shipped ones are under 8 KiB).
+const maxConnectorBytes = 256 << 10
 
 // hashed matches build-fingerprinted asset names (main.0123456789abcdef.js).
 var hashed = regexp.MustCompile(`[.-][0-9a-f]{8,}\.(js|mjs|css|wasm|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|json|map)$`)
@@ -138,11 +144,22 @@ func (s *static) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.Set("Cache-Control", "public, max-age=3600")
 	}
-	if strings.HasSuffix(name, "connector.html") {
-		// Duo/WebAuthn connectors open in popups and iframes of the clients;
-		// as upstream (and Bitwarden) they get no CSP and no X-Frame-Options.
-		h.Del("Content-Security-Policy")
-		h.Del("X-Frame-Options")
+	if isConnector(name) {
+		// Small static pages; read them to hash any inline script.
+		page, err := io.ReadAll(io.LimitReader(f, maxConnectorBytes+1))
+		if err != nil || len(page) > maxConnectorBytes {
+			notFound(w, r)
+			return
+		}
+		csp, xfo := connectorHeaders(name, page, s.ancestors)
+		h.Set("Content-Security-Policy", csp)
+		if xfo != "" {
+			h.Set("X-Frame-Options", xfo)
+		} else {
+			h.Del("X-Frame-Options") // CSP frame-ancestors decides; DENY/SAMEORIGIN would block the clients
+		}
+		http.ServeContent(w, r, name, st.ModTime(), bytes.NewReader(page))
+		return
 	}
 	http.ServeContent(w, r, name, st.ModTime(), rs)
 }

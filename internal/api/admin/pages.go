@@ -164,8 +164,10 @@ func (h *handler) deauth(w http.ResponseWriter, r *http.Request, s *session) err
 }
 
 // unlinkSSO removes a user's SSO identity link (as vaultwarden's admin
-// panel). The identity's next login is treated as a first one; the user's
-// SSO sessions end at their next refresh.
+// panel). The identity's next login is treated as a first one. Unlike
+// vaultwarden, every session of the user ends at once (new security stamp,
+// logout push): access tokens, refresh chains of any method and API key
+// logins must not outlive the link they were obtained through.
 func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) error {
 	u, err := h.userFromPath(r)
 	if err != nil {
@@ -179,6 +181,9 @@ func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) 
 		return httpx.NotFound("The user has no SSO identity.")
 	}
 	h.audit(r, "unlink-sso", u.ID)
+	if err := h.deauthUser(r, u); err != nil {
+		return err
+	}
 	return h.result(w, s, http.StatusOK, "SSO unlinked", "The SSO identity of "+u.Email+" was unlinked.", usersBack)
 }
 

@@ -29,13 +29,19 @@ func TestUnlinkSSO(t *testing.T) {
 	if resp, _ := b.post("/admin/users/"+bob.UserID+"/unlink-sso", csrf, nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unlink of an unlinked user: %d", resp.StatusCode)
 	}
+	pushes := s.LogoutPushes(alice.UserID)
 	if resp, _ := b.post("/admin/users/"+alice.UserID+"/unlink-sso", csrf, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("unlink: %d", resp.StatusCode)
 	}
-	// The session ends at its next refresh.
+	// Every session ends at once: the access token, the refresh chain, and
+	// the clients are told to log out.
+	if st := alice.GetJSON("/api/accounts/profile", nil); st != http.StatusUnauthorized {
+		t.Fatalf("access token after unlink: %d", st)
+	}
 	if st, _ := alice.Refresh(); st != http.StatusBadRequest {
 		t.Fatalf("refresh after unlink: %d", st)
 	}
+	s.RequireLogoutPush(t, alice.UserID, pushes)
 	// Relink: the account has no keys yet (a placeholder), so the identity
 	// links again on its next login.
 	alice.MustSSOLogin()

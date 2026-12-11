@@ -63,8 +63,11 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) error {
 	}
 	gt := f.Get("grant_type")
 	// SSO-only: every first-factor login other than the identity provider is
-	// refused, as vaultwarden: the password grant (which also carries login
-	// with device) and passkey login. The personal API key stays (CLI).
+	// refused: the password grant (which also carries login with device),
+	// passkey login and the personal API key (userAPIKeyLogin). Deliberate
+	// difference from vaultwarden, which keeps the API key: it is a
+	// long-lived credential the provider never sees, so it would outlive a
+	// revocation at the provider and an unlink. The CLI uses `bw login --sso`.
 	if h.d.Config.SSOOnly() && (gt == "password" || gt == "webauthn") {
 		return invalidGrant(msgSSORequired)
 	}
@@ -605,6 +608,9 @@ func (h *handler) clientCredentials(w http.ResponseWriter, r *http.Request, f ht
 func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f httpx.Form) error {
 	ctx := r.Context()
 	d := h.d
+	if d.Config.SSOOnly() {
+		return invalidGrant(msgSSORequired) // see token
+	}
 	if err := requireFields(f, "device_identifier", "device_name", "device_type"); err != nil {
 		return err
 	}

@@ -214,7 +214,7 @@ At the provider, create a confidential OAuth2/OpenID client:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_SSO_ENABLED` | `false` | Offer SSO login. Needs the three variables below; the server does not start without them. |
-| `WARDEND_SSO_ONLY` | `false` | Refuse every other way in: password login, passkey login and login with device (they use the password grant), registration, and the refresh of sessions that started with a password or passkey. Existing passkeys stay listed, new ones cannot be created. Needs `WARDEND_SSO_ENABLED`. |
+| `WARDEND_SSO_ONLY` | `false` | Refuse every other way in: password login, passkey login and login with device (they use the password grant), the personal API key (the CLI logs in with `bw login --sso`), registration, and the refresh of sessions that started with a password or passkey. Existing passkeys stay listed, new ones cannot be created. Needs `WARDEND_SSO_ENABLED`. |
 | `WARDEND_SSO_AUTHORITY` | none | The provider's issuer URL, exactly as the provider announces it in its discovery document, including a trailing slash if it has one (authentik: `https://idp.example.com/application/o/<slug>/`). `https`; `http` only for localhost. Discovery is fetched from `<issuer without trailing slash>/.well-known/openid-configuration` and its `issuer` must match byte for byte. |
 | `WARDEND_SSO_CLIENT_ID` | none | The client id at the provider. |
 | `WARDEND_SSO_CLIENT_SECRET` (and `_FILE`) | none | The client secret. Never logged, never sent to clients. |

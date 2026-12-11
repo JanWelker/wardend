@@ -10,7 +10,7 @@ import (
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
-func multipartWithRevision(t *testing.T, key, last string) (*bytes.Buffer, string) {
+func multipartWithRevision(t *testing.T, key, last string) (body *bytes.Buffer, contentType string) {
 	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)

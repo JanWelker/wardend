@@ -38,7 +38,7 @@ type Limiters struct {
 	Login *httpx.Limiter // password/API-key login attempts, per IP
 	// LoginFailures counts failed logins per (account, client IP) pair, so
 	// an attacker who spends failures on a victim's account only blocks
-	// themselves. Use LoginBlocked/LoginFailed rather than this directly.
+	// themselves. Use LoginAttempt/LoginSucceeded rather than this directly.
 	LoginFailures *httpx.Limiter
 	// LoginAccountFailures is the brute-force backstop: failed logins per
 	// account from every IP together, with a budget far above one IP's
@@ -106,23 +106,35 @@ func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 
 func pairKey(acct string, ip netip.Addr) string { return acct + "|" + httpx.IPKey(ip) }
 
-// LoginBlocked reports whether a first-factor attempt on acct ("acct:"+email
-// or "acct:"+userID) from ip must be refused before any secret is checked:
-// when this (account, IP) pair spent its failure budget, or when the account
-// as a whole hit the global backstop and the request does not come from a
-// device the account already knows (knownDevice).
-func (l *Limiters) LoginBlocked(acct string, ip netip.Addr, knownDevice bool) bool {
-	if l.LoginFailures.Blocked(pairKey(acct, ip)) {
-		return true
+// LoginAttempt charges one first-factor attempt on acct ("acct:"+email or
+// "acct:"+userID) from ip and reports whether it may proceed. Call it before
+// any secret is compared and call LoginSucceeded when the secret was correct,
+// with the same arguments: parallel guesses then all pay before the first
+// comparison, instead of all passing a "blocked?" read first.
+//
+// Two budgets apply. The (account, IP) pair budget only ever blocks the
+// attacker's own address. The account-wide backstop (every IP together, far
+// larger) is skipped for a device the account already knows (knownDevice), so
+// even a large distributed attack cannot lock the owner out of their existing
+// devices.
+func (l *Limiters) LoginAttempt(acct string, ip netip.Addr, knownDevice bool) bool {
+	if !l.LoginFailures.Allow(pairKey(acct, ip)) {
+		return false
 	}
-	return !knownDevice && l.LoginAccountFailures.Blocked(acct)
+	if !knownDevice && !l.LoginAccountFailures.Allow(acct) {
+		l.LoginFailures.Refund(pairKey(acct, ip))
+		return false
+	}
+	return true
 }
 
-// LoginFailed charges one failed first-factor attempt to the pair and to the
-// account backstop.
-func (l *Limiters) LoginFailed(acct string, ip netip.Addr) {
-	l.LoginFailures.Allow(pairKey(acct, ip))
-	l.LoginAccountFailures.Allow(acct)
+// LoginSucceeded gives back what LoginAttempt charged, once the secret turned
+// out to be correct, so honest logins never spend failure budget.
+func (l *Limiters) LoginSucceeded(acct string, ip netip.Addr, knownDevice bool) {
+	l.LoginFailures.Refund(pairKey(acct, ip))
+	if !knownDevice {
+		l.LoginAccountFailures.Refund(acct)
+	}
 }
 
 // Deps is handed to every module's Register.

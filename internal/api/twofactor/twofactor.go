@@ -392,11 +392,10 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	ip, _ := httpx.ClientIP(ctx)
 	// Same failure accounting as the password login: per (account, IP) plus
 	// the account-wide backstop (no device exemption: this form names none).
-	if h.d.Limits.LoginBlocked(acct, ip, false) {
+	if !h.d.Limits.LoginAttempt(acct, ip, false) {
 		return httpx.TooManyRequests()
 	}
 	fail := func() error {
-		h.d.Limits.LoginFailed(acct, ip)
 		return httpx.BadRequest(msg)
 	}
 	u, err := h.d.Store.GetUserByEmail(ctx, email)
@@ -413,6 +412,7 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	if !pwOK || !codeOK {
 		return fail()
 	}
+	h.d.Limits.LoginSucceeded(acct, ip, false)
 	if err := h.recoverUser(ctx, u, model.DeviceUnknownBrowser); err != nil {
 		return err
 	}

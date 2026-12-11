@@ -110,14 +110,12 @@ func TestInviteNewUserWithoutMail(t *testing.T) {
 		t.Fatalf("status %d", m.Status)
 	}
 	// The invitation lets the new user register although signups are closed;
-	// registration accepts the membership.
+	// they then accept with the invite link.
 	nu := e.NewClient("new@example.com")
 	nu.MustRegister()
 	nu.MustLogin()
 	m := e.membership(o, "new@example.com")
-	if m.Status != model.MembershipAccepted {
-		t.Fatalf("status after registration: %d", m.Status)
-	}
+	e.accept(srvOwner, o, nu, m.ID, nil)
 	e.confirm(srvOwner, o, nu, m.ID)
 	// Inviting an existing member again fails.
 	if st := status(srvOwner, "POST", o.path("/users/invite"), map[string]any{"emails": []string{"new@example.com"}, "type": 2}); st != 400 {
@@ -195,7 +193,11 @@ func TestSingleOrgPolicy(t *testing.T) {
 		"collectionName": o.Key.EncryptString("c"), "key": testutil.EncRSA}); st != 400 {
 		t.Errorf("create org under single-org policy: %d", st)
 	}
-	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": 2}); st != 400 {
+	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": 2}); st != 200 {
+		t.Fatalf("invite: %d", st)
+	}
+	id := e.memberID(o2, v.Email)
+	if st := status(v, "POST", o2.path("/users/"+id+"/accept"), map[string]any{"token": e.inviteToken(other, o2, v, id)}); st != 400 {
 		t.Errorf("joining another org under single-org policy: %d", st)
 	}
 }
@@ -514,10 +516,11 @@ func TestDisabling2FARevokesUnderPolicy(t *testing.T) {
 	}
 }
 
-// Without mail the directory import accepts existing accounts at once, so it
-// runs the same join checks as the interactive invite: a member another
-// organization's single-organization policy binds, or one without 2FA under
-// this organization's two-step login policy, is added as Invited instead.
+// The directory import adds existing accounts as Invited, with and without
+// mail, as upstream's import: they join by accepting, and the accept runs the
+// join checks. A member another organization's single-organization policy
+// binds, or one without 2FA under this organization's two-step login
+// policy, cannot accept.
 func TestPublicImportRunsJoinPolicies(t *testing.T) {
 	e := newEnv(t)
 	owner, other := e.NewUser("owner@example.com"), e.NewUser("other@example.com")
@@ -527,10 +530,6 @@ func TestPublicImportRunsJoinPolicies(t *testing.T) {
 		t.Fatalf("enable single org: %d", st)
 	}
 	e.add(owner, o, bound, model.MembershipUser, nil)
-	// The interactive invite is refused for the bound member.
-	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{bound.Email}, "type": 2}); st != http.StatusBadRequest {
-		t.Fatalf("interactive invite under single-org policy: %d", st)
-	}
 	e.enable2FA(other.UserID)
 	if st := status(other, "PUT", o2.path("/policies/0"), map[string]any{"enabled": true}); st != http.StatusOK {
 		t.Fatalf("enable two-step login policy: %d", st)
@@ -555,19 +554,19 @@ func TestPublicImportRunsJoinPolicies(t *testing.T) {
 		t.Fatalf("import: %d", st)
 	}
 	for _, tc := range []struct {
-		email string
-		want  int
-	}{{bound.Email, model.MembershipInvited}, {no2fa.Email, model.MembershipInvited}, {free.Email, model.MembershipAccepted}} {
-		m := e.membership(o2, tc.email)
-		if m.Status != tc.want {
-			t.Errorf("%s: status %d, want %d", tc.email, m.Status, tc.want)
+		u    *testutil.Client
+		want int
+	}{{bound, http.StatusBadRequest}, {no2fa, http.StatusBadRequest}, {free, http.StatusOK}} {
+		m := e.membership(o2, tc.u.Email)
+		if m.Status != model.MembershipInvited {
+			t.Errorf("%s: status %d after import, want invited", tc.u.Email, m.Status)
 		}
 		if m.ExternalID == nil || *m.ExternalID == "" {
-			t.Errorf("%s: external id not kept", tc.email)
+			t.Errorf("%s: external id not kept", tc.u.Email)
 		}
-	}
-	// Re-inviting runs the check again and still refuses.
-	if st := status(other, "POST", o2.path("/users/"+e.memberID(o2, bound.Email)+"/reinvite"), nil); st != http.StatusBadRequest {
-		t.Errorf("reinvite of the bound member: %d", st)
+		tok := e.inviteToken(other, o2, tc.u, m.ID)
+		if st, msg := tc.u.ErrorMessage("POST", o2.path("/users/"+m.ID+"/accept"), map[string]any{"token": tok}); st != tc.want {
+			t.Errorf("%s: accept = %d %s, want %d", tc.u.Email, st, msg, tc.want)
+		}
 	}
 }

@@ -122,6 +122,10 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   (`WHERE uuid=? AND status=? ...`, `users.row_version`). A full-row save in the emergency
   access job once approved a takeover the grantor had just rejected. The same holds for
   memberships (guarded transitions, 409 when the guard misses) and organization keys.
+- A membership becomes Accepted only through `POST .../users/{id}/accept` by the invited user
+  (invitation token, accept-time checks), never on an inviter's, importer's or registration's
+  word, with or without mail. Without mail the inviter hands the link over (`invite_link.go`).
+  Policies apply from Accepted on, so any new join path (SSO) must run the same checks.
 - Writes of a user's own vault data (ciphers, folders, Sends) call `Store.RequireStamp` inside
   their transaction, so a write from before a key rotation answers 401.
 - Encrypted values are validated on every write with `crypto.ValidEncString` (`accounts.ValidEncString`

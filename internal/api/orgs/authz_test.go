@@ -283,10 +283,15 @@ func TestCollectionAccess(t *testing.T) {
 	e.add(owner, o, mgr, model.MembershipCustom, nil)
 	userID := e.add(owner, o, user, model.MembershipUser, nil)
 	mgrID := e.memberID(o, mgr.Email)
-	mine := e.newCollection(owner, o, []map[string]any{{"id": mgrID, "manage": false}, {"id": userID, "readOnly": true}})
+	mine := e.newCollection(owner, o, []map[string]any{{"id": mgrID, "manage": true}, {"id": userID, "readOnly": true}})
 	other := e.newCollection(owner, o, nil)
+	editOnly := e.newCollection(owner, o, []map[string]any{{"id": mgrID, "manage": false}})
 
-	// The manager edits assigned collections only.
+	// The manager (a legacy Manager: custom roles are off) edits the
+	// collections it has the manage option on only; "can edit" is not enough.
+	if st := status(mgr, "GET", o.path("/collections/"+editOnly+"/details"), nil); st != 404 {
+		t.Errorf("manager reading a can-edit collection: %d", st)
+	}
 	if st := status(mgr, "GET", o.path("/collections/"+mine+"/details"), nil); st != 200 {
 		t.Errorf("manager reading assigned: %d", st)
 	}

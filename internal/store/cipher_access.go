@@ -188,20 +188,16 @@ func (a *MemberAccess) Assigned(colID string) (AccessFlags, bool) {
 }
 
 // ExplicitManage: the manage option on the shared collection, directly or
-// through a group (upstream find_explicitly_manageable_by_user). An own
-// assignment without manage overrides the groups' manage option, except for
-// Managers. Neither the role nor access_all count here, and My Items
-// collections never do.
+// through a group. An own assignment overrides the groups' assignments, for
+// every role, like bitwarden/server's UserCollectionDetails (group rows only
+// count where the member has no own row). Neither the role nor access_all
+// count here, and My Items collections never do.
 func (a *MemberAccess) ExplicitManage(colID string) bool {
 	if !a.ok() || a.MyItems[colID] {
 		return false
 	}
-	d, direct := a.Direct[colID]
-	if direct && d.Manage {
-		return true
-	}
-	if direct && a.Member.Type != model.MembershipManager {
-		return false
+	if d, direct := a.Direct[colID]; direct {
+		return d.Manage
 	}
 	for _, g := range a.Groups[colID] {
 		if g.Manage {
@@ -277,8 +273,8 @@ func (a *MemberAccess) InVault(col *model.Collection) bool {
 // DetailsAccess is the access the clients are told about in a collection's
 // details (upstream to_json_details): full access by role or access_all
 // has no restrictions and manages for Owners, Admins and Managers; else the
-// effective assignment, which a Manager manages when it has full read/write
-// access; else no restrictions and no manage.
+// effective assignment with its own manage option (for every role: full
+// read/write access is not manage); else no restrictions and no manage.
 func (a *MemberAccess) DetailsAccess(col *model.Collection) AccessFlags {
 	if !a.ok() || col == nil || col.OrgID != a.Member.OrgID {
 		return AccessFlags{ReadOnly: true, HidePasswords: true}
@@ -294,9 +290,6 @@ func (a *MemberAccess) DetailsAccess(col *model.Collection) AccessFlags {
 	f, ok := a.Assigned(col.ID)
 	if !ok {
 		return AccessFlags{}
-	}
-	if m.Type == model.MembershipManager && !f.ReadOnly && !f.HidePasswords {
-		f.Manage = true
 	}
 	return f
 }

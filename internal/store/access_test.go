@@ -66,13 +66,13 @@ func TestMemberAccessRules(t *testing.T) {
 		t.Error("other organization's collection in the vault")
 	}
 	// Manage: through the group on gm; on dm the own assignment without
-	// manage wins for a User.
+	// manage wins, for a Manager too (bitwarden/server).
 	if !m.ExplicitManage("gm") || m.ExplicitManage("dm") || m.ExplicitManage("ro") {
 		t.Errorf("explicit manage gm %v dm %v ro %v", m.ExplicitManage("gm"), m.ExplicitManage("dm"), m.ExplicitManage("ro"))
 	}
 	m.Member.Type = model.MembershipManager
-	if !m.ExplicitManage("dm") {
-		t.Error("a Manager's group manage option is overridden by an own assignment")
+	if m.ExplicitManage("dm") {
+		t.Error("a Manager's own assignment without manage is overridden by a group")
 	}
 	m.Member.Type = model.MembershipUser
 

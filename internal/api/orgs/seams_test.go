@@ -263,10 +263,12 @@ func TestReadOnlyAndHidePasswordsAgree(t *testing.T) {
 }
 
 // Manager and manage semantics, shared by the sync details and the
-// admin console: a Manager manages a collection with full read/write
-// access, a User only with the manage option; an own assignment without
-// manage overrides a group's manage option except for Managers (upstream
-// find_explicitly_manageable_by_user).
+// admin console: Managers and Users alike manage a collection only with the
+// manage option; full read/write access ("can edit") is not enough (the
+// rule vaultwarden adopted for GHSA-h4hq-rgvh-wh27 and the one of
+// bitwarden/server). An own assignment without manage overrides a group's
+// manage option for every role, like bitwarden/server's
+// UserCollectionDetails.
 func TestManageSemantics(t *testing.T) {
 	e := newEnv(t)
 	owner := e.NewUser("owner@example.com")
@@ -276,40 +278,102 @@ func TestManageSemantics(t *testing.T) {
 	mid := e.add(owner, o, mgr, model.MembershipManager, nil)
 	uid := e.add(owner, o, user, model.MembershipUser, nil)
 	col := e.newCollection(owner, o, []map[string]any{{"id": mid}, {"id": uid}})
-	managed := e.newCollection(owner, o, []map[string]any{{"id": uid, "manage": true}})
+	managed := e.newCollection(owner, o, []map[string]any{{"id": mid, "manage": true}, {"id": uid, "manage": true}})
 
-	if c := view(t, mgr).collections[col]; c == nil || c["manage"] != true {
-		t.Fatalf("manager's read/write collection not managed: %v", c)
+	mv, uv := view(t, mgr), view(t, user)
+	for name, v := range map[string]vaultView{"manager": mv, "user": uv} {
+		if c := v.collections[col]; c == nil || c["manage"] != false {
+			t.Errorf("%s's read/write collection shown as managed: %v", name, c)
+		}
+		if c := v.collections[managed]; c == nil || c["manage"] != true {
+			t.Errorf("%s's manage collection: %v", name, c)
+		}
 	}
-	uv := view(t, user)
-	if c := uv.collections[col]; c == nil || c["manage"] != false {
-		t.Fatalf("user's read/write collection managed: %v", c)
+	rename := map[string]any{"name": o.Key.EncryptString("renamed"), "users": []any{
+		map[string]any{"id": mid, "manage": true}, map[string]any{"id": uid, "manage": true}}, "groups": []any{}}
+	for name, c := range map[string]*testutil.Client{"manager": mgr, "user": user} {
+		if st := status(c, "GET", o.path("/collections/"+col+"/details"), nil); st != http.StatusNotFound {
+			t.Errorf("%s reads a read/write collection in the admin console: %d", name, st)
+		}
+		if st := status(c, "PUT", o.path("/collections/"+col), rename); st != http.StatusNotFound {
+			t.Errorf("%s edits a read/write collection: %d", name, st)
+		}
+		if st := status(c, "GET", o.path("/collections/"+managed+"/details"), nil); st != http.StatusOK {
+			t.Errorf("%s reads a managed collection: %d", name, st)
+		}
 	}
-	if c := uv.collections[managed]; c == nil || c["manage"] != true {
-		t.Fatalf("user's manage collection: %v", c)
+	if st := status(mgr, "PUT", o.path("/collections/"+managed), rename); st != http.StatusOK {
+		t.Errorf("manager edits a managed collection: %d", st)
 	}
-	rename := map[string]any{"name": o.Key.EncryptString("renamed"), "users": []any{}, "groups": []any{}}
-	if st := status(mgr, "GET", o.path("/collections/"+col+"/details"), nil); st != http.StatusOK {
-		t.Errorf("manager reads managed collection: %d", st)
-	}
-	if st := status(user, "GET", o.path("/collections/"+col+"/details"), nil); st == http.StatusOK {
-		t.Errorf("user reads unmanaged collection in the admin console")
-	}
-	if st := status(user, "GET", o.path("/collections/"+managed+"/details"), nil); st != http.StatusOK {
-		t.Errorf("user reads managed collection: %d", st)
+	// Collection deletion is limited (limitCollectionDeletion): the manage
+	// option is no permission to delete, for a Manager either.
+	if st := status(mgr, "DELETE", o.path("/collections/"+managed), nil); st != http.StatusNotFound {
+		t.Errorf("manager deletes a managed collection: %d", st)
 	}
 
-	// A group with manage on col: the user's own assignment without manage
-	// wins, the manager's does not.
+	// A group with manage on col: the own assignment without manage wins.
 	var g map[string]any
 	owner.MustPostJSON(o.path("/groups"), map[string]any{"name": "g",
 		"collections": []any{map[string]any{"id": col, "manage": true}}, "users": []string{mid, uid}}, &g)
-	if st := status(user, "PUT", o.path("/collections/"+col), rename); st/100 == 2 {
-		t.Errorf("user's own non-manage assignment overridden by a group: %d", st)
+	for name, c := range map[string]*testutil.Client{"manager": mgr, "user": user} {
+		if st := status(c, "PUT", o.path("/collections/"+col), rename); st/100 == 2 {
+			t.Errorf("%s's own non-manage assignment overridden by a group: %d", name, st)
+		}
 	}
-	if st := status(mgr, "PUT", o.path("/collections/"+col), map[string]any{"name": o.Key.EncryptString("renamed"),
-		"users": []any{map[string]any{"id": mid}, map[string]any{"id": uid}}, "groups": []any{map[string]any{"id": g["id"], "manage": true}}}); st != http.StatusOK {
-		t.Errorf("manager edits managed collection: %d", st)
+	// Without an own assignment the group's manage option counts.
+	owner.MustPutJSON(o.path("/collections/"+col), map[string]any{"name": o.Key.EncryptString("c"),
+		"users": []any{}, "groups": []any{map[string]any{"id": g["id"], "manage": true}}}, nil)
+	if st := status(mgr, "GET", o.path("/collections/"+col+"/details"), nil); st != http.StatusOK {
+		t.Errorf("manager with the group's manage option reads the collection: %d", st)
+	}
+
+	// A Manager with access to all collections is shown Delete any
+	// collection and may delete.
+	e.exec(`UPDATE users_organizations SET access_all=1 WHERE uuid=?`, mid)
+	if st := status(mgr, "DELETE", o.path("/collections/"+managed), nil); st != http.StatusOK {
+		t.Errorf("manager with access to all collections deletes: %d", st)
+	}
+}
+
+// A Manager with only "can edit" (no manage option) on a collection may
+// neither rename it, rewrite its access (PUT, bulk-access) nor delete it.
+func TestManagerWithoutManageOptionCannotManageCollection(t *testing.T) {
+	e := newEnv(t)
+	owner := e.NewUser("owner@example.com")
+	mgr := e.NewUser("mgr@example.com")
+	victim := e.NewUser("victim@example.com")
+	o := e.newOrg(owner)
+	mid := e.add(owner, o, mgr, model.MembershipManager, nil)
+	vid := e.add(owner, o, victim, model.MembershipUser, nil)
+	col := e.newCollection(owner, o, []map[string]any{
+		{"id": mid, "readOnly": false, "hidePasswords": false, "manage": false},
+		{"id": vid, "readOnly": false, "hidePasswords": false, "manage": false},
+	})
+	takeover := []any{map[string]any{"id": mid, "manage": true}}
+	if st := status(mgr, "PUT", o.path("/collections/"+col), map[string]any{"name": o.Key.EncryptString("pwned"),
+		"users": takeover, "groups": []any{}}); st != http.StatusNotFound {
+		t.Errorf("edit collection and access: %d, want 404", st)
+	}
+	if st := status(mgr, "POST", o.path("/collections/bulk-access"), map[string]any{
+		"collectionIds": []string{col}, "users": takeover, "groups": []any{}}); st/100 == 2 {
+		t.Errorf("bulk-access: %d", st)
+	}
+	if st := status(mgr, "DELETE", o.path("/collections/"+col), nil); st != http.StatusNotFound {
+		t.Errorf("delete collection: %d, want 404", st)
+	}
+	if st := status(mgr, "DELETE", o.path("/collections"), map[string]any{"ids": []string{col}}); st/100 == 2 {
+		t.Errorf("bulk delete collection: %d", st)
+	}
+	// Nothing changed: the victim keeps access, the manager did not gain manage.
+	var users []map[string]any
+	owner.MustGetJSON(o.path("/collections/"+col+"/users"), &users)
+	if len(users) != 2 {
+		t.Fatalf("collection access changed: %v", users)
+	}
+	for _, u := range users {
+		if u["manage"] != false {
+			t.Errorf("access changed: %v", u)
+		}
 	}
 }
 

@@ -82,7 +82,8 @@ API modules: `identity` (token endpoint, prelogin, registration), `accounts` (pr
 password/KDF/email change, deletion, API key, devices), `vault` (ciphers, folders, sync,
 attachments, key rotation), `sends`, `orgs` (organizations, collections, groups, policies,
 events), `twofactor` (2FA providers, passkey login), `emergency`, `admin`, `icons`, `web`
-(web vault static files, /api/config, /alive). `accounts` exports `Profile`, `UserDecryption`,
+(web vault static files, /api/config, /alive), `sso` (OpenID Connect login: authorize/callback,
+the `authorization_code` grant, set-password, the provider session at refresh). `accounts` exports `Profile`, `UserDecryption`,
 `AccountKeys`, `PublicKeys`, `DeleteUser`, `CheckPassword`, `CheckPasswordLimited` (use on
 authenticated endpoints: per-user and global hashing caps), `CheckSecret` (password or
 protected-action OTP), `SaveWithNewStamp`; `identity` exports `CompleteLogin`, `LookupDevice` and
@@ -156,7 +157,7 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 ## Writing a module
 
 - **Register.** `func Register(r *httpx.Router, d *app.Deps) error` in `internal/api/<module>/`,
-  already called from `internal/server` (order: notify, push, mail, identity, accounts, vault, sends,
+  already called from `internal/server` (order: notify, push, mail, identity, sso, accounts, vault, sends,
   orgs, twofactor, emergency, admin, icons, web). Return an error to abort startup, e.g. for bad
   module config read with `config.NewReader(d.Config.Lookup)`. Handlers have the signature
   `func(w, r) error`; return `httpx.BadRequest/NotFound/Forbidden/...` or `httpx.Internal(err)`,
@@ -189,6 +190,7 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   `accounts.CheckSecret`), `SetAuthRequests`
   (login with device), `RegisterGrant` (extra grant types on /identity/connect/token; finish
   with `identity.CompleteLogin`), `OnRegistrationAllowed`, `OnAfterRegister`,
+  `SetSSOSessions` (provider session check at the refresh of SSO logins),
   `OnBeforeUserDelete` (runs in the delete transaction; refuse or clean up files),
   `OnAfterEmailChange`, `RegisterSyncSection` (sends/orgs contribute their fields of
   /api/sync), `SetEvents` + `Events().Log` (org audit events). Background work: `d.Jobs.Every(name, interval, fn)`.
@@ -205,7 +207,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   things; options like `testutil.NewServer(t, func(c *config.Config) {...})` change config;
   `testutil.NewServerWith(t, testutil.Options{SkipModules: ...})` leaves modules out to test a
   hook contract with a fake provider. Helpers: `UploadAttachment`, `Multipart`, `srv.Download`,
-  `testutil.TOTP`, `testutil.SendKey`, `srv.RequireLogoutPush`. Every handler gets a cross-user
+  `testutil.TOTP`, `testutil.SendKey`, `srv.RequireLogoutPush`; SSO: `testutil.NewSSOServer(t)` (fake OIDC
+  provider `internal/testutil/fakeoidc` with knobs for each failure), `c.MustSSOLogin()`, `c.MustSetSSOPassword()`. Every handler gets a cross-user
   test. New unauthenticated routes must be added, with a reason, to the allowlist in
   `internal/server/routes_test.go`; every other route must answer 401 without a token.
 

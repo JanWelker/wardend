@@ -457,6 +457,15 @@ func MasterPasswordPolicy(ctx context.Context, d *app.Deps, u *model.User) map[s
 		}
 		return map[string]any{"object": "masterPasswordPolicy"}
 	}
+	// No organization policy: with SSO, WARDEND_SSO_MASTER_PASSWORD_POLICY
+	// (as vaultwarden).
+	if sp := d.Config.SSO.MasterPasswordPolicy; len(p) <= 1 && d.Config.SSO.Enabled && sp != nil {
+		out := map[string]any{"object": "masterPasswordPolicy"}
+		for k, v := range sp {
+			out[k] = v
+		}
+		return out
+	}
 	return p
 }
 

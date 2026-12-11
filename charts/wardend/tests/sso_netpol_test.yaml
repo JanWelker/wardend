@@ -1,0 +1,93 @@
+suite: single sign-on network policy
+templates:
+  - networkpolicy.yaml
+tests:
+  - it: a Cilium policy allows the authority host on 443 by default
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: idp.example.com}
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "443"}
+  - it: a Cilium policy uses the explicit port of the authority
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://idp.example.com:8443/realms/x
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "8443"}
+  - it: a host name ending in digits is not a port
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://keycloak01/realms/x
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: keycloak01}
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "443"}
+  - it: an http authority without a port uses 80
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: http://localhost/realms/x
+      sso.clientId: wardend
+    asserts:
+      - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "80"}
+  - it: a Cilium policy takes the configured SSO names and ranges
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      sso.egress.fqdns:
+        - {pattern: "*.example.com"}
+      sso.egress.cidrs:
+        - {cidr: 192.0.2.0/24}
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchPattern", value: "*.example.com"}
+      - equal: {path: "spec.egress[1].toCIDRSet[0].cidr", value: 192.0.2.0/24}
+  - it: no SSO egress rule while SSO is disabled
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.authority: https://idp.example.com/application/o/wardend/
+    asserts:
+      - notExists: {path: "spec.egress[0]"}
+  - it: a kubernetes policy allows the SSO ranges
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      sso.egress.cidrs:
+        - {cidr: 192.0.2.0/24, ports: [443, 8443]}
+    asserts:
+      - equal: {path: "spec.egress[0].to[0].ipBlock.cidr", value: 192.0.2.0/24}
+      - equal: {path: "spec.egress[0].ports[1].port", value: 8443}
+  - it: a kubernetes policy cannot match SSO host names
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      sso.egress.fqdns: [{name: idp.example.com}]
+    asserts:
+      - failedTemplate:
+          errorPattern: sso.egress.fqdns needs networkPolicy.type cilium

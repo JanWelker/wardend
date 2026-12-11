@@ -27,6 +27,8 @@ Implemented:
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
   Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
   credentials), recovery code. Passkey (WebAuthn) login.
+- Single sign-on through an OpenID Connect provider, optionally as the only way in
+  (`WARDEND_SSO_*`). The master password still decrypts the vault.
 - Emergency access, with a minimum waiting time and notices to the grantor.
 - Admin panel at `/admin` (users with their KDF settings, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
@@ -39,7 +41,8 @@ Implemented:
 
 Not implemented:
 
-- Single sign-on (SSO).
+- Key Connector and trusted-device encryption (SSO without a master password), per-organization
+  SSO configuration (one provider per instance), SCIM provisioning.
 - Databases other than SQLite (no PostgreSQL or MySQL).
 - Editing configuration at runtime from the admin panel. Configuration is environment
   variables only.

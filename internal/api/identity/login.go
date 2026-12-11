@@ -300,9 +300,10 @@ type LoginParams struct {
 	IssueRefresh   bool   // false for API key logins, which re-login instead
 }
 
-// CompleteLogin stores a new device and the 2FA remember token hash, sends
-// the new-device mail, issues the tokens and writes the
-// token response. Grant handlers registered with Hooks.RegisterGrant call it
+// CompleteLogin sends the new-device mail, stores a new device and the 2FA
+// remember token hash (in that order, so a mail that could not be queued
+// under RequireDeviceEmail leaves no device behind), issues the tokens and
+// writes the token response. Grant handlers registered with Hooks.RegisterGrant call it
 // after authenticating the user themselves.
 func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginParams) error {
 	ctx := r.Context()
@@ -311,6 +312,19 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 	if p.TwoFactorToken != "" {
 		h := crypto.HashToken(p.TwoFactorToken)
 		dev.TwoFactorRemember = &h
+	}
+	// The mail goes out before the device row exists: under
+	// RequireDeviceEmail a device whose notification was not accepted must
+	// stay unknown, or the retry of a refused login would find it known and
+	// get tokens without the owner ever hearing of it.
+	if p.DeviceIsNew && d.Config.MailEnabled() {
+		err := d.Mailer.SendNewDeviceLoggedIn(ctx, u.Email, httpx.ClientIPString(ctx), now, dev.Name, dev.Type)
+		if err != nil {
+			d.Log.Error("sending new device email", "err", err)
+			if d.Config.RequireDeviceEmail {
+				return invalidGrant("Could not send login notification email. Please contact your administrator.")
+			}
+		}
 	}
 	if p.DeviceIsNew {
 		if err := d.Store.CreateDevice(ctx, dev); err != nil {
@@ -331,16 +345,6 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 			return httpx.Internal(err)
 		}
 	}
-	if p.DeviceIsNew && d.Config.MailEnabled() {
-		err := d.Mailer.SendNewDeviceLoggedIn(ctx, u.Email, httpx.ClientIPString(ctx), now, dev.Name, dev.Type)
-		if err != nil {
-			d.Log.Error("sending new device email", "err", err)
-			if d.Config.RequireDeviceEmail {
-				return invalidGrant("Could not send login notification email. Please contact your administrator.")
-			}
-		}
-	}
-
 	at, err := d.Auth.IssueAccessToken(u, dev, p.Method, p.ClientID, d.EmailVerified(u), d.Config.AccessTokenLifetime)
 	if err != nil {
 		return httpx.Internal(err)

@@ -220,6 +220,18 @@ type collectionAssignment struct {
 	Manage        bool   `json:"manage"`
 }
 
+// check refuses the combination upstream refuses with 400: a manager can
+// rewrite the collection's access, so manage together with read only or hide
+// passwords would let the member lift both restrictions on themselves. Every
+// path that accepts access selections (collections, bulk access, member
+// invite and edit, groups) calls it.
+func (a collectionAssignment) check() error {
+	if a.Manage && (a.ReadOnly || a.HidePasswords) {
+		return httpx.BadRequest("The Manage property is mutually exclusive and cannot be true while the ReadOnly or HidePasswords properties are also true.")
+	}
+	return nil
+}
+
 type grantReq struct {
 	Type        httpx.NumberOrString       `json:"type"`
 	Collections []collectionAssignment     `json:"collections"`
@@ -346,6 +358,9 @@ func (h *handler) checkGrants(ctx context.Context, r *http.Request, current *mod
 	}
 	seen := map[string]bool{}
 	for _, c := range req.Collections {
+		if err := c.check(); err != nil {
+			return nil, err
+		}
 		col, ok := byID[c.ID]
 		if !ok || col.DefaultUserID != nil {
 			return nil, httpx.BadRequest("Invalid collection")
@@ -912,6 +927,14 @@ func (h *handler) confirmOne(r *http.Request, id, key string) error {
 		return httpx.BadRequest("User in invalid state")
 	}
 	if err := notSelf(r, m, "You cannot confirm yourself"); err != nil {
+		return err
+	}
+	// Confirming hands the member the organization key, so it follows the
+	// same role hierarchy as every other member action: only Owners confirm
+	// Owners, and a Custom member with Manage users only Users and Custom
+	// members. bitwarden/server lets anyone who manages users confirm any
+	// role; vaultwarden restricts it (to Owners for every role but User).
+	if err := h.canManageRole(org(r).M, m.Type); err != nil {
 		return err
 	}
 	m.Status, m.AKey = model.MembershipConfirmed, key

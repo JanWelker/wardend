@@ -112,11 +112,16 @@ func New(s Settings, log *slog.Logger, now func() time.Time) (*Mailer, error) {
 }
 
 // priorityKinds are the mails a user waits for or must not miss: login and
-// protected-action codes, send access codes and login/lockout alerts.
+// protected-action codes, send access codes, login/lockout alerts and the
+// grantor's emergency access notices.
 var priorityKinds = map[string]bool{
 	"TwoFactorEmail": true, "ProtectedActionToken": true, "SendOTP": true,
 	"NewDeviceLoggedIn": true, "AuthRequestLogin": true, "IncompleteTwoFactorLogin": true, "RecoverTwoFactor": true,
 	"TwoFactorLockout": true,
+	// Emergency access steps toward access to the grantor's account: the
+	// grantor must get them in time to reject or delete the contact.
+	"EmergencyAccessNotice": true, "EmergencyInviteAccepted": true, "EmergencyRecoveryInitiated": true,
+	"EmergencyRecoveryReminder": true, "EmergencyRecoveryTimedOut": true,
 }
 
 // worker delivers priority mails first, bulk mails when none is waiting,

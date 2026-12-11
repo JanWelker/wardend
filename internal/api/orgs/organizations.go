@@ -163,13 +163,18 @@ func (h *handler) putOrg(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("The BillingEmail field is not a valid e-mail address.")
 	}
 	o.Name, o.BillingEmail = strings.TrimSpace(req.Name), billing
-	// The key pair can be added once, never replaced: replacing it would cut
-	// off every account recovery key wrapped with the old public key.
-	if req.Keys.valid() && o.PublicKey == nil && o.PrivateKey == nil {
-		o.PrivateKey, o.PublicKey = &req.Keys.EncryptedPrivateKey, &req.Keys.PublicKey
-	}
 	if err := h.d.Store.UpdateOrganization(ctx, o); err != nil {
 		return httpx.Internal(err)
+	}
+	// The key pair can be added once, never replaced; a request for an
+	// organization that already has one leaves it alone.
+	if req.Keys.valid() && o.PublicKey == nil && o.PrivateKey == nil {
+		switch err := h.d.Store.SetOrganizationKeys(ctx, o.ID, req.Keys.EncryptedPrivateKey, req.Keys.PublicKey); {
+		case err == nil:
+			o.PrivateKey, o.PublicKey = &req.Keys.EncryptedPrivateKey, &req.Keys.PublicKey
+		case !errors.Is(err, store.ErrConflict):
+			return httpx.Internal(err)
+		}
 	}
 	h.touchOrg(ctx, o.ID)
 	h.logEvent(r, app.Event{Type: evOrganizationUpdated})
@@ -302,13 +307,15 @@ func (h *handler) postOrgKeys(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if o.PrivateKey != nil && o.PublicKey != nil {
+	// The guard is in the UPDATE; checking the loaded row first would let
+	// parallel requests all pass and the last one replace the key pair.
+	switch err := h.d.Store.SetOrganizationKeys(r.Context(), o.ID, req.EncryptedPrivateKey, req.PublicKey); {
+	case errors.Is(err, store.ErrConflict):
 		return httpx.BadRequest("Organization Keys already exist")
-	}
-	o.PrivateKey, o.PublicKey = &req.EncryptedPrivateKey, &req.PublicKey
-	if err := h.d.Store.UpdateOrganization(r.Context(), o); err != nil {
+	case err != nil:
 		return httpx.Internal(err)
 	}
+	o.PrivateKey, o.PublicKey = &req.EncryptedPrivateKey, &req.PublicKey
 	h.touchOrg(r.Context(), o.ID)
 	return httpx.JSON(w, map[string]any{"object": "organizationKeys", "publicKey": o.PublicKey, "privateKey": o.PrivateKey})
 }

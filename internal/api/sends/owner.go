@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -111,20 +112,37 @@ func (h *handler) enforcePolicy(ctx context.Context, userID string, s *model.Sen
 	return nil
 }
 
+// validEnc reports whether s is a well-formed encrypted string within the
+// limit upstream sets on send fields ([EncryptedString], [EncryptedStringLength]).
+func validEnc(s string) bool { return accounts.ValidEncString(s, maxEncLen) }
+
+// checkEncField requires the optional string m[key] to be an encrypted
+// string. Key casing was normalised by lowerFirstKeysMap.
+func checkEncField(m map[string]any, key, msg string) error {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	if s, isStr := v.(string); !isStr || !validEnc(s) {
+		return httpx.BadRequest(msg)
+	}
+	return nil
+}
+
 // apply copies the request onto s and validates it. create is true for new
 // sends. File data of file sends is handled by the caller.
-func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
+func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
 	now := h.d.Now()
 	if req.Type != s.Type {
 		return httpx.BadRequest("Sends can't change type")
 	}
-	if req.Key == "" || len(req.Key) > maxEncLen {
+	if !validEnc(req.Key) {
 		return httpx.BadRequest("Invalid send key.")
 	}
-	if req.Name == "" || len(req.Name) > maxEncLen {
+	if !validEnc(req.Name) {
 		return httpx.BadRequest("Invalid send name.")
 	}
-	if req.Notes != nil && len(*req.Notes) > maxEncLen {
+	if req.Notes != nil && *req.Notes != "" && !validEnc(*req.Notes) {
 		return httpx.BadRequest("Send notes are too long.")
 	}
 	if req.DeletionDate == nil {
@@ -166,12 +184,18 @@ func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
 			return httpx.BadRequest("Send data not provided")
 		}
 		m = lowerFirstKeysMap(m)
+		if err := checkEncField(m, "text", "Send data not valid."); err != nil {
+			return err
+		}
 		delete(m, "response")
 		b, _ := json.Marshal(m)
 		s.Data = string(b)
 	}
 
-	// Auth type: old clients do not send one.
+	// Auth type: old clients do not send one. On an edit, a body that names
+	// no type and carries neither a password nor emails (old clients never
+	// have the secret to resend) keeps the stored protection; dropping it
+	// takes an explicit authType of none or PUT /sends/{id}/remove-auth.
 	at := authNone
 	switch {
 	case req.AuthType != nil:
@@ -180,12 +204,19 @@ func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
 		at = authPassword
 	case req.Emails != nil && strings.TrimSpace(*req.Emails) != "":
 		at = authEmail
+	case !create:
+		at = s.AuthType
 	}
 	if req.Password != nil && len(*req.Password) > maxEncLen {
 		return httpx.BadRequest("The send password is too long.")
 	}
 	switch at {
 	case authEmail:
+		if !create && s.AuthType == authEmail && s.Emails != nil && *s.Emails != "" &&
+			(req.Emails == nil || strings.TrimSpace(*req.Emails) == "") && (req.Password == nil || *req.Password == "") {
+			// Same restriction, list not resent: keep it as stored.
+			break
+		}
 		if !h.d.Config.MailEnabled() {
 			return httpx.BadRequest("Email are disabled, cannot send verification code")
 		}
@@ -199,6 +230,11 @@ func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
 		}
 		if n == 0 || n > maxEmails {
 			return httpx.BadRequest("A list of email addresses is required.")
+		}
+		for _, e := range strings.Split(list, ",") {
+			if !accounts.ValidEmail(e) {
+				return httpx.BadRequest("The email list contains an address that is not valid.")
+			}
 		}
 		if req.Password != nil && *req.Password != "" {
 			return httpx.BadRequest("A send cannot have both a password and email verification.")
@@ -285,8 +321,14 @@ func (h *handler) createText(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enforcePolicy(ctx, u.ID, s); err != nil {
 		return err
 	}
-	if err := h.d.Store.CreateSend(ctx, s); err != nil {
-		return httpx.Internal(err)
+	err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
+		return tx.CreateSend(ctx, s)
+	})
+	if err != nil {
+		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))
@@ -316,11 +358,17 @@ func (h *handler) update(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enforcePolicy(ctx, s.UserID, s); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateSend(ctx, s); err != nil {
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, auth.User(ctx)); err != nil {
+			return err
+		}
+		return tx.UpdateSend(ctx, s)
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errNotFound
 		}
-		return httpx.Internal(err)
+		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendUpdate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))

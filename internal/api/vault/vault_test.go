@@ -731,7 +731,7 @@ func multipartBody(t *testing.T, key string, data []byte) (body io.Reader, conte
 	if key != "" {
 		mw.WriteField("key", key)
 	}
-	fw, err := mw.CreateFormFile("data", "2.encryptedname")
+	fw, err := mw.CreateFormFile("data", testutil.EncSym)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +837,7 @@ func TestAttachmentLegacyAndLimits(t *testing.T) {
 	if st := upload(t, alice, "/api/ciphers/"+id+"/attachment", "", []byte("a")); is2xx(st) {
 		t.Fatalf("upload without key: %d", st)
 	}
-	if st := alice.PostJSON("/api/ciphers/"+id+"/attachment/v2", map[string]any{"key": "2.a|b|c", "fileName": "2.a|b|c", "fileSize": 50}, nil); is2xx(st) {
+	if st := alice.PostJSON("/api/ciphers/"+id+"/attachment/v2", map[string]any{"key": testutil.EncSym, "fileName": testutil.EncSym, "fileSize": 50}, nil); is2xx(st) {
 		t.Fatalf("v2 announce over the limit: %d", st)
 	}
 	var c map[string]any
@@ -908,16 +908,16 @@ func TestImportOrganization(t *testing.T) {
 		}
 	}
 	path := "/api/ciphers/import-organization?organizationId=" + o.ID
-	if st := outsider.PostJSON(path, body(outsider, []any{map[string]any{"name": "2.a|b|c"}}), nil); is2xx(st) {
+	if st := outsider.PostJSON(path, body(outsider, []any{map[string]any{"name": testutil.EncSym}}), nil); is2xx(st) {
 		t.Fatalf("outsider import: %d", st)
 	}
-	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": "2.a|b|c"}}), nil); is2xx(st) {
+	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": testutil.EncSym}}), nil); is2xx(st) {
 		t.Fatalf("user created collection: %d", st)
 	}
-	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": "2.a|b|c", "id": ro}}), nil); is2xx(st) {
+	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": testutil.EncSym, "id": ro}}), nil); is2xx(st) {
 		t.Fatalf("user imported into read-only collection: %d", st)
 	}
-	if st := owner.PostJSON(path, body(owner, []any{map[string]any{"name": "2.a|b|c"}}), nil); !is2xx(st) {
+	if st := owner.PostJSON(path, body(owner, []any{map[string]any{"name": testutil.EncSym}}), nil); !is2xx(st) {
 		t.Fatalf("owner import: %d", st)
 	}
 	var out struct{ Data []map[string]any }
@@ -1172,7 +1172,7 @@ func TestAttachmentRenewAndAdmin(t *testing.T) {
 	id := orgCipher(t, owner, o.ID, col)
 
 	var a map[string]any
-	owner.MustPostJSON("/api/ciphers/"+id+"/attachment/v2", map[string]any{"key": "2.k", "fileName": "2.f", "fileSize": 4, "adminRequest": true}, &a)
+	owner.MustPostJSON("/api/ciphers/"+id+"/attachment/v2", map[string]any{"key": testutil.EncSym, "fileName": testutil.EncSym, "fileSize": 4, "adminRequest": true}, &a)
 	if a["cipherMiniResponse"] == nil {
 		t.Fatalf("admin request response: %v", a)
 	}

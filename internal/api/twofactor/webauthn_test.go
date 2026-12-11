@@ -145,7 +145,7 @@ func registerPasskey(t *testing.T, srv *testutil.Server, c *testutil.Client, nam
 	var created map[string]any
 	c.MustPostJSON("/api/webauthn", map[string]any{
 		"deviceResponse": k.attest(opt.Options), "name": name, "token": opt.Token, "supportsPrf": true,
-		"encryptedUserKey": "4.abcd", "encryptedPublicKey": "2.a|b|c", "encryptedPrivateKey": "2.d|e|f",
+		"encryptedUserKey": testutil.EncRSA, "encryptedPublicKey": testutil.EncSym, "encryptedPrivateKey": testutil.EncSym,
 	}, &created)
 	if created["object"] != "webauthnCredential" || created["prfStatus"] != float64(0) {
 		t.Fatalf("create: %v", created)
@@ -179,7 +179,7 @@ func TestPasskeyLogin(t *testing.T) {
 	}
 	udo, _ := out["UserDecryptionOptions"].(map[string]any)
 	prf, _ := udo["WebAuthnPrfOption"].(map[string]any)
-	if prf == nil || prf["EncryptedUserKey"] != "4.abcd" {
+	if prf == nil || prf["EncryptedUserKey"] != testutil.EncRSA {
 		t.Fatalf("prf option: %v", udo)
 	}
 	alice.AccessToken = out["access_token"].(string)
@@ -270,7 +270,7 @@ func TestPasskeyUpdatePRF(t *testing.T) {
 		c.MustPostJSON("/api/webauthn/assertion-options", pw(c), &opt)
 		return opt.Options, opt.Token
 	}
-	keys := map[string]any{"encryptedUserKey": "4.new", "encryptedPublicKey": "2.n|e|w", "encryptedPrivateKey": "2.p|r|v"}
+	keys := map[string]any{"encryptedUserKey": testutil.EncRSA2, "encryptedPublicKey": testutil.EncSym2, "encryptedPrivateKey": testutil.EncSym2}
 	// Bob cannot update Alice's passkey even holding her authenticator response.
 	o, tok := assertOpts(bob)
 	body := map[string]any{"deviceResponse": k.assert(o), "token": tok}
@@ -287,7 +287,7 @@ func TestPasskeyUpdatePRF(t *testing.T) {
 	}
 	var list struct{ Data []map[string]any }
 	alice.MustGetJSON("/api/webauthn", &list)
-	if list.Data[0]["encryptedUserKey"] != "4.new" {
+	if list.Data[0]["encryptedUserKey"] != testutil.EncRSA2 {
 		t.Fatalf("not updated: %v", list.Data)
 	}
 }

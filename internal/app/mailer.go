@@ -55,6 +55,9 @@ type Mailer interface {
 	SendEmergencyRecoveryRejected(ctx context.Context, to, grantorName string) error
 	SendEmergencyRecoveryReminder(ctx context.Context, to, granteeName, accessType string, daysLeft int) error
 	SendEmergencyRecoveryTimedOut(ctx context.Context, to, granteeName, accessType string) error
+	// SendEmergencyAccessNotice tells a grantor about a step of one of their
+	// grants that they may not have taken themselves (wardend addition).
+	SendEmergencyAccessNotice(ctx context.Context, to string, n EmergencyNotice) error
 
 	// Sends
 	SendSendOTP(ctx context.Context, to, code string) error
@@ -81,6 +84,30 @@ type OrgInvite struct {
 	// (a private key); the web vault needs it to pick login over signup.
 	ExistingUser bool
 }
+
+// EmergencyNotice is a notice to a grantor about one of their emergency
+// access grants. Every step that moves a grant toward access to the account
+// is mailed to the grantor, whoever took it, so that a stolen access token
+// used to set up a takeover does not go unnoticed (see the emergency module).
+type EmergencyNotice struct {
+	Event      string    // one of the EmergencyNotice* events
+	Contact    string    // the grantee's name or email
+	AccessType string    // "View" or "Takeover"
+	WaitDays   int       // wait time of the grant
+	ActiveFrom time.Time // end of the cooling-off; zero when not relevant
+}
+
+// Events of an EmergencyNotice.
+const (
+	EmergencyNoticeInvited       = "invited"       // a contact was added
+	EmergencyNoticeChanged       = "changed"       // type or wait time changed
+	EmergencyNoticeConfirmed     = "confirmed"     // the contact was confirmed (got the key)
+	EmergencyNoticeApproved      = "approved"      // a request was approved by hand
+	EmergencyNoticeTakeover      = "takeover"      // the contact started the takeover
+	EmergencyNoticePasswordReset = "passwordReset" // the contact set a new master password
+	EmergencyNoticeCancelled     = "cancelled"     // a request was cancelled: security stamp changed
+	EmergencyNoticeUnconfirmed   = "unconfirmed"   // a fresh confirmation was undone: security stamp changed
+)
 
 // SentMail is one recorded mail.
 type SentMail struct {
@@ -233,6 +260,10 @@ func (m *RecordingMailer) SendEmergencyRecoveryRejected(_ context.Context, to, g
 }
 func (m *RecordingMailer) SendEmergencyRecoveryReminder(_ context.Context, to, grantee, typ string, left int) error {
 	return m.rec("EmergencyRecoveryReminder", to, "granteeName", grantee, "accessType", typ, "daysLeft", left)
+}
+func (m *RecordingMailer) SendEmergencyAccessNotice(_ context.Context, to string, n EmergencyNotice) error {
+	return m.rec("EmergencyAccessNotice", to, "event", n.Event, "contact", n.Contact, "accessType", n.AccessType,
+		"waitDays", n.WaitDays, "activeFrom", n.ActiveFrom)
 }
 func (m *RecordingMailer) SendEmergencyRecoveryTimedOut(_ context.Context, to, grantee, typ string) error {
 	return m.rec("EmergencyRecoveryTimedOut", to, "granteeName", grantee, "accessType", typ)

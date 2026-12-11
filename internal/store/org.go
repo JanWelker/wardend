@@ -39,16 +39,33 @@ func (s *Store) ListOrganizations(ctx context.Context) ([]*model.Organization, e
 	return collect(ctx, s, scanOrg, `SELECT `+orgCols+` FROM organizations ORDER BY name`)
 }
 
-// UpdateOrganization writes name, billing email and the key pair. key_id is
-// only written by SetOrganizationKeyID.
+// UpdateOrganization writes name and billing email, nothing else: the key
+// pair is only written by SetOrganizationKeys and key_id by
+// SetOrganizationKeyID, so a stale copy of the row cannot revert them.
 func (s *Store) UpdateOrganization(ctx context.Context, o *model.Organization) error {
-	n, err := s.exec(ctx, `UPDATE organizations SET name=?, billing_email=?, private_key=?, public_key=? WHERE uuid=?`,
-		o.Name, o.BillingEmail, o.PrivateKey, o.PublicKey, o.ID)
+	n, err := s.exec(ctx, `UPDATE organizations SET name=?, billing_email=? WHERE uuid=?`,
+		o.Name, o.BillingEmail, o.ID)
 	if err != nil {
 		return fmt.Errorf("update organization: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// SetOrganizationKeys stores the organization's key pair, once. The guard is
+// part of the UPDATE, so of any number of parallel callers exactly one wins;
+// the others get ErrConflict. A key pair is never replaced: that would cut
+// off every account recovery key wrapped with the old public key.
+func (s *Store) SetOrganizationKeys(ctx context.Context, orgID, privateKey, publicKey string) error {
+	n, err := s.exec(ctx, `UPDATE organizations SET private_key=?, public_key=?
+		WHERE uuid=? AND private_key IS NULL AND public_key IS NULL`, privateKey, publicKey, orgID)
+	if err != nil {
+		return fmt.Errorf("set organization keys: %w", err)
+	}
+	if n == 0 {
+		return ErrConflict
 	}
 	return nil
 }

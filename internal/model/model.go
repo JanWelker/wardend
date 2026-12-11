@@ -403,6 +403,10 @@ type EmergencyAccess struct {
 	LastNotificationAt  *time.Time
 	UpdatedAt           time.Time
 	CreatedAt           time.Time
+	// ArmedAt: confirmed, or type/wait time last changed (cooling-off start).
+	ArmedAt *time.Time
+	// GrantorStamp: the grantor's security stamp at the last step forward.
+	GrantorStamp *string
 }
 
 // AuthRequest is a row of auth_requests (login with device).
@@ -419,9 +423,11 @@ type AuthRequest struct {
 	EncKey                  *string
 	MasterPasswordHash      *string
 	Approved                *bool
-	CreationDate            time.Time
-	ResponseDate            *time.Time
-	AuthenticationDate      *time.Time
+	// UserStamp is the user's security stamp when the request was approved.
+	UserStamp          *string
+	CreationDate       time.Time
+	ResponseDate       *time.Time
+	AuthenticationDate *time.Time
 }
 
 // Event is a row of event.

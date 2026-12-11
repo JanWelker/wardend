@@ -7,6 +7,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/api/orgs"
 	"github.com/JanWelker/wardend/internal/model"
+	"github.com/JanWelker/wardend/internal/testutil"
 )
 
 // interleave runs request in a goroutine, holds it at the hook point just
@@ -44,11 +45,14 @@ func TestEnrollmentDoesNotUndoRevoke(t *testing.T) {
 	owner, adm := e.NewUser("owner@example.com"), e.NewUser("admin@example.com")
 	o := e.newOrg(owner)
 	aid := e.add(owner, o, adm, model.MembershipAdmin, nil)
+	if st := status(owner, "PUT", o.path("/policies/3"), map[string]any{"enabled": true}); st != http.StatusOK {
+		t.Fatalf("enable single org policy: %d", st)
+	}
 	if st := status(owner, "PUT", o.path("/policies/8"), map[string]any{"enabled": true,
 		"data": map[string]any{"autoEnrollEnabled": false}}); st != http.StatusOK {
 		t.Fatalf("enable reset policy: %d", st)
 	}
-	enroll := map[string]any{"resetPasswordKey": "4.abc", "masterPasswordHash": adm.PasswordHash()}
+	enroll := map[string]any{"resetPasswordKey": testutil.EncRSA, "masterPasswordHash": adm.PasswordHash()}
 	st := interleave(t, "reset-password-enrollment", aid,
 		func() int {
 			return status(adm, "PUT", o.path("/users/"+adm.UserID+"/reset-password-enrollment"), enroll)
@@ -76,7 +80,7 @@ func TestEnrollmentDoesNotUndoRevoke(t *testing.T) {
 	if st := status(adm, "PUT", o.path("/users/"+adm.UserID+"/reset-password-enrollment"), enroll); st != http.StatusOK {
 		t.Fatalf("enrolment: %d", st)
 	}
-	if m := e.membership(o, adm.Email); m.ResetPasswordKey == nil || *m.ResetPasswordKey != "4.abc" ||
+	if m := e.membership(o, adm.Email); m.ResetPasswordKey == nil || *m.ResetPasswordKey != testutil.EncRSA ||
 		m.Status != model.MembershipConfirmed {
 		t.Errorf("after enrolment: status %d key %v", m.Status, m.ResetPasswordKey)
 	}

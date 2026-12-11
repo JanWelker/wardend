@@ -99,6 +99,10 @@ func (f *fixture) advance(d time.Duration) {
 	f.bob.MustLogin()
 }
 
+// pastCoolingOff moves the clock past the cooling-off after a confirm, so the
+// grantor may approve by hand.
+func (f *fixture) pastCoolingOff() { f.advance(emergency.DefaultMinDelay) }
+
 func (f *fixture) runJob() {
 	if err := emergency.ApproveExpired(context.Background(), f.srv.Deps); err != nil {
 		f.srv.T.Fatal(err)
@@ -169,7 +173,7 @@ func TestViewFlow(t *testing.T) {
 	if st := f.p(f.bob, "takeover"); st != 400 {
 		t.Fatalf("takeover on view grant: %d", st)
 	}
-	if st := f.bob.PostJSON("/api/emergency-access/"+f.id+"/password", map[string]any{"newMasterPasswordHash": "x", "key": "2.a|b|c"}, nil); st != 400 {
+	if st := f.bob.PostJSON("/api/emergency-access/"+f.id+"/password", map[string]any{"newMasterPasswordHash": "x", "key": testutil.EncSym}, nil); st != 400 {
 		t.Fatalf("password on view grant: %d", st)
 	}
 	if st := f.bob.GetJSON("/api/emergency-access/"+f.id+"/policies", nil); st != 400 {
@@ -191,6 +195,7 @@ func TestTakeoverFlow(t *testing.T) {
 	f := newFixture(t, 1)
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	if st := f.p(f.alice, "approve"); st != 200 {
 		t.Fatalf("approve: %d", st)
 	}
@@ -262,7 +267,7 @@ func TestStateViolations(t *testing.T) {
 	if st := f.p(f.alice, "approve"); st != 400 {
 		t.Fatalf("approve invited: %d", st)
 	}
-	if st := f.alice.PostJSON("/api/emergency-access/"+f.id+"/confirm", map[string]any{"key": "4.abc"}, nil); st != 400 {
+	if st := f.alice.PostJSON("/api/emergency-access/"+f.id+"/confirm", map[string]any{"key": testutil.EncRSA}, nil); st != 400 {
 		t.Fatalf("confirm invited: %d", st)
 	}
 	f.acceptAndConfirm()
@@ -305,6 +310,7 @@ func TestCrossUser(t *testing.T) {
 	f := newFixture(t, 0)
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	f.p(f.alice, "approve")
 	carol := f.srv.NewUser("carol@example.com")
 	base := "/api/emergency-access/" + f.id
@@ -315,7 +321,7 @@ func TestCrossUser(t *testing.T) {
 		{"POST", base + "/takeover"}, {"POST", base + "/password"}, {"GET", base + "/policies"},
 		{"POST", base + "/accept"},
 	} {
-		body := map[string]any{"type": 0, "waitTimeDays": 3, "key": "4.x", "token": "x", "newMasterPasswordHash": "h"}
+		body := map[string]any{"type": 0, "waitTimeDays": 3, "key": testutil.EncRSA, "token": "x", "newMasterPasswordHash": "h"}
 		st := carol.JSON(c.m, c.path, body, nil)
 		if st != 404 && st != 400 {
 			t.Errorf("%s %s by third user: %d", c.m, c.path, st)
@@ -545,6 +551,7 @@ func TestViewAttachment(t *testing.T) {
 	if st := f.p(f.bob, "initiate"); st != 200 {
 		t.Fatalf("initiate: %d", st)
 	}
+	f.pastCoolingOff()
 	if st := f.p(f.alice, "approve"); st != 200 {
 		t.Fatalf("approve: %d", st)
 	}
@@ -598,6 +605,7 @@ func TestViewAttachmentNotForTakeover(t *testing.T) {
 	aid := f.alice.UploadAttachment(c["id"].(string), f.alice.UserKey, "x", []byte("x"))
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	f.p(f.alice, "approve")
 	if st := f.bob.GetJSON("/api/emergency-access/"+f.id+"/"+c["id"].(string)+"/attachment/"+aid, nil); st != 400 {
 		t.Fatalf("takeover grant: %d", st)

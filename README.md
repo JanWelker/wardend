@@ -95,6 +95,21 @@ volumes:
 
 The image has a health check (`wardend healthcheck`, a request to `/alive`).
 
+### Kubernetes (Helm)
+
+A Helm chart is published with every release as a signed OCI artifact. It runs a single pod
+(SQLite needs exactly one) with a persistent volume, restricted Pod Security settings, and
+optional `HTTPRoute`, `Ingress` and network policies. Secrets (admin token, SMTP password) are
+read from a Secret you manage.
+
+```sh
+helm install wardend oci://ghcr.io/janwelker/charts/wardend --version <version> \
+  --namespace wardend --create-namespace \
+  --set domain=https://vault.example.com
+```
+
+Every value is documented in [charts/wardend/README.md](charts/wardend/README.md).
+
 ### Admin token
 
 The admin panel is off until you set `WARDEND_ADMIN_TOKEN` (or `WARDEND_ADMIN_TOKEN_FILE`) to an

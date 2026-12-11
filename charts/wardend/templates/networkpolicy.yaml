@@ -1,0 +1,139 @@
+{{- if eq .Values.networkPolicy.type "kubernetes" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "wardend.fullname" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "wardend.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.egress.enabled }}
+    - Egress
+    {{- end }}
+  # The kubelet's probes come from the node and are always admitted.
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+      {{- with .Values.networkPolicy.ingress.from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+        # The helm test pod.
+        - podSelector:
+            matchLabels:
+              {{- include "wardend.commonSelector" $ | nindent 14 }}
+              app.kubernetes.io/component: test
+      {{- end }}
+  {{- if .Values.networkPolicy.egress.enabled }}
+  egress:
+    {{- if .Values.networkPolicy.egress.allowDns }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.networkPolicy.egress.fqdns }}
+    {{- fail "networkPolicy.egress.fqdns needs networkPolicy.type cilium: a NetworkPolicy cannot match host names; use egress.cidrs" }}
+    {{- end }}
+    {{- range .Values.networkPolicy.egress.cidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr }}
+            {{- with .except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range (.ports | default (list 443)) }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+  {{- end }}
+{{- else if eq .Values.networkPolicy.type "cilium" }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "wardend.fullname" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "wardend.selectorLabels" . | nindent 6 }}
+  ingress:
+    # The node's kubelet probes.
+    - fromEntities:
+        - host
+        - remote-node
+    {{- with .Values.networkPolicy.ingress.entities }}
+    - fromEntities:
+        {{- toYaml . | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    {{- end }}
+    # The helm test pod.
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "wardend.commonSelector" . | nindent 12 }}
+            app.kubernetes.io/component: test
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+  {{- if .Values.networkPolicy.egress.enabled }}
+  egress:
+    {{- if .Values.networkPolicy.egress.allowDns }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- end }}
+    {{- range .Values.networkPolicy.egress.fqdns }}
+    - toFQDNs:
+        {{- if .name }}
+        - matchName: {{ .name | quote }}
+        {{- else }}
+        - matchPattern: {{ required "an egress fqdn needs name or pattern" .pattern | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            {{- range (.ports | default (list 443)) }}
+            - port: {{ . | quote }}
+              protocol: TCP
+            {{- end }}
+    {{- end }}
+    {{- range .Values.networkPolicy.egress.cidrs }}
+    - toCIDRSet:
+        - cidr: {{ .cidr }}
+          {{- with .except }}
+          except:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      toPorts:
+        - ports:
+            {{- range (.ports | default (list 443)) }}
+            - port: {{ . | quote }}
+              protocol: TCP
+            {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}

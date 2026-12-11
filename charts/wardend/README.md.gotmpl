@@ -1,0 +1,131 @@
+# wardend Helm chart
+
+{{ template "chart.description" . }}
+
+wardend keeps its SQLite database, attachments, Send files and key material
+(the JWT signing key `rsa_key.pem` and `code.key`) in one data directory. The
+chart therefore runs exactly one pod: a `Deployment` with the `Recreate`
+strategy and a `ReadWriteOnce` volume. Two pods on one database are never
+safe, so there is no `replicas` value and no HorizontalPodAutoscaler.
+
+## Install
+
+The chart is published as a signed OCI artifact next to the image:
+
+```sh
+helm install wardend oci://ghcr.io/janwelker/charts/wardend \
+  --version <version> \
+  --namespace wardend --create-namespace \
+  --set domain=https://vault.example.com
+```
+
+`domain` is the public `https://` URL clients use (`WARDEND_DOMAIN`). The
+server speaks plain HTTP: terminate TLS in front of it with the `httpRoute` or
+`ingress` below, or any proxy that forwards to the Service. Create the first
+account with `config.WARDEND_SIGNUPS_ALLOWED: true`, then turn it off again.
+
+The released chart pins the image of the same release by digest. From a
+checkout of the repository the `appVersion` is a placeholder, so name an image:
+
+```sh
+helm install wardend charts/wardend --set image.tag=<version> --set domain=...
+```
+
+Verify a published chart:
+
+```sh
+cosign verify ghcr.io/janwelker/charts/wardend@<digest> \
+  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Configuration
+
+Every `WARDEND_*` setting of [docs/configuration.md](../../docs/configuration.md)
+goes into `config`, keyed by its full variable name:
+
+```yaml
+domain: https://vault.example.com
+config:
+  WARDEND_SIGNUPS_ALLOWED: false
+  WARDEND_TRUSTED_PROXIES: 10.244.0.0/16
+  WARDEND_SMTP_HOST: smtp.example.com
+  WARDEND_SMTP_FROM: vault@example.com
+```
+
+The chart sets `WARDEND_DOMAIN`, `WARDEND_DATA_DIR` and `WARDEND_LISTEN_ADDR`
+itself, and the secret settings below; naming any of them in `config` fails the
+render. The chart does not know the other settings: the server validates them at
+startup and refuses to start on a bad one.
+
+### Secrets
+
+Secret settings come from a Secret you manage (External Secrets, sealed
+secrets, `kubectl create secret`), never from values. Name it in
+`secrets.existingSecret` and map each setting to the key that holds it:
+
+```yaml
+secrets:
+  existingSecret: wardend-config
+  keys:
+    adminToken: admin-token       # an Argon2id PHC string, see `wardend hash`
+    smtpPassword: smtp-password
+```
+
+The chart mounts only the listed keys, read-only, below `secrets.mountPath`
+and sets the matching `WARDEND_*_FILE` variable, so no secret appears in the
+pod spec or the process environment. The server reads secrets at startup:
+restart the pod after changing the Secret.
+
+### Persistence
+
+`persistence.enabled` (default) creates a PersistentVolumeClaim for `/data`;
+`persistence.existingClaim` uses one you own instead, and the chart creates
+none. With `enabled: false` the data directory is an `emptyDir` and every pod
+restart wipes the vault: for tests only. Back up the volume with snapshots or
+the admin panel's database backup; the database runs in WAL mode, so a file
+copy of the running database is not a backup.
+
+### Exposure
+
+| Setting | What it renders |
+| --- | --- |
+| `httpRoute.enabled` | Gateway API `HTTPRoute` to the Service. Needs `httpRoute.parentRefs`. |
+| `ingress.enabled` | `Ingress`; set `ingress.className`, annotations and `ingress.tls`. |
+
+Both default to the host and path prefix of `domain`. WebSocket
+notifications (`/notifications/hub`, `/notifications/anonymous-hub`) use the
+same route and need no extra rule; make sure the proxy does not cut idle
+upgraded connections early (`httpRoute.timeouts`, or your ingress controller's
+timeout annotations). Set `config.WARDEND_TRUSTED_PROXIES` to the proxy's
+address range, or every client looks like the proxy to the rate limits.
+
+wardend exposes no metrics endpoint, so the chart has no ServiceMonitor.
+`/alive` is the only health endpoint; all three probes use it, below the path
+prefix of `domain` when it has one.
+
+### Network policy
+
+`networkPolicy.type` is `none` (default), `kubernetes` (a plain `NetworkPolicy`)
+or `cilium` (a `CiliumNetworkPolicy`, which can match host names and always
+admits the node's kubelet probes). Ingress is limited to the HTTP port.
+Egress is restricted only with `networkPolicy.egress.enabled`; wardend calls
+out to the SMTP server, icon sites (unless `WARDEND_ICON_SERVICE=none`), the
+push relay, Have I Been Pwned, and Duo or Yubico when configured.
+
+### Pod security
+
+The defaults satisfy the `restricted` Pod Security Standard: uid and gid 65532,
+`runAsNonRoot`, read-only root filesystem (a small `emptyDir` at `/tmp`), all
+capabilities dropped, `RuntimeDefault` seccomp, no privilege escalation and no
+service account token. The data volume is made writable through `fsGroup`.
+
+## Tests
+
+`helm test <release>` starts a pod from the same image that runs
+`wardend healthcheck` against the Service, so it checks the Service, the
+endpoints and `/alive` over the cluster network.
+
+{{ template "chart.requirementsSection" . }}
+
+{{ template "chart.valuesSection" . }}

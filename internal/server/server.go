@@ -20,6 +20,7 @@ import (
 	"github.com/JanWelker/wardend/internal/api/identity"
 	"github.com/JanWelker/wardend/internal/api/orgs"
 	"github.com/JanWelker/wardend/internal/api/sends"
+	"github.com/JanWelker/wardend/internal/api/sso"
 	"github.com/JanWelker/wardend/internal/api/twofactor"
 	"github.com/JanWelker/wardend/internal/api/vault"
 	"github.com/JanWelker/wardend/internal/api/web"
@@ -88,6 +89,7 @@ var modules = []module{
 	{"push", push.Register},
 	{"mail", mail.Register},
 	{"identity", identity.Register},
+	{"sso", sso.Register},
 	{"accounts", accounts.Register},
 	{"vault", vault.Register},
 	{"sends", sends.Register},

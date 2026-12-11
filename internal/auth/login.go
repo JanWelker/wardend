@@ -20,6 +20,7 @@ const (
 	MethodUserAPIKey = "userapikey"
 	MethodOrgAPIKey  = "orgapikey"
 	MethodWebAuthn   = "webauthn"
+	MethodSSO        = "sso" // authorization_code grant (internal/api/sso)
 
 	ScopePassword = "api offline_access" //nolint:gosec // G101: an OAuth scope string, not a credential
 	ScopeAPI      = "api"

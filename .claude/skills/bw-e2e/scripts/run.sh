@@ -10,6 +10,7 @@ cd "$root"
 work="$(mktemp -d)"
 port="${WARDEND_E2E_PORT:-18080}"
 tls_port="${WARDEND_E2E_TLS_PORT:-18443}"
+oidc_port="${WARDEND_E2E_OIDC_PORT:-18090}"
 pids=()
 cleanup() {
   for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done
@@ -24,8 +25,22 @@ CGO_ENABLED=0 go build -o "$work/wardend" ./cmd/wardend
 CGO_ENABLED=0 go build -o "$work/wardend-e2e" ./cmd/wardend-e2e
 CGO_ENABLED=0 go build -o "$work/tlsproxy" ./.claude/skills/bw-e2e/scripts/tlsproxy
 
-step "start wardend on :$port and the TLS proxy on :$tls_port"
+email="e2e@example.invalid"
+
+step "start the fake OIDC provider on :$oidc_port, wardend on :$port and the TLS proxy on :$tls_port"
+"$work/wardend-e2e" fake-oidc --listen "127.0.0.1:$oidc_port" --email "$email" >"$work/oidc.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 50); do
+  if curl -fsS "http://127.0.0.1:$oidc_port/application/o/wardend/.well-known/openid-configuration" >/dev/null 2>&1; then break; fi
+  sleep 0.2
+done
 mkdir -p "$work/data"
+WARDEND_SSO_ENABLED=true \
+WARDEND_SSO_AUTHORITY="http://127.0.0.1:$oidc_port/application/o/wardend/" \
+WARDEND_SSO_CLIENT_ID=wardend \
+WARDEND_SSO_CLIENT_SECRET=fake-client-secret-0123456789abcdef \
+WARDEND_SSO_SCOPES="email profile offline_access" \
+WARDEND_SSO_SIGNUPS_MATCH_EMAIL=true \
 WARDEND_DATA_DIR="$work/data" \
 WARDEND_LISTEN_ADDR="127.0.0.1:$port" \
 WARDEND_DOMAIN="https://127.0.0.1:$tls_port" \
@@ -46,7 +61,6 @@ curl -fsS --cacert "$work/proxy.pem" "https://127.0.0.1:$tls_port/alive" >/dev/n
 
 step "register an account"
 export BW_PASSWORD="e2e-$(head -c 12 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')-Pw1!"
-email="e2e@example.invalid"
 "$work/wardend-e2e" register --server "http://127.0.0.1:$port" --email "$email" --password-env BW_PASSWORD
 
 step "install the pinned CLI"
@@ -84,6 +98,27 @@ BITWARDENCLI_APPDATA_DIR="$work/bw-anon" BW_SESSION='' bw config server "https:/
 
 bw lock >/dev/null
 BW_SESSION="$(bw unlock --passwordenv BW_PASSWORD --raw)"
+[ "$(bw get password "$item_id")" = "s3cret-e2e" ]
+bw logout >/dev/null
+
+step "bw login --sso (fake provider, links to the account by email)"
+# bw opens the web vault hub URL with xdg-open and waits on a localhost
+# listener for the code. The stand-in does what the vault page and a browser do.
+mkdir -p "$work/fakebin"
+cat >"$work/fakebin/xdg-open" <<EOF
+#!/bin/sh
+setsid "$work/wardend-e2e" sso-browser --cacert "$work/proxy.pem" "\$1" >>"$work/browser.log" 2>&1 &
+EOF
+chmod +x "$work/fakebin/xdg-open"
+export BITWARDENCLI_APPDATA_DIR="$work/bw-sso"
+bw config server "https://127.0.0.1:$tls_port" >/dev/null
+if ! PATH="$work/fakebin:$PATH" BW_NOINTERACTION='' timeout 90 "$work/node_modules/.bin/bw" login --sso </dev/null >"$work/sso-login.log" 2>&1; then
+  echo "bw login --sso failed:"; cat "$work/sso-login.log" "$work/browser.log" 2>/dev/null; tail -20 "$work/server.log"; exit 1
+fi
+BW_SESSION="$(bw unlock --passwordenv BW_PASSWORD --raw)"
+export BW_SESSION
+bw sync --force >/dev/null
+[ "$(bw list items | jq length)" = 1 ]
 [ "$(bw get password "$item_id")" = "s3cret-e2e" ]
 bw logout >/dev/null
 

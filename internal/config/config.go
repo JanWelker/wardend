@@ -147,6 +147,9 @@ type Config struct {
 	HTTPBodyReadTimeout time.Duration
 	HTTPIdleTimeout     time.Duration
 	HTTPMaxHeaderBytes  int
+
+	// SSO is OpenID Connect single sign-on (config/sso.go).
+	SSO SSO
 }
 
 // MailEnabled reports whether SMTP is configured.
@@ -322,8 +325,11 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.HTTPIdleTimeout = r.Duration("WARDEND_HTTP_IDLE_TIMEOUT", 2*time.Minute, time.Second, time.Hour)
 	c.HTTPMaxHeaderBytes = r.Int("WARDEND_HTTP_MAX_HEADER_BYTES", 64<<10, 4<<10, 1<<20)
 
+	loadSSO(r, c)
+
 	errs := []error{r.Err()}
 	errs = append(errs, c.validate())
+	errs = append(errs, c.validateSSO()...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}

@@ -289,8 +289,15 @@ func (p *Pusher) acting(ctx context.Context, userID, deviceID string) (pushID, i
 	if deviceID == "" {
 		return nil, nil
 	}
+	// Only a device of the recipient is named: the identifier is a capability
+	// (clear-token, login with device), so it never goes with a message to
+	// another user.
+	dev, err := p.st.GetDevice(ctx, deviceID, userID)
+	if err != nil {
+		return nil, nil
+	}
 	ident = &deviceID
-	if dev, err := p.st.GetDevice(ctx, deviceID, userID); err == nil && dev.PushUUID != nil && *dev.PushUUID != "" {
+	if dev.PushUUID != nil && *dev.PushUUID != "" {
 		pushID = dev.PushUUID
 	}
 	return pushID, ident

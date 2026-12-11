@@ -61,6 +61,25 @@ func (s *Store) GetDevice(ctx context.Context, id, userID string) (*model.Device
 	return scanDevice(s.q.QueryRowContext(ctx, `SELECT `+deviceCols+` FROM devices WHERE uuid=? AND user_uuid=?`, id, userID))
 }
 
+// DeviceOwners returns the ids of the users that have a device with the given
+// client-chosen identifier (normally one; the id is not unique across users).
+func (s *Store) DeviceOwners(ctx context.Context, id string) ([]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT user_uuid FROM devices WHERE uuid=?`, id)
+	if err != nil {
+		return nil, fmt.Errorf("device owners: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // ListDevices returns the user's devices, most recently used first.
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]*model.Device, error) {
 	return collect(ctx, s, scanDevice, `SELECT `+deviceCols+` FROM devices WHERE user_uuid=? ORDER BY updated_at DESC`, userID)

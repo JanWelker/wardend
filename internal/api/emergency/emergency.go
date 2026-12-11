@@ -640,7 +640,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 		if err := h.link(ctx, e, grantee, grantor); err != nil {
 			return err
 		}
-	} else if err := h.d.Store.AddInvitation(ctx, email); err != nil {
+	} else if err := h.d.Store.AddEmergencyInvitation(ctx, email); err != nil {
 		return httpx.Internal(err)
 	}
 	return httpx.NoContent(w)
@@ -683,7 +683,7 @@ func (h *handler) reinvite(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	case h.d.Config.InvitationsAllowed:
-		if err := h.d.Store.AddInvitation(ctx, *e.Email); err != nil {
+		if err := h.d.Store.AddEmergencyInvitation(ctx, *e.Email); err != nil {
 			return httpx.Internal(err)
 		}
 	}

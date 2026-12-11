@@ -649,6 +649,79 @@ func TestSSOOnlySwitchEndsPasswordSessions(t *testing.T) {
 	}
 }
 
+// F5: under SSO-only with match by email off, an account that was never
+// linked cannot log in at all; with match by email on it links on its
+// first SSO login and keeps its vault. The docs and the startup warning
+// say so.
+func TestSSOOnlyLegacyAccountNeedsMatchByEmail(t *testing.T) {
+	for _, match := range []bool{false, true} {
+		s := newSSO(t, func(c *config.Config) { c.SSO.Only = true; c.SSO.SignupsMatchEmail = match })
+		s.Provider.SetUser(user("sub-1", "legacy@example.com"))
+		s.Config.SSO.Only = false
+		legacy := s.NewUser("legacy@example.com") // registered with a password before the switch
+		s.Config.SSO.Only = true
+		if st, _ := legacy.Login(); st != http.StatusBadRequest {
+			t.Fatalf("match %v: password login under SSO-only: %d", match, st)
+		}
+		l := legacy.SSOAuthorize("web")
+		st, out := legacy.SSOToken(legacy.SSOTokenForm(l))
+		if !match {
+			if st != http.StatusBadRequest || errDesc(out) != msgFailed {
+				t.Fatalf("match off: SSO login of an unlinked account: %d %v", st, out)
+			}
+			continue
+		}
+		if st != http.StatusOK || out["Key"] != legacy.ProtectedKey {
+			t.Fatalf("match on: SSO login of an unlinked account: %d %v", st, out)
+		}
+	}
+}
+
+// F7: with SSO signups closed and mail off, an emergency-access invitation
+// (which any user can send to any address) does not let the address sign
+// up through SSO; an admin invitation does.
+func TestEmergencyInvitationDoesNotOpenSSOSignups(t *testing.T) {
+	s := newSSO(t, func(c *config.Config) { c.SSO.SignupsAllowed = false })
+	mallory := s.NewUser("mallory@example.com")
+	if st := mallory.PostJSON("/api/emergency-access/invite",
+		map[string]any{"email": "victim@example.com", "type": 0, "waitTimeDays": 1}, nil); st/100 != 2 {
+		t.Fatalf("emergency invite: %d", st)
+	}
+	if ok, err := s.Deps.Store.HasInvitation(context.Background(), "victim@example.com"); err != nil || !ok {
+		t.Fatalf("no invitation row: %v %v", ok, err)
+	}
+	s.Provider.SetUser(user("sub-v", "victim@example.com"))
+	victim := s.NewClient("victim@example.com")
+	ssoFails(t, victim)
+	// An admin invitation of the same address opens it.
+	if err := s.Deps.Store.AddInvitation(context.Background(), "victim@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	victim.MustSSOLogin()
+}
+
+// N2: the provider's email must be a valid address (it may become the
+// account's email and key salt); one with CR LF or no "@" is refused.
+func TestProviderEmailMustBeValid(t *testing.T) {
+	for _, bad := range []string{"alice@example.com\r\nBcc: x@example.com", "not-an-address", "a b@example.com"} {
+		s := newSSO(t)
+		s.Provider.SetUser(user("sub-1", bad))
+		providerFails(t, s.NewClient("alice@example.com"))
+	}
+}
+
+// F9: the purge of completed logins runs also with SSO off, so rows from
+// before the switch (with sealed provider tokens) do not stay forever.
+func TestSSOAuthPurgedWithSSOOff(t *testing.T) {
+	srv := testutil.NewServer(t)
+	for _, n := range srv.Deps.Jobs.Names() {
+		if n == "sso-auth-purge" {
+			return
+		}
+	}
+	t.Fatalf("no sso-auth-purge job with SSO off: %v", srv.Deps.Jobs.Names())
+}
+
 func TestDisabledSSORefusesEverything(t *testing.T) {
 	srv := testutil.NewServer(t)
 	c := srv.NewClient("alice@example.com")

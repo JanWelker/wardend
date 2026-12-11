@@ -45,6 +45,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
@@ -138,11 +139,16 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		if !c.AuthOnlyNotSession && !contains(c.Scopes, "offline_access") {
 			d.Log.Warn("sso: WARDEND_SSO_SCOPES has no offline_access: without a provider refresh token a session ends when the provider's access token expires (or set WARDEND_SSO_AUTH_ONLY_NOT_SESSION=true)")
 		}
-		d.Jobs.Every("sso-auth-purge", 5*time.Minute, func(ctx context.Context) error {
-			_, err := d.Store.PurgeSSOAuth(ctx, d.Now().Add(-authLifetime))
-			return err
-		})
+		if c.Only && !c.SignupsMatchEmail {
+			d.Log.Warn("sso: WARDEND_SSO_ONLY with WARDEND_SSO_SIGNUPS_MATCH_EMAIL=false: accounts not yet linked to an SSO identity cannot log in at all (their password is refused and their first SSO login is refused); turn match by email on until they have linked")
+		}
 	}
+	// Always, also with SSO off: logins completed before SSO was switched
+	// off hold sealed provider tokens and must not stay forever.
+	d.Jobs.Every("sso-auth-purge", 5*time.Minute, func(ctx context.Context) error {
+		_, err := d.Store.PurgeSSOAuth(ctx, d.Now().Add(-authLifetime))
+		return err
+	})
 	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))
 	unauth.Handle("GET /identity/sso/prevalidate", h.prevalidate)
 	unauth.Handle("GET /identity/connect/authorize", h.authorize)
@@ -438,8 +444,13 @@ func (h *handler) redeemProviderCode(ctx context.Context, p *pendingLogin, state
 		}
 	}
 	email = store.NormalizeEmail(email)
-	if email == "" || len(email) > 256 {
+	if email == "" {
 		return fail("neither the id token nor userinfo carries an email")
+	}
+	// The address may become an account's email (and its key salt): the
+	// same check as wherever else an address enters the system.
+	if !accounts.ValidEmail(email) {
+		return fail("the provider's email is not a valid address")
 	}
 	if name == "" {
 		name = c.Name

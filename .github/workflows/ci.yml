@@ -32,6 +32,27 @@ env:
   # the renovate-docker manager in renovate.json bumps tag and digest together.
   # renovate-docker: depName=caddy
   CADDY_IMAGE: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  # The Helm chart jobs. The chart supports Kubernetes 1.29 and later and is
+  # tested on 1.29: the kind node image, kubectl and the kubeconform schemas
+  # (KUBERNETES_VERSION in the Makefile) stay on that minor; renovate.json
+  # holds the bumps back to it.
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.2
+  # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
+  HELM_UNITTEST_VERSION: v1.3.0
+  # renovate: datasource=github-releases depName=norwoodj/helm-docs
+  HELM_DOCS_VERSION: v1.15.1
+  # renovate: datasource=github-releases depName=yannh/kubeconform
+  KUBECONFORM_VERSION: v0.8.0
+  # CRD schemas (HTTPRoute, CiliumNetworkPolicy) for kubeconform.
+  # renovate: datasource=git-refs depName=https://github.com/datreeio/CRDs-catalog currentValue=main
+  CRDS_CATALOG_REF: 4c8dc296d32b06d15ccde9668ff136c951f4d539
+  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
+  KIND_VERSION: v0.33.0
+  # renovate: datasource=github-releases depName=kubernetes/kubernetes
+  KUBECTL_VERSION: v1.29.15
+  # renovate-kind-node: depName=kindest/node
+  KIND_NODE_IMAGE: kindest/node:v1.29.14@sha256:8703bd94ee24e51b778d5556ae310c6c0fa67d761fae6379c8e0bb480e6fea29
 
 jobs:
   # gofmt and go vet.
@@ -455,3 +476,87 @@ jobs:
           echo "::group::proxy"
           docker logs proxy || true
           echo "::endgroup::"
+
+  # The Helm chart: lint, schema, render every ci/*-values.yaml and validate
+  # it with kubeconform (HTTPRoute and CiliumNetworkPolicy schemas from the
+  # CRDs catalog), the helm-unittest suites, and the generated chart README.
+  # No cluster; the install is tested by chart-e2e.
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install helm-unittest, helm-docs, kubeconform
+        # Each asset is verified against the SHA-256 digest GitHub records.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          fetch() {
+            gh release download "$2" -R "$1" -p "$3" -D "$RUNNER_TEMP" --clobber
+            want="$(gh api "repos/$1/releases/tags/$2" --jq ".assets[] | select(.name == \"$3\") | .digest")"
+            echo "${want#sha256:}  $RUNNER_TEMP/$3" | sha256sum -c --strict -
+          }
+          # Unpacked into the plugin directory: helm 4 would otherwise
+          # require a provenance file the project does not publish.
+          v="${HELM_UNITTEST_VERSION#v}"
+          fetch helm-unittest/helm-unittest "$HELM_UNITTEST_VERSION" "helm-unittest-linux-amd64-${v}.tgz"
+          plugin="$(helm env HELM_PLUGINS)/unittest"
+          mkdir -p "$plugin" && tar -xz -C "$plugin" -f "$RUNNER_TEMP/helm-unittest-linux-amd64-${v}.tgz"
+          v="${HELM_DOCS_VERSION#v}"
+          fetch norwoodj/helm-docs "$HELM_DOCS_VERSION" "helm-docs_${v}_Linux_x86_64.tar.gz"
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/helm-docs_${v}_Linux_x86_64.tar.gz" helm-docs
+          fetch yannh/kubeconform "$KUBECONFORM_VERSION" kubeconform-linux-amd64.tar.gz
+          tar -xz -C "$bin" -f "$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz" kubeconform
+          helm plugin list
+      - run: make chart
+
+  # Installs the chart on a kind cluster with the image built in this run
+  # (loaded into the node, pullPolicy Never) in a namespace that enforces the
+  # restricted Pod Security Standard, then runs `helm test`, replaces the pod
+  # on its volume and enables the admin panel from a Secret.
+  # scripts/chart/e2e.sh has the steps.
+  chart-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: wardend:chart-e2e
+          build-args: |
+            VERSION=chart-e2e
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=ci-amd64
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kind and kubectl
+        # kind is verified against the digest GitHub records, kubectl against
+        # the .sha256 file Kubernetes publishes next to the binary.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
+          gh release download "$KIND_VERSION" -R kubernetes-sigs/kind -p kind-linux-amd64 -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/kubernetes-sigs/kind/releases/tags/$KIND_VERSION" --jq '.assets[] | select(.name == "kind-linux-amd64") | .digest')"
+          echo "${want#sha256:}  $RUNNER_TEMP/kind-linux-amd64" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kind-linux-amd64" "$bin/kind"
+          url="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl" "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kubectl" "$bin/kubectl"
+          kind version
+          kubectl version --client
+      - run: scripts/chart/e2e.sh wardend:chart-e2e

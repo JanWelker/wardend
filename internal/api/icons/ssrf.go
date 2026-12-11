@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -139,17 +140,24 @@ func control(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// checkURL validates one request URL, for the first request and for every
-// redirect hop.
-func checkURL(u *url.URL) error {
+// checkURL validates one request URL, for the first request, every
+// discovered icon URL and every redirect hop. deny (WARDEND_ICON_DENY_REGEX,
+// may be nil) is matched against the normalised host of every one of them, so
+// a page or redirect on an allowed domain cannot send the server to a denied
+// host.
+func checkURL(u *url.URL, deny *regexp.Regexp) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("%w: scheme", errBlockedURL)
 	}
 	if u.User != nil {
 		return fmt.Errorf("%w: userinfo", errBlockedURL)
 	}
-	if _, err := ValidateDomain(u.Hostname()); err != nil {
+	host, err := ValidateDomain(u.Hostname())
+	if err != nil {
 		return fmt.Errorf("%w: host", errBlockedURL)
+	}
+	if deny != nil && deny.MatchString(host) {
+		return fmt.Errorf("%w: denied host", errBlockedURL)
 	}
 	if p := u.Port(); p != "" && p != "80" && p != "443" {
 		return fmt.Errorf("%w: port", errBlockedURL)
@@ -165,7 +173,7 @@ const userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, li
 // newSafeClient builds the only HTTP client the icon fetcher uses: no proxy
 // from the environment, no cookies, dial-time address validation, bounded
 // redirects with per-hop validation, bounded connections and timeouts.
-func newSafeClient(total time.Duration) *http.Client {
+func newSafeClient(total time.Duration, deny *regexp.Regexp) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, Control: control}
 	tr := &http.Transport{
 		Proxy: nil,
@@ -210,7 +218,7 @@ func newSafeClient(total time.Duration) *http.Client {
 			if len(via) > maxRedirects {
 				return fmt.Errorf("%w: too many redirects", errBlockedURL)
 			}
-			return checkURL(req.URL)
+			return checkURL(req.URL, deny)
 		},
 	}
 }

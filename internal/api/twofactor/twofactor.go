@@ -392,13 +392,13 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	ip, _ := httpx.ClientIP(ctx)
 	// Same failure accounting as the password login: per (account, IP) plus
 	// the account-wide backstop (no device exemption: this form names none).
-	if h.d.Limits.LoginBlocked(acct, ip, false) {
+	// The attempt is charged before anything is compared and given back
+	// when both secrets were right.
+	refund, allowed := h.d.Limits.LoginAttempt(acct, ip, false)
+	if !allowed {
 		return httpx.TooManyRequests()
 	}
-	fail := func() error {
-		h.d.Limits.LoginFailed(acct, ip)
-		return httpx.BadRequest(msg)
-	}
+	fail := func() error { return httpx.BadRequest(msg) }
 	u, err := h.d.Store.GetUserByEmail(ctx, email)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !u.HasMasterPassword()) {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
@@ -416,6 +416,7 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	if err := h.recoverUser(ctx, u, model.DeviceUnknownBrowser); err != nil {
 		return err
 	}
+	refund()
 	return httpx.JSON(w, map[string]any{})
 }
 

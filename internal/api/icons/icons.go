@@ -140,7 +140,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	h := &handler{
 		d:       d,
 		s:       st,
-		f:       &fetcher{client: newSafeClient(st.fetchTimeout)},
+		f:       &fetcher{client: newSafeClient(st.fetchTimeout, st.deny), deny: st.deny},
 		sem:     make(chan struct{}, st.maxConc),
 		flights: map[string]*flight{},
 		limiter: httpx.NewLimiter(60, 30, d.Config.RateLimitMaxKeys, d.Clock.Now),

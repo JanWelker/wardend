@@ -61,7 +61,9 @@ func (h *handler) listGroupsImpl(w http.ResponseWriter, r *http.Request, details
 	}
 	var allowed bool
 	if details {
-		allowed = full || h.hasPerm(m, permManageUsers) || h.hasPerm(m, permManageGroups)
+		// Upstream: Manage users or Manage groups; access to all collections
+		// does not show who is in which group.
+		allowed = h.adminOr(m, permManageUsers) || h.adminOr(m, permManageGroups)
 	} else {
 		allowed = full || h.hasPerm(m, permAccessReports) || h.hasPerm(m, permManageResetPassword) ||
 			h.mayAssignCollectionAccess(ctx, m)

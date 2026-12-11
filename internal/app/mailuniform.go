@@ -16,6 +16,9 @@ const (
 	MailKindRegisterVerify = "register-verify"
 	MailKindDeleteRecover  = "delete-recover"
 	MailKindPasswordHint   = "password-hint"
+	// MailKindChangeEmail is used by the authenticated email-change start, for
+	// the token mail and the notice to an existing owner alike.
+	MailKindChangeEmail = "change-email"
 )
 
 // mailAllowed charges one mail of kind to the normalised recipient and to

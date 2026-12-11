@@ -542,10 +542,11 @@ func (h *handler) checkUserAllowed(ctx context.Context, st *store.Store, m *mode
 	return nil
 }
 
+// resetPasswordAutoEnroll: the account recovery policy requires enrolment
+// on accept. It holds with and without mail: every join goes through the
+// accept route, so a member who joins while mail is off is enrolled for the
+// day mail (and with it account recovery) is turned on.
 func (h *handler) resetPasswordAutoEnroll(ctx context.Context, orgID string) (bool, error) {
-	if !h.d.Config.MailEnabled() {
-		return false, nil
-	}
 	p, err := h.d.Store.GetPolicy(ctx, orgID, policyResetPassword)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil

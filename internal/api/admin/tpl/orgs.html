@@ -6,7 +6,7 @@
 {{range .Orgs}}
 <tr>
 <td>{{.Name}}</td><td>{{.BillingEmail}}</td><td><code>{{.ID}}</code></td><td>{{.Members}}</td><td>{{.Collections}}</td><td>{{.Ciphers}}</td><td>{{.Size}}</td>
-<td class="actions"><a class="button danger" href="{{$.Base}}/organizations/{{.ID}}/delete">Delete</a></td>
+<td class="actions"><a class="button" href="{{$.Base}}/organizations/{{.ID}}/invitations">Invitations</a> <a class="button danger" href="{{$.Base}}/organizations/{{.ID}}/delete">Delete</a></td>
 </tr>
 {{else}}
 <tr><td colspan="8">No organizations.</td></tr>

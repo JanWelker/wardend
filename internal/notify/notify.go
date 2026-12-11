@@ -47,6 +47,13 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		// recording no-op by default).
 		hub := NewHub(d.Log, opt, d.Notifier, d.Now)
 		connected = hub.DeviceConnected
+		hub.SetDeviceOwners(func(ctx context.Context, id string) []string {
+			us, err := d.Store.DeviceOwners(ctx, id)
+			if err != nil {
+				d.Log.Warn("notify: resolving device owners", "err", err)
+			}
+			return us
+		})
 		d.Notifier = hub
 		(&wsAPI{d: d, hub: hub}).register(r)
 		d.Jobs.Service("websocket-hub", func(ctx context.Context) {

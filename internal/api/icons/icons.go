@@ -293,6 +293,7 @@ func (h *handler) fetchOnce(ctx context.Context, client, domain, name string) (o
 func (h *handler) fetchAndStore(ctx context.Context, domain, name string) {
 	data, _, err := h.f.download(ctx, domain)
 	if err != nil {
+		// The domain is a site from someone's vault: debug level only.
 		h.d.Log.Debug("icon not found", "domain", domain, "blocked", isBlocked(err))
 		// Misses are cached in memory, including blocked hosts, so repeated
 		// requests for them cost nothing.
@@ -300,7 +301,7 @@ func (h *handler) fetchAndStore(ctx context.Context, domain, name string) {
 		return
 	}
 	if _, err := h.d.Files.Put(ctx, storage.IconCache, name, strings.NewReader(string(data)), maxIconBytes); err != nil {
-		h.d.Log.Warn("saving icon failed", "err", err)
+		h.d.Log.Warn("saving icon failed", "err", httpx.LogErr(err))
 		return
 	}
 	h.enforceBudget()
@@ -358,7 +359,7 @@ func (h *handler) enforceBudget() {
 	defer h.budgetMu.Unlock()
 	files, err := l.List(storage.IconCache)
 	if err != nil {
-		h.d.Log.Warn("listing icon cache failed", "err", err)
+		h.d.Log.Warn("listing icon cache failed", "err", httpx.LogErr(err))
 		return
 	}
 	var total int64
@@ -375,7 +376,7 @@ func (h *handler) enforceBudget() {
 			return
 		}
 		if err := h.d.Files.Delete(storage.IconCache, f.Name); err != nil {
-			h.d.Log.Warn("evicting icon failed", "err", err)
+			h.d.Log.Warn("evicting icon failed", "err", httpx.LogErr(err))
 			continue
 		}
 		total -= f.Size

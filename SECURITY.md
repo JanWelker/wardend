@@ -51,4 +51,9 @@ image (report those to Bitwarden and to `dani-garcia/bw_web_builds`), and
 deployments that run wardend without TLS in front of it or expose it with a
 weakened configuration.
 
+With single sign-on, the identity provider decides who may log in as whom: whoever
+controls it (or an account at it linked to a wardend user) can open that user's
+session. The vault itself stays encrypted with the master password, which the
+provider never sees.
+
 wardend is not affiliated with Bitwarden Inc.

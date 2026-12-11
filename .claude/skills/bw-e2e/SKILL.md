@@ -22,7 +22,9 @@ It builds `wardend`, `wardend-e2e` and a small TLS proxy, starts the server with
 data dir, registers an account, installs the CLI version pinned in `.github/bw-cli/`, and
 runs: config, login, unlock, sync, create folder, create login item, list, get password,
 attachment upload and download (compared byte for byte), text Send created and received
-by a second logged-out client, lock, unlock, logout. It ends with `== PASS` or stops at
+by a second logged-out client, lock, unlock, logout, then `bw login --sso` against a fake OIDC
+provider (`wardend-e2e fake-oidc`; a fake `xdg-open` runs `wardend-e2e sso-browser`, which does
+what the web vault hub page and a browser do), unlock, check the item, logout. It ends with `== PASS` or stops at
 the first failing command. `KEEP=1` keeps the temp dir (server log in `server.log`).
 Ports: `WARDEND_E2E_PORT` (18080), `WARDEND_E2E_TLS_PORT` (18443).
 

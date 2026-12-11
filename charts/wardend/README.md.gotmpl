@@ -85,6 +85,49 @@ and sets the matching `WARDEND_*_FILE` variable, so no secret appears in the
 pod spec or the process environment. The server reads secrets at startup:
 restart the pod after changing the Secret.
 
+### Single sign-on (OpenID Connect)
+
+`sso.enabled` turns on sign-in through an OpenID Connect provider. The chart
+renders the `WARDEND_SSO_*` variables (only those that differ from the server
+default) and takes the client secret from the Secret of `secrets.keys`
+(`ssoClientSecret`, passed as `WARDEND_SSO_CLIENT_SECRET_FILE`).
+`sso.authority`, `sso.clientId` and the secret are required when enabled.
+
+Example with [authentik](https://goauthentik.io/):
+
+1. Create an OAuth2/OpenID provider: client type confidential, redirect URI
+   `https://vault.example.com/identity/connect/oidc-signin` with matching mode
+   strict, a signing key (RS256), and the scopes `email`, `profile` and
+   `offline_access`.
+2. Create an application that uses the provider. Its issuer is
+   `https://idp.example.com/application/o/<slug>/`; keep the trailing slash,
+   the value must match the provider's `iss` exactly.
+3. Store the client secret in your Secret and reference it:
+
+```yaml
+domain: https://vault.example.com
+sso:
+  enabled: true
+  authority: https://idp.example.com/application/o/wardend/
+  clientId: wardend
+  scopes: email profile offline_access
+secrets:
+  existingSecret: wardend-config
+  keys:
+    ssoClientSecret: sso-client-secret
+```
+
+A first SSO login creates an account (`sso.signupsAllowed`). Matching an
+existing account by e-mail address is off by default (`sso.signupsMatchEmail`):
+turn it on only if the provider verifies e-mail addresses. `sso.only: true`
+closes the password login, so make sure an SSO login works first and that
+you can still reach the admin panel.
+
+With `networkPolicy.egress.enabled` the chart also allows egress to the
+provider. The `cilium` type uses the host and port of `sso.authority`, or
+`sso.egress.fqdns`. The `kubernetes` type cannot match names: list the
+provider's addresses in `sso.egress.cidrs`.
+
 ### Persistence
 
 `persistence.enabled` (default) creates a PersistentVolumeClaim for `/data`;

@@ -26,6 +26,7 @@ type Hooks struct {
 	policies     Policies
 	authRequests AuthRequests
 	protected    ProtectedActionVerifier
+	ssoSessions  SSOSessions
 
 	registrationAllowed []func(ctx context.Context, email string, emailVerified bool) (bool, error)
 	afterRegister       []func(ctx context.Context, u *model.User, info RegistrationInfo) error
@@ -46,6 +47,7 @@ func NewHooks() *Hooks {
 		policies:     NoPolicies{},
 		authRequests: NoAuthRequests{},
 		protected:    NoProtectedAction{},
+		ssoSessions:  NoSSOSessions{},
 		events:       NoEvents{},
 	}
 }
@@ -288,6 +290,40 @@ func (h *Hooks) AuthRequests() AuthRequests {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.authRequests
+}
+
+// ---- SSO sessions ----
+
+// ErrSSOUnavailable is returned by SSOSessions.Refresh when the identity
+// provider could not be asked (down, misconfigured): the refresh fails with
+// a 503 and the client keeps its session for a later try.
+var ErrSSOUnavailable = errors.New("identity provider unavailable")
+
+// SSOSessions is implemented by the sso module.
+type SSOSessions interface {
+	// Refresh runs on the refresh_token grant of a chain issued to an SSO
+	// login (auth method "sso"), before new tokens are issued. nil lets the
+	// refresh go on; ErrSSOUnavailable answers 503; any other error ends
+	// the session (invalid_grant).
+	Refresh(ctx context.Context, u *model.User, dev *model.Device) error
+}
+
+// NoSSOSessions is the default: SSO chains are refused (fail closed).
+type NoSSOSessions struct{}
+
+func (NoSSOSessions) isDefault() {}
+func (NoSSOSessions) Refresh(context.Context, *model.User, *model.Device) error {
+	return errors.New("sso is not available")
+}
+
+// SetSSOSessions installs the provider.
+func (h *Hooks) SetSSOSessions(s SSOSessions) { setOnce(h, &h.ssoSessions, s, "SSOSessions") }
+
+// SSOSessions returns the provider.
+func (h *Hooks) SSOSessions() SSOSessions {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.ssoSessions
 }
 
 // ---- User lifecycle (multiple subscribers) ----

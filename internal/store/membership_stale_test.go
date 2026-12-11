@@ -138,7 +138,15 @@ func TestMembershipTransitionsAreGuarded(t *testing.T) {
 		t.Fatalf("row changed by a failed guard: status %d type %d", st, typ)
 	}
 
-	if ok, err := s.RevokeMembership(ctx, "m1", "o1"); err != nil || !ok {
+	// Revoke and remove are guarded by the status and role they decided on.
+	must(false)(s.RevokeMembership(ctx, "m1", "o1", model.MembershipConfirmed, model.MembershipOwner))
+	must(false)(s.RevokeMembership(ctx, "m1", "o1", model.MembershipAccepted, model.MembershipUser))
+	must(false)(s.DeleteMembershipFrom(ctx, "m1", "o1", model.MembershipConfirmed, model.MembershipOwner))
+	must(false)(s.DeleteMembershipFrom(ctx, "m1", "other", model.MembershipConfirmed, model.MembershipUser))
+	if st, typ := row(); st != model.MembershipConfirmed || typ != model.MembershipUser {
+		t.Fatalf("row changed by a failed guard: status %d type %d", st, typ)
+	}
+	if ok, err := s.RevokeMembership(ctx, "m1", "o1", model.MembershipConfirmed, model.MembershipUser); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	// A restore for the wrong target status or the wrong role does nothing.

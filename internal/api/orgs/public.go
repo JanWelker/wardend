@@ -113,10 +113,13 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 			}
 			if im.Deleted {
 				if m.Type != model.MembershipOwner && m.Status != model.MembershipRevoked {
-					if _, err := h.d.Store.RevokeMembership(ctx, m.ID, orgID); err != nil {
+					ok, err := h.d.Store.RevokeMembership(ctx, m.ID, orgID, m.Status, m.Type)
+					if err != nil {
 						return httpx.Internal(err)
 					}
-					h.touch(ctx, m.UserID)
+					if ok {
+						h.touch(ctx, m.UserID)
+					}
 				}
 			} else if m.Type != model.MembershipOwner && m.Status == model.MembershipRevoked {
 				st, err := h.d.Store.RestoredStatus(ctx, m.ID, orgID)
@@ -258,10 +261,13 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 			if m.ExternalID == nil || keep[*m.ExternalID] || m.Type == model.MembershipOwner {
 				continue
 			}
-			if err := h.d.Store.DeleteMembership(ctx, m.ID, orgID); err != nil {
+			ok, err := h.d.Store.DeleteMembershipFrom(ctx, m.ID, orgID, m.Status, m.Type)
+			if err != nil {
 				return httpx.Internal(err)
 			}
-			h.touch(ctx, m.UserID)
+			if ok {
+				h.touch(ctx, m.UserID)
+			}
 		}
 	}
 	h.touchOrg(ctx, orgID)

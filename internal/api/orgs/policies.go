@@ -424,8 +424,14 @@ func (h *handler) enforceSingleOrg(r *http.Request) error {
 // clients to sync org keys and mails the user.
 func (h *handler) revokeForPolicy(ctx context.Context, m *model.Membership, ev app.Event, actingDeviceID string,
 	mail func(ctx context.Context, to, orgName string) error) {
-	if _, err := h.d.Store.RevokeMembership(ctx, m.ID, m.OrgID); err != nil {
+	ok, err := h.d.Store.RevokeMembership(ctx, m.ID, m.OrgID, m.Status, m.Type)
+	if err != nil {
 		h.d.Log.Error("revoke for policy", "member", m.ID, "err", err)
+		return
+	}
+	if !ok {
+		// Revoked, promoted or otherwise changed since the policy decision.
+		h.d.Log.Info("revoke for policy skipped", "member", m.ID, "reason", "changed concurrently")
 		return
 	}
 	ev.OrgID, ev.OrgUserID = m.OrgID, m.ID

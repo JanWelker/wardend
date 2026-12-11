@@ -202,7 +202,7 @@ credentials are set.
 | `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |
 | `WARDEND_ICON_CACHE_MAX_BYTES` | `268435456` | Total size budget of the icon cache (minimum 1 MiB); oldest entries are evicted first. |
 | `WARDEND_ICON_CACHE_MAX_ENTRIES` | `20000` | Maximum number of cached icons. |
-| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; domains that match are never fetched. |
+| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; hosts that match are never contacted. It is checked against the requested domain, against every redirect hop and against every icon URL a page links to, at the same place as the private-address check, so an allowed domain cannot lead the server to a denied host. There is no allow list; a match anywhere ends that lookup with "no icon". |
 
 ## WebSocket notifications
 

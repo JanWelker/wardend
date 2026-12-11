@@ -264,7 +264,7 @@ func siteMux(hits *atomic.Int32) *http.ServeMux {
 	return mux
 }
 
-func newFetcher() *fetcher { return &fetcher{client: newSafeClient(5 * time.Second)} }
+func newFetcher() *fetcher { return &fetcher{client: newSafeClient(5*time.Second, nil)} }
 
 func TestDownloadDiscovers(t *testing.T) {
 	var hits atomic.Int32

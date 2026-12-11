@@ -700,6 +700,16 @@ func TestEmergencyInvitationDoesNotOpenSSOSignups(t *testing.T) {
 	victim.MustSSOLogin()
 }
 
+// N2: the provider's email must be a valid address (it may become the
+// account's email and key salt); one with CR LF or no "@" is refused.
+func TestProviderEmailMustBeValid(t *testing.T) {
+	for _, bad := range []string{"alice@example.com\r\nBcc: x@example.com", "not-an-address", "a b@example.com"} {
+		s := newSSO(t)
+		s.Provider.SetUser(user("sub-1", bad))
+		providerFails(t, s.NewClient("alice@example.com"))
+	}
+}
+
 // F9: the purge of completed logins runs also with SSO off, so rows from
 // before the switch (with sealed provider tokens) do not stay forever.
 func TestSSOAuthPurgedWithSSOOff(t *testing.T) {

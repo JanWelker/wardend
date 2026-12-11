@@ -45,6 +45,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
@@ -443,8 +444,13 @@ func (h *handler) redeemProviderCode(ctx context.Context, p *pendingLogin, state
 		}
 	}
 	email = store.NormalizeEmail(email)
-	if email == "" || len(email) > 256 {
+	if email == "" {
 		return fail("neither the id token nor userinfo carries an email")
+	}
+	// The address may become an account's email (and its key salt): the
+	// same check as wherever else an address enters the system.
+	if !accounts.ValidEmail(email) {
+		return fail("the provider's email is not a valid address")
 	}
 	if name == "" {
 		name = c.Name

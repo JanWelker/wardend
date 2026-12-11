@@ -1,0 +1,139 @@
+suite: deployment
+templates:
+  - deployment.yaml
+  - persistentvolumeclaim.yaml
+  - service.yaml
+  - serviceaccount.yaml
+tests:
+  - it: defaults are one Recreate pod with the restricted security context
+    set:
+      image.tag: 1.2.3
+    asserts:
+      - equal: {path: spec.replicas, value: 1}
+        template: deployment.yaml
+      - equal: {path: spec.strategy.type, value: Recreate}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 65532}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation", value: false}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].securityContext.capabilities.drop", value: [ALL]}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].image", value: "ghcr.io/janwelker/wardend:1.2.3"}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /alive}
+        template: deployment.yaml
+      - notExists: {path: "spec.template.spec.containers[0].resources.limits.cpu"}
+        template: deployment.yaml
+      - equal: {path: spec.type, value: ClusterIP}
+        template: service.yaml
+      - equal: {path: automountServiceAccountToken, value: false}
+        template: serviceaccount.yaml
+  - it: a digest wins over the tag
+    set:
+      image.tag: 1.2.3
+      image.digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    asserts:
+      - equal:
+          path: "spec.template.spec.containers[0].image"
+          value: ghcr.io/janwelker/wardend@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        template: deployment.yaml
+  - it: probes follow the path prefix of the domain
+    set:
+      domain: https://example.com/vault/
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.httpGet.path", value: /vault/alive}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /vault/alive}
+        template: deployment.yaml
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DOMAIN, value: "https://example.com/vault/"}
+        template: deployment.yaml
+  - it: persistence creates a claim by default
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].persistentVolumeClaim.claimName", value: RELEASE-NAME-wardend}
+        template: deployment.yaml
+      - equal: {path: spec.accessModes, value: [ReadWriteOnce]}
+        template: persistentvolumeclaim.yaml
+      - equal: {path: spec.resources.requests.storage, value: 5Gi}
+        template: persistentvolumeclaim.yaml
+  - it: an existing claim is used and none is created
+    set:
+      persistence.existingClaim: mine
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].persistentVolumeClaim.claimName", value: mine}
+        template: deployment.yaml
+      - hasDocuments: {count: 0}
+        template: persistentvolumeclaim.yaml
+  - it: without persistence the data directory is an emptyDir
+    set:
+      persistence.enabled: false
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].emptyDir", value: {}}
+        template: deployment.yaml
+      - hasDocuments: {count: 0}
+        template: persistentvolumeclaim.yaml
+  - it: claim annotations and storage class are passed through
+    set:
+      persistence.storageClass: fast
+      persistence.annotations:
+        argocd.argoproj.io/sync-options: Prune=false
+    asserts:
+      - equal: {path: spec.storageClassName, value: fast}
+        template: persistentvolumeclaim.yaml
+      - equal: {path: 'metadata.annotations["argocd.argoproj.io/sync-options"]', value: Prune=false}
+        template: persistentvolumeclaim.yaml
+  - it: the service account can be left out
+    set:
+      serviceAccount.create: false
+    asserts:
+      - hasDocuments: {count: 0}
+        template: serviceaccount.yaml
+      - equal: {path: spec.template.spec.serviceAccountName, value: default}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+        template: deployment.yaml
+  - it: extra env, envFrom and volumes are added
+    set:
+      extraEnv:
+        - name: TZ
+          value: UTC
+      extraEnvFrom:
+        - secretRef:
+            name: more
+      extraVolumes:
+        - name: extra
+          emptyDir: {}
+      extraVolumeMounts:
+        - name: extra
+          mountPath: /extra
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: TZ, value: UTC}
+        template: deployment.yaml
+      - equal: {path: "spec.template.spec.containers[0].envFrom[0].secretRef.name", value: more}
+        template: deployment.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: extra, emptyDir: {}}
+        template: deployment.yaml
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: extra, mountPath: /extra}
+        template: deployment.yaml
+  - it: the pod selector never matches the helm test pod
+    asserts:
+      - equal: {path: "spec.selector.matchLabels[\"app.kubernetes.io/component\"]", value: server}
+        template: deployment.yaml
+      - equal: {path: "spec.selector[\"app.kubernetes.io/component\"]", value: server}
+        template: service.yaml

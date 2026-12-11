@@ -138,7 +138,7 @@ does not edit configuration.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_ADMIN_TOKEN` (and `_FILE`) | empty (panel disabled) | Argon2id PHC string, for example `$argon2id$v=19$m=...`. Plain-text tokens are refused. Create one with `echo 'a long password' \| wardend hash` (12 characters or more). |
-| `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). |
+| `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). Sessions are kept in memory on the server: logging out ends the session even for a copied cookie, and a restart or a changed `WARDEND_ADMIN_TOKEN` ends all of them. |
 
 ## SMTP
 

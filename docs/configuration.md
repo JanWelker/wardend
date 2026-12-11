@@ -159,8 +159,8 @@ device email, email two-factor, invitations by mail) are unavailable.
 
 ## Two-factor authentication
 
-Authenticator apps (TOTP), email codes, WebAuthn security keys, recovery codes and
-passkey login are available. Duo and YubiKey OTP are not.
+Authenticator apps (TOTP), email codes, WebAuthn security keys, Duo (Universal Prompt),
+recovery codes and passkey login are available. YubiKey OTP is not.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -168,6 +168,9 @@ passkey login are available. Duo and YubiKey OTP are not.
 | `WARDEND_EMAIL_2FA_EXPIRATION` | `10m` | Validity of an emailed code (1m to 24h). |
 | `WARDEND_EMAIL_2FA_ATTEMPTS` | `3` | Wrong guesses allowed per emailed code (1 to 10). |
 | `WARDEND_EMAIL_2FA_TOKEN_SIZE` | `6` | Digits of an emailed code (6 to 20). |
+| `WARDEND_DUO_IKEY` | empty | Client ID of a Duo "Web SDK" application, used by every user who picks "use the global keys". Users can always enter the keys of their own Duo application instead. Set all three `WARDEND_DUO_*` or none. |
+| `WARDEND_DUO_SKEY` (and `_FILE`) | empty | Client secret of that application. Never shown to users. |
+| `WARDEND_DUO_HOST` | empty | API hostname of that application, `api-XXXXXXXX.duosecurity.com` (an `https://` prefix is accepted, `http` is not). Per-user hosts must match the same pattern. Duo redirects users back to the web vault's `duo-redirect-connector.html`, so the web vault must be served. Only the Universal Prompt is supported, not the legacy iframe prompt. |
 | `WARDEND_INCOMPLETE_2FA_TIME_LIMIT_MINUTES` | `3` | Minutes after which a login that stopped at the two-factor step triggers a warning mail; `0` disables it (maximum 1440). Needs email two-factor to be enabled. |
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |

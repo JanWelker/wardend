@@ -78,7 +78,11 @@ has none; the message says what to do.
 CA and name the host in the URL), never libpq's `prefer`, which accepts any certificate and falls
 back to plaintext. The weaker modes need to be named: `verify-ca` (trusted CA, any host name),
 `require` (TLS, certificate not verified), `prefer`, `allow` and `disable` (no TLS). With any of
-the last four wardend logs a warning at startup unless the host is the local machine. The trusted
+the last four wardend logs a warning at startup that names every host reached that way (with
+several hosts in the URL, each one is checked), except hosts on the local machine. The check reads
+the TLS settings the driver actually built, so a mode from `PGSSLMODE` or a service file counts
+as well. A URL that gives a parameter twice (`?sslmode=verify-full&sslmode=disable`), or uses
+the `ssl=true` alias, is refused: the driver would read it differently than it looks. The trusted
 CAs are the system's, or the one `sslrootcert` (or `PGSSLROOTCERT`) names; `sslcert` and
 `sslkey` (or `PGSSLCERT`, `PGSSLKEY`) give a client certificate. The Helm chart sets these for
 CloudNativePG and for `postgres.external.tls`.
@@ -119,7 +123,8 @@ Differences an operator notices on PostgreSQL:
   process memory, so a second replica would split them. PostgreSQL does not change that, and
   nothing stops a second instance from connecting.
 - Text the database cannot hold (a NUL character, invalid UTF-8) is refused with 400 in any
-  request, on SQLite too.
+  JSON or form body, on SQLite too. In a header, path or query value it is refused with 400 on
+  PostgreSQL only; SQLite stores it or finds nothing.
 
 ## Accounts and signups
 

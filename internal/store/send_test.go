@@ -132,3 +132,37 @@ func TestChargeSendOTPAttemptParallel(t *testing.T) {
 		t.Fatal("new code has no attempts")
 	}
 }
+
+// An upload completes a file send once: the update is guarded by
+// file_pending, so a second completion (parallel requests, a second
+// instance) changes nothing and reports ErrConflict.
+func TestCompleteSendFileOnce(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	u := newUser("u@example.com")
+	u.ID = "u1"
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSend(ctx, &model.Send{ID: "f1", UserID: "u1", Type: 1, Name: "n", Data: `{"id":"a","size":10}`, AKey: "k",
+		FileSize: 10, FilePending: true, CreationDate: now, RevisionDate: now, DeletionDate: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteSendFile(ctx, "f1", "someone-else", `{}`, 99, now); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("other user: %v", err)
+	}
+	if err := s.CompleteSendFile(ctx, "f1", "u1", `{"id":"a","size":8}`, 8, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteSendFile(ctx, "f1", "u1", `{"id":"a","size":9}`, 9, now); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("second completion: %v", err)
+	}
+	got, err := s.GetSend(ctx, "f1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FileSize != 8 || got.FilePending || got.Data != `{"id":"a","size":8}` {
+		t.Fatalf("after completions: size=%d pending=%v data=%s", got.FileSize, got.FilePending, got.Data)
+	}
+}

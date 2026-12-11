@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,21 +15,23 @@ import (
 
 // Without an sslmode in the URL or PGSSLMODE the connection verifies the
 // server's certificate and name, with no plaintext fallback. Weaker modes
-// apply only when chosen, and SSLMode reports them as insecure.
+// apply only when chosen, and UnverifiedHosts, which reads pgx's parsed
+// configuration, reports them.
 func TestDefaultSSLModeVerifies(t *testing.T) {
 	const base = "postgres://app:pw@db.example.com:5432/app"
 	cases := []struct {
 		name, url, env string
 		verified       bool // certificate and host name checked, no fallback
-		insecure       bool
 	}{
-		{"default", base, "", true, false},
-		{"explicit verify-full", base + "?sslmode=verify-full", "", true, false},
-		{"explicit disable", base + "?sslmode=disable", "", false, true},
-		{"explicit prefer", base + "?sslmode=prefer", "", false, true},
-		{"explicit require", base + "?sslmode=require", "", false, true},
-		{"PGSSLMODE disable", base, "disable", false, true},
-		{"URL wins over PGSSLMODE", base + "?sslmode=verify-full", "disable", true, false},
+		{"default", base, "", true},
+		{"default after other parameters", base + "?connect_timeout=5", "", true},
+		{"default after an empty query", base + "?", "", true},
+		{"explicit verify-full", base + "?sslmode=verify-full", "", true},
+		{"explicit disable", base + "?sslmode=disable", "", false},
+		{"explicit prefer", base + "?sslmode=prefer", "", false},
+		{"explicit require", base + "?sslmode=require", "", false},
+		{"PGSSLMODE disable", base, "disable", false},
+		{"URL wins over PGSSLMODE", base + "?sslmode=verify-full", "disable", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -42,14 +45,80 @@ func TestDefaultSSLModeVerifies(t *testing.T) {
 			if verified != c.verified {
 				t.Errorf("verified = %v (tls %v, fallbacks %d), want %v", verified, cfg.TLSConfig != nil, len(cfg.Fallbacks), c.verified)
 			}
-			if insecure, _ := SSLMode(c.url); insecure != c.insecure {
-				t.Errorf("SSLMode insecure = %v, want %v", insecure, c.insecure)
+			if got := UnverifiedHosts(cfg); (len(got) == 0) != c.verified {
+				t.Errorf("UnverifiedHosts = %v, want none: %v", got, c.verified)
 			}
 		})
 	}
 	t.Setenv("PGSSLMODE", "bogus")
 	if _, err := ParsePostgresURL(base); err == nil {
 		t.Error("an invalid PGSSLMODE was accepted")
+	}
+}
+
+// pgx parses the URL itself: it takes the last of repeated parameters and
+// reads ssl=true as sslmode=require. Such URLs are refused, so wardend's
+// reading and the connection cannot disagree (second review, N-S1).
+func TestAmbiguousURLRefused(t *testing.T) {
+	t.Setenv("PGSSLMODE", "")
+	const base = "postgres://app:pw@db.example.com:5432/app"
+	for _, u := range []string{
+		base + "?sslmode=verify-full&sslmode=disable",
+		base + "?sslmode=verify-full&sslmode=require",
+		base + "?sslmode=verify-full&ssl=true",
+		base + "?ssl=true",
+		base + "?application_name=a&application_name=b",
+		base + "?sslmode=bogus",
+		base + "?sslmode=verify-full#frag",
+		base + "?default_transaction_isolation=serializable",
+		base + "?default_transaction_isolation=repeatable%20read",
+		"host=db.example.com dbname=app sslmode=disable",
+	} {
+		if _, err := ParsePostgresURL(u); err == nil {
+			t.Errorf("accepted %q", u)
+		}
+	}
+}
+
+// Adding the default sslmode leaves the other parameters as written
+// (second review, L1: re-encoding wrote spaces as "+").
+func TestDefaultSSLModeKeepsParameters(t *testing.T) {
+	t.Setenv("PGSSLMODE", "")
+	const u = "postgres://app:pw@db.example.com/app?application_name=my%20app&options=-c%20search_path%3Dvault"
+	cfg, err := ParsePostgresURL(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.RuntimeParams["application_name"]; got != "my app" {
+		t.Errorf("application_name = %q, want %q", got, "my app")
+	}
+	if got := cfg.RuntimeParams["options"]; got != "-c search_path=vault" {
+		t.Errorf("options = %q, want %q", got, "-c search_path=vault")
+	}
+}
+
+// Every host is judged, not only the first (second review, L2): a local
+// first host does not hide a remote fallback reached in plaintext.
+func TestUnverifiedHostsChecksEveryHost(t *testing.T) {
+	t.Setenv("PGSSLMODE", "")
+	cases := []struct {
+		url  string
+		want []string
+	}{
+		{"postgres://app:pw@127.0.0.1:5432,db.example.com:5433/app?sslmode=disable", []string{"db.example.com:5433"}},
+		{"postgres://app:pw@db.example.com:5432/app?sslmode=prefer", []string{"db.example.com:5432"}},
+		{"postgres://app:pw@localhost:5432/app?sslmode=disable", nil},
+		{"postgres://app:pw@127.0.0.1:5432,db.example.com:5433/app", nil},
+		{"postgres://app:pw@db.example.com:5432/app?sslmode=verify-ca", nil},
+	}
+	for _, c := range cases {
+		cfg, err := ParsePostgresURL(c.url)
+		if err != nil {
+			t.Fatalf("%s: %v", c.url, err)
+		}
+		if got := UnverifiedHosts(cfg); !slices.Equal(got, c.want) {
+			t.Errorf("%s: UnverifiedHosts = %v, want %v", c.url, got, c.want)
+		}
 	}
 }
 

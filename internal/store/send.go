@@ -42,7 +42,7 @@ func (s *Store) CreateSend(ctx context.Context, send *model.Send) error {
 // UpdateSend writes the owner-editable columns of send (not the access
 // count, which only RegisterSendAccess changes, so an edit never rolls back
 // concurrent accesses). The data of a file send (file id, size, validated)
-// is not owner-editable and only SetSendFile writes it, so an edit based on
+// is not owner-editable and only CompleteSendFile writes it, so an edit based on
 // a stale read cannot undo a completed upload. The row must belong to
 // send.UserID.
 func (s *Store) UpdateSend(ctx context.Context, send *model.Send) error {
@@ -197,17 +197,19 @@ func (s *Store) DeleteExpiredSendOTPs(ctx context.Context, now time.Time) error 
 	return err
 }
 
-// SetSendFile replaces only the file columns (data, file_size,
-// file_pending) of a file send owned by userID (used when an upload
-// completes, so a concurrent edit of other columns is not overwritten).
-func (s *Store) SetSendFile(ctx context.Context, id, userID, data string, size int64, pending bool, now time.Time) error {
-	n, err := s.exec(ctx, `UPDATE sends SET data=?, file_size=?, file_pending=?, revision_date=?
-		WHERE uuid=? AND user_uuid=? AND atype=1`, data, size, pending, tv(now), id, userID)
+// CompleteSendFile records the upload of a file send owned by userID: it
+// replaces only the file columns (data, file_size, file_pending), so a
+// concurrent edit of other columns is not overwritten, and only while the
+// upload is still pending. ErrConflict means the send was completed (or
+// removed) in the meantime; its stored file then belongs to that upload.
+func (s *Store) CompleteSendFile(ctx context.Context, id, userID, data string, size int64, now time.Time) error {
+	n, err := s.exec(ctx, `UPDATE sends SET data=?, file_size=?, file_pending=0, revision_date=?
+		WHERE uuid=? AND user_uuid=? AND atype=1 AND file_pending=1`, data, size, tv(now), id, userID)
 	if err != nil {
-		return fmt.Errorf("set send data: %w", err)
+		return fmt.Errorf("complete send file: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return ErrConflict
 	}
 	return nil
 }

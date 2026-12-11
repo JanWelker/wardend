@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,24 +72,46 @@ func ParsePostgresURL(raw string) (*pgx.ConnConfig, error) {
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
 		return nil, fmt.Errorf("not a valid PostgreSQL URL (expected %s)", form)
 	}
-	q := u.Query()
-	if m := q.Get("sslmode"); m != "" && !sslModes[m] {
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("not a valid PostgreSQL URL (expected %s)", form)
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("not a valid PostgreSQL URL (expected %s)", form)
+	}
+	// pgx reads the URL with its own parser, which takes the last of repeated
+	// parameters and reads ssl=true as sslmode=require. A URL that two
+	// parsers could read differently is refused, so the decisions below and
+	// the connection pgx makes agree; the TLS check itself reads pgx's result.
+	for k, v := range q {
+		if len(v) != 1 {
+			return nil, fmt.Errorf("the URL parameter %q is given more than once", k)
+		}
+	}
+	if _, ok := q["ssl"]; ok {
+		return nil, errors.New("the URL parameter ssl is not supported; use sslmode=verify-full")
+	}
+	if m, ok := q["sslmode"]; ok && !sslModes[m[0]] {
 		return nil, errors.New("sslmode must be one of disable, allow, prefer, require, verify-ca, verify-full")
 	}
 	if m := os.Getenv("PGSSLMODE"); m != "" && !sslModes[m] {
 		return nil, errors.New("PGSSLMODE must be one of disable, allow, prefer, require, verify-ca, verify-full")
 	}
-	if v, ok := q["default_transaction_isolation"]; ok && (len(v) != 1 || !strings.EqualFold(v[0], "read committed")) {
-		// The writer lock depends on READ COMMITTED (see BeginTx).
-		return nil, errors.New("default_transaction_isolation must be left unset (wardend uses READ COMMITTED)")
-	}
-	if _, mode := SSLMode(raw); mode == "" {
+	if _, ok := q["sslmode"]; !ok && os.Getenv("PGSSLMODE") == "" {
 		// Neither the URL nor PGSSLMODE chose: verify the server, never
 		// libpq's "prefer" (unverified, silently plaintext). Plaintext
-		// needs an explicit sslmode=disable.
-		q.Set("sslmode", "verify-full")
-		u.RawQuery = q.Encode()
-		raw = u.String()
+		// needs an explicit sslmode=disable. The parameter is appended to
+		// the URL as written: re-encoding the query would change other
+		// values (url.Values writes a space as "+", which pgx keeps). It
+		// also overrides an sslmode from a service file, which fails closed.
+		switch {
+		case strings.HasSuffix(raw, "?") || strings.HasSuffix(raw, "&"):
+		case strings.Contains(raw, "?"):
+			raw += "&"
+		default:
+			raw += "?"
+		}
+		raw += "sslmode=verify-full"
 	}
 	cfg, err := pgx.ParseConfig(raw)
 	if err != nil {
@@ -97,6 +120,11 @@ func ParsePostgresURL(raw string) (*pgx.ConnConfig, error) {
 	}
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
+	}
+	if v, ok := cfg.RuntimeParams["default_transaction_isolation"]; ok && !strings.EqualFold(v, "read committed") {
+		// The writer lock depends on READ COMMITTED (see BeginTx). Read
+		// from pgx's result, so a service file is covered as well.
+		return nil, errors.New("default_transaction_isolation must be left unset (wardend uses READ COMMITTED)")
 	}
 	for k, v := range sessionDefaults {
 		if _, ok := cfg.RuntimeParams[k]; !ok {
@@ -140,20 +168,29 @@ var sessionDefaults = map[string]string{
 	"tcp_user_timeout":                    "60000",
 }
 
-// SSLMode returns the sslmode the URL or the PGSSLMODE variable sets ("" for
-// none) and whether it sends data unverified or in plaintext.
-func SSLMode(raw string) (insecure bool, mode string) {
-	mode = os.Getenv("PGSSLMODE")
-	if u, err := url.Parse(raw); err == nil {
-		if m := u.Query().Get("sslmode"); m != "" {
-			mode = m
+// UnverifiedHosts lists the hosts of cfg that wardend would reach in
+// plaintext or over TLS without a certificate check, for the first attempt or
+// any fallback (several hosts, sslmode=prefer or allow). It reads the TLS
+// configuration pgx built, not the URL text, so every way of setting the
+// mode (URL, PGSSLMODE, service file, sslrootcert) is judged by what is used.
+// Local hosts (loopback addresses, localhost, unix sockets) are left out.
+func UnverifiedHosts(cfg *pgx.ConnConfig) []string {
+	var out []string
+	seen := map[string]bool{}
+	check := func(host string, port uint16, t *tls.Config) {
+		verified := t != nil && (!t.InsecureSkipVerify || t.VerifyPeerCertificate != nil) // verify-ca checks the chain itself
+		key := net.JoinHostPort(host, strconv.Itoa(int(port)))
+		if verified || loopback(host) || seen[key] {
+			return
 		}
+		seen[key] = true
+		out = append(out, key)
 	}
-	switch mode {
-	case "disable", "allow", "prefer", "require":
-		return true, mode
+	check(cfg.Host, cfg.Port, cfg.TLSConfig)
+	for _, f := range cfg.Fallbacks {
+		check(f.Host, f.Port, f.TLSConfig)
 	}
-	return false, mode
+	return out
 }
 
 // OpenPostgres connects to the PostgreSQL database at rawURL, waits up to
@@ -168,9 +205,9 @@ func OpenPostgres(ctx context.Context, rawURL string, o PostgresOptions) (*sql.D
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	if insecure, mode := SSLMode(rawURL); insecure && !loopback(cfg.Host) {
+	if hosts := UnverifiedHosts(cfg); len(hosts) > 0 {
 		log.Warn("the database connection is not verified TLS: the database password and vault data can be read or changed on the network. Use sslmode=verify-full",
-			"sslmode", mode, "host", cfg.Host)
+			"hosts", strings.Join(hosts, ","))
 	}
 	d := sql.OpenDB(&pgConnector{inner: stdlib.GetConnector(*cfg)})
 	if o.MaxOpenConns > 0 {

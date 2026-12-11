@@ -255,11 +255,16 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 				return errQuotaExceeded
 			}
 		}
-		return tx.SetSendFile(ctx, s.ID, s.UserID, data, n, false, h.d.Now())
+		return tx.CompleteSendFile(ctx, s.ID, s.UserID, data, n, h.d.Now())
 	})
 	if errors.Is(err, errQuotaExceeded) {
 		_ = h.removeSend(ctx, s, deviceID(ctx))
 		return errQuotaExceeded
+	}
+	if errors.Is(err, store.ErrConflict) {
+		// Another upload completed the send first; the stored file is its
+		// file, so it stays.
+		return httpx.BadRequest("File has already been uploaded.")
 	}
 	if err != nil {
 		_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))

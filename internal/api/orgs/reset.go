@@ -70,15 +70,17 @@ func (h *handler) recoveryTarget(r *http.Request) (*model.Membership, *model.Use
 	if !h.mayRecover(oc.M, m) {
 		return nil, nil, httpx.BadRequest("No permission to reset this user's password")
 	}
-	// Recovering an account also opens the member's other organizations.
-	if oc.M.Type == model.MembershipCustom {
-		n, err := h.d.Store.CountOtherMemberships(ctx, m.UserID, oc.OrgID, true)
-		if err != nil {
-			return nil, nil, httpx.Internal(err)
-		}
-		if n > 0 {
-			return nil, nil, httpx.BadRequest("No permission to reset this user's password")
-		}
+	// Recovering an account also opens the member's other organizations. The
+	// Single organization policy that Account recovery requires keeps Users
+	// out of other organizations, but it exempts Owners and Admins, and older
+	// installations may hold recovery without it: so this is checked here, for
+	// every caller, whatever the policies say today.
+	n, err := h.d.Store.CountOtherMemberships(ctx, m.UserID, oc.OrgID, true)
+	if err != nil {
+		return nil, nil, httpx.Internal(err)
+	}
+	if n > 0 {
+		return nil, nil, httpx.BadRequest("No permission to reset this user's password")
 	}
 	u, err := h.d.Store.GetUser(ctx, m.UserID)
 	if err != nil {

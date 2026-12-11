@@ -137,7 +137,10 @@ func boolQuery(r *http.Request, k string) bool {
 func (h *handler) listMembers(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	me := org(r).M
-	recoveryOnly := !fullAccess(me) && !h.hasPerm(me, permManageUsers)
+	// Upstream: Manage users (Owner, Admin, Custom with the permission) sees
+	// everyone, Manage account recovery only the enrolled members, anyone else
+	// 404. Access to all collections is not a member-directory permission.
+	recoveryOnly := !h.adminOr(me, permManageUsers)
 	if recoveryOnly && !h.hasPerm(me, permManageResetPassword) {
 		return httpx.NotFound("")
 	}
@@ -162,7 +165,7 @@ func (h *handler) listMembers(w http.ResponseWriter, r *http.Request) error {
 func (h *handler) miniDetails(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	me := org(r).M
-	if me.Type == model.MembershipCustom && !h.hasPerm(me, permAccessEventLogs) && !h.hasPerm(me, permAccessReports) &&
+	if me.Type == model.MembershipCustom && !h.hasPerm(me, permAccessEventLogs) && !h.hasPerm(me, permAccessReports) && !h.hasPerm(me, permManageResetPassword) &&
 		!h.mayAssignCollectionAccess(ctx, me) {
 		return httpx.NotFound("")
 	}

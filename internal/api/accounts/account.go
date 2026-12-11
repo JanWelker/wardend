@@ -572,8 +572,32 @@ func requiredEnc(v, field string, limit int) (string, error) {
 	return v, nil
 }
 
+// requiredPublicKey is required for the account public key: base64 SPKI of
+// an RSA key (crypto.ValidPublicKey). current is the key the account stores
+// already, if any: stored rows are never re-validated, so resending it (key
+// rotation) is accepted as is.
+func requiredPublicKey(v string, current *string) (string, error) {
+	v, err := required(v, "PublicKey", MaxKeyLen)
+	if err != nil {
+		return "", err
+	}
+	if current != nil && *current == v {
+		return v, nil
+	}
+	if !crypto.ValidPublicKey(v) {
+		return "", httpx.BadRequest("The field PublicKey is not a valid RSA public key.")
+	}
+	return v, nil
+}
+
 // ValidateAccountKeys accepts either accountKeys (preferred) or legacy keys.
 func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys, error) {
+	return ValidateAccountKeysFor(ak, legacy, nil)
+}
+
+// ValidateAccountKeysFor is ValidateAccountKeys for an account that stores
+// the public key current already (key rotation).
+func ValidateAccountKeysFor(ak *AccountKeysJSON, legacy *KeysJSON, current *string) (*ValidatedKeys, error) {
 	if ak != nil {
 		priv, pub := ak.UserKeyEncryptedAccountPrivateKey, ak.AccountPublicKey
 		var signedPub *string
@@ -584,7 +608,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 		if priv, err = requiredEnc(priv, "WrappedPrivateKey", MaxEncStringLen); err != nil {
 			return nil, err
 		}
-		if pub, err = required(pub, "PublicKey", MaxKeyLen); err != nil {
+		if pub, err = requiredPublicKey(pub, current); err != nil {
 			return nil, err
 		}
 		out := &ValidatedKeys{PrivateKey: priv, PublicKey: pub}
@@ -622,7 +646,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 	if err != nil {
 		return nil, err
 	}
-	pub, err := required(legacy.PublicKey, "PublicKey", MaxKeyLen)
+	pub, err := requiredPublicKey(legacy.PublicKey, current)
 	if err != nil {
 		return nil, err
 	}

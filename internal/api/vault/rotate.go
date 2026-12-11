@@ -193,7 +193,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	if req.AccountKeys == nil {
 		return httpx.BadRequest("The AccountKeys field is required.")
 	}
-	keys, err := accounts.ValidateAccountKeys(req.AccountKeys, nil)
+	keys, err := accounts.ValidateAccountKeysFor(req.AccountKeys, nil, u.PublicKey)
 	if err != nil {
 		return err
 	}

@@ -232,7 +232,7 @@ func TestIconPriority(t *testing.T) {
 
 // ---- network tests: the fake internet ----
 
-var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
+var pngBytes = testPNG(8, 8)
 
 // fakeNet starts an httptest server standing in for every host name, with
 // DNS replaced by the test hooks. Names listed in private resolve to

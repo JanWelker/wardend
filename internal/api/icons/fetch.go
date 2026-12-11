@@ -155,8 +155,9 @@ func (f *fetcher) download(ctx context.Context, domain string) (icon []byte, cty
 			}
 			data = p.body
 		}
-		if ct := detectImage(data); ct != "" {
-			return data, ct, nil
+		// Only the sanitised image leaves this function, never the remote bytes.
+		if clean, ct, ok := sanitizeIcon(data); ok {
+			return clean, ct, nil
 		}
 	}
 	return nil, "", lastErr

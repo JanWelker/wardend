@@ -879,6 +879,16 @@ func (h *handler) afterRegister(ctx context.Context, u *model.User, info app.Reg
 		if m.Status != model.MembershipInvited {
 			continue
 		}
+		// The interactive accept asks for the account recovery key when the
+		// policy auto-enrols; this path has none to give, so the member stays
+		// invited and goes through accept (after a reinvite with mail).
+		if auto, err := h.resetPasswordAutoEnroll(ctx, m.OrgID); err != nil {
+			errs = append(errs, err)
+			continue
+		} else if auto {
+			h.d.Log.Info("invitation not accepted on registration", "member", m.ID, "reason", "account recovery enrolment required")
+			continue
+		}
 		m.Status = model.MembershipAccepted
 		if err := h.checkUserAllowed(ctx, h.d.Store, m, "join"); err != nil {
 			h.d.Log.Info("invitation not accepted on registration", "member", m.ID, "reason", clientMessage(err))

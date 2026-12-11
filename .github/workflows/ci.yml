@@ -59,7 +59,7 @@ env:
   # renovate-kind-node-cnpg: depName=kindest/node
   KIND_NODE_IMAGE_CNPG: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
   # renovate: datasource=github-releases depName=kubernetes/kubernetes
-  KUBECTL_VERSION_CNPG: v1.35.8
+  KUBECTL_VERSION_CNPG: v1.35.11
   # renovate: datasource=github-releases depName=cloudnative-pg/cloudnative-pg extractVersion=^v(?<version>.+)$
   CNPG_VERSION: 1.30.3
   # SHA-256 of that release's cnpg-<version>.yaml (scripts/chart/e2e.sh checks

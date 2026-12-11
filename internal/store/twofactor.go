@@ -148,46 +148,65 @@ func (s *Store) ListTwoFactorIncompleteBefore(ctx context.Context, t time.Time) 
 		WHERE login_time<? ORDER BY login_time LIMIT 500`, tv(t))
 }
 
-// TwoFactorLockedUntil returns the end of the user's current 2FA lockout,
-// or nil when two-step login is not locked.
-func (s *Store) TwoFactorLockedUntil(ctx context.Context, userID string, now time.Time) (*time.Time, error) {
-	var until *time.Time
-	err := s.q.QueryRowContext(ctx, `SELECT locked_until FROM twofactor_lockout WHERE user_uuid=?`, userID).Scan(nts(&until))
-	if errors.Is(notFound(err), ErrNotFound) {
-		return nil, nil
+// BeginTwoFactorAttempt spends one second-factor guess of the user BEFORE the
+// code is compared. It reports whether the guess may be made: false while a
+// lockout runs or when threshold guesses are already spent since the last
+// lockout or success. The check and the increment are one guarded UPDATE, so
+// of any number of parallel requests at most threshold get true; a "locked?"
+// read followed by counting only failures would let a whole burst through
+// before the first failure is recorded.
+//
+// A correct code ends the run with ResetTwoFactorFailures (which forgets the
+// spent guesses); a wrong one calls LockTwoFactorIfExhausted.
+func (s *Store) BeginTwoFactorAttempt(ctx context.Context, userID string, now time.Time, threshold int) (bool, error) {
+	if _, err := s.exec(ctx, `INSERT INTO twofactor_lockout (user_uuid, failures) VALUES (?, 0)
+		ON CONFLICT (user_uuid) DO NOTHING`, userID); err != nil {
+		return false, err
 	}
-	if err != nil || until == nil || !now.Before(*until) {
-		return nil, err
-	}
-	return until, nil
+	n, err := s.exec(ctx, `UPDATE twofactor_lockout SET failures = failures + 1
+		WHERE user_uuid=? AND failures < ? AND (locked_until IS NULL OR locked_until <= ?)`,
+		userID, threshold, tv(now))
+	return n == 1, err
 }
 
-// RecordTwoFactorFailure counts one wrong second factor. Every threshold-th
-// failure locks two-step login for base, doubled for each further lockout
-// since the last success and capped at maxLock. It returns the lockout end
-// when this failure started a lockout, nil otherwise.
-func (s *Store) RecordTwoFactorFailure(ctx context.Context, userID string, now time.Time, threshold int,
+// RefundTwoFactorAttempt gives back a guess taken by BeginTwoFactorAttempt
+// when the comparison could not be made (the provider failed), so an outage
+// does not lock users out.
+func (s *Store) RefundTwoFactorAttempt(ctx context.Context, userID string) error {
+	_, err := s.exec(ctx, `UPDATE twofactor_lockout SET failures = failures - 1 WHERE user_uuid=? AND failures > 0`, userID)
+	return err
+}
+
+// LockTwoFactorIfExhausted starts a lockout when the user has spent threshold
+// guesses and none runs: base long, doubled for each further lockout since
+// the last success and capped at maxLock. It returns the lockout end when this
+// call started one (the caller mails the user), nil otherwise. Calling it
+// after a refused or a wrong attempt is safe from any number of requests:
+// only the first one finds the guesses exhausted.
+func (s *Store) LockTwoFactorIfExhausted(ctx context.Context, userID string, now time.Time, threshold int,
 	base, maxLock time.Duration) (*time.Time, error) {
 	var locked *time.Time
 	err := s.Tx(ctx, func(tx *Store) error {
-		var failures, lockouts int
-		err := tx.q.QueryRowContext(ctx, `INSERT INTO twofactor_lockout (user_uuid, failures) VALUES (?, 1)
-			ON CONFLICT (user_uuid) DO UPDATE SET failures = failures + 1
-			RETURNING failures, lockouts`, userID).Scan(&failures, &lockouts)
+		var lockouts int
+		err := tx.q.QueryRowContext(ctx, `SELECT lockouts FROM twofactor_lockout
+			WHERE user_uuid=? AND failures >= ? AND (locked_until IS NULL OR locked_until <= ?)`,
+			userID, threshold, tv(now)).Scan(&lockouts)
+		if errors.Is(notFound(err), ErrNotFound) {
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if failures < threshold {
-			return nil
 		}
 		d := base
 		for i := 0; i < lockouts && d < maxLock; i++ {
 			d *= 2
 		}
 		until := now.Add(min(d, maxLock))
-		locked = &until
 		_, err = tx.exec(ctx, `UPDATE twofactor_lockout SET failures=0, lockouts=lockouts+1, locked_until=? WHERE user_uuid=?`,
 			tv(until), userID)
+		if err == nil {
+			locked = &until
+		}
 		return err
 	})
 	return locked, err

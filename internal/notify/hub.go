@@ -208,6 +208,19 @@ func (h *Hub) Conns() int {
 	return h.total
 }
 
+// DeviceConnected reports whether the user's device currently holds an
+// authenticated hub connection, i.e. it is logged in and online right now.
+func (h *Hub) DeviceConnected(userID, deviceID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, c := range h.users[userID] {
+		if c.device == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
 // Close drops every connection, refuses new ones and waits for the
 // connection goroutines to finish.
 func (h *Hub) Close() {

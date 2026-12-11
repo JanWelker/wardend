@@ -24,6 +24,10 @@ type Mailer interface {
 	SendChangeEmail(ctx context.Context, to, token string) error
 	SendChangeEmailExisting(ctx context.Context, to, actingAddress string) error
 	SendNewDeviceLoggedIn(ctx context.Context, to, ip string, at time.Time, deviceName string, deviceType int) error
+	// SendAuthRequestLogin tells the user that a device logged in through a
+	// login-with-device request approved by another device (approverType -1
+	// when the approving device is unknown).
+	SendAuthRequestLogin(ctx context.Context, to, ip string, at time.Time, deviceName string, deviceType int, approverName string, approverType int) error
 
 	// Two-factor
 	SendTwoFactorEmail(ctx context.Context, to, token string) error
@@ -170,6 +174,10 @@ func (m *RecordingMailer) SendChangeEmailExisting(_ context.Context, to, acting 
 }
 func (m *RecordingMailer) SendNewDeviceLoggedIn(_ context.Context, to, ip string, at time.Time, name string, typ int) error {
 	return m.rec("NewDeviceLoggedIn", to, "ip", ip, "at", at, "deviceName", name, "deviceType", typ)
+}
+func (m *RecordingMailer) SendAuthRequestLogin(_ context.Context, to, ip string, at time.Time, name string, typ int, approver string, approverType int) error {
+	return m.rec("AuthRequestLogin", to, "ip", ip, "at", at, "deviceName", name, "deviceType", typ,
+		"approverName", approver, "approverType", approverType)
 }
 func (m *RecordingMailer) SendTwoFactorEmail(_ context.Context, to, token string) error {
 	return m.rec("TwoFactorEmail", to, "token", token)

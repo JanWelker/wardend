@@ -107,7 +107,7 @@ func New(s Settings, log *slog.Logger, now func() time.Time) (*Mailer, error) {
 // protected-action codes, send access codes and login/lockout alerts.
 var priorityKinds = map[string]bool{
 	"TwoFactorEmail": true, "ProtectedActionToken": true, "SendOTP": true,
-	"NewDeviceLoggedIn": true, "IncompleteTwoFactorLogin": true, "RecoverTwoFactor": true,
+	"NewDeviceLoggedIn": true, "AuthRequestLogin": true, "IncompleteTwoFactorLogin": true, "RecoverTwoFactor": true,
 	"TwoFactorLockout": true,
 }
 

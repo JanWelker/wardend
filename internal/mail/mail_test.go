@@ -91,6 +91,9 @@ func TestRenderAllKinds(t *testing.T) {
 		{"ChangeEmail", func() error { return m.SendChangeEmail(ctx, "a@example.com", "123456") }, "123456"},
 		{"ChangeEmailExisting", func() error { return m.SendChangeEmailExisting(ctx, "a@example.com", hostile) }, ""},
 		{"NewDeviceLoggedIn", func() error { return m.SendNewDeviceLoggedIn(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "Friday"},
+		{"AuthRequestLogin", func() error {
+			return m.SendAuthRequestLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9, hostile, 14)
+		}, "Approved by"},
 		{"TwoFactorEmail", func() error { return m.SendTwoFactorEmail(ctx, "a@example.com", "654321") }, "654321"},
 		{"IncompleteTwoFactorLogin", func() error { return m.SendIncompleteTwoFactorLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "1.2.3.4"},
 		{"RecoverTwoFactor", func() error { return m.SendRecoverTwoFactor(ctx, "a@example.com", "1.2.3.4", at) }, "1.2.3.4"},

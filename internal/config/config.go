@@ -56,6 +56,18 @@ type Config struct {
 	DataDir    string
 	ListenAddr string
 
+	// Database: empty DatabaseURL is SQLite in DataDir; a postgres:// or
+	// postgresql:// URL selects PostgreSQL. The URL holds the password:
+	// never log or show it.
+	DatabaseURL string
+	// Pool of the PostgreSQL connections (SQLite keeps its own settings).
+	DatabaseMaxOpenConns    int
+	DatabaseMaxIdleConns    int
+	DatabaseConnMaxLifetime time.Duration
+	// DatabaseStartupTimeout is how long startup waits for PostgreSQL to
+	// accept connections.
+	DatabaseStartupTimeout time.Duration
+
 	// Domain is the public base URL, e.g. https://vault.example.com or
 	// https://example.com/vault. DomainOrigin is scheme://host[:port] and
 	// DomainPath the path prefix without trailing slash ("" at the root).
@@ -217,6 +229,11 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c := &Config{Lookup: lookup}
 	c.DataDir = r.String("WARDEND_DATA_DIR", "data")
 	c.ListenAddr = r.String("WARDEND_LISTEN_ADDR", "127.0.0.1:8000")
+	c.DatabaseURL = strings.TrimSpace(r.Secret("WARDEND_DATABASE_URL"))
+	c.DatabaseMaxOpenConns = r.Int("WARDEND_DATABASE_MAX_OPEN_CONNS", 10, 2, 1000)
+	c.DatabaseMaxIdleConns = r.Int("WARDEND_DATABASE_MAX_IDLE_CONNS", 5, 0, 1000)
+	c.DatabaseConnMaxLifetime = r.Duration("WARDEND_DATABASE_CONN_MAX_LIFETIME", 30*time.Minute, 0, 24*time.Hour)
+	c.DatabaseStartupTimeout = r.Duration("WARDEND_DATABASE_STARTUP_TIMEOUT", 2*time.Minute, 0, time.Hour)
 	c.Domain = r.String("WARDEND_DOMAIN", "")
 	c.LogLevel = r.Enum("WARDEND_LOG_LEVEL", "info", "debug", "info", "warn", "error")
 
@@ -352,6 +369,12 @@ func (c *Config) validate() error {
 	if c.DataDir == "" {
 		fail("WARDEND_DATA_DIR: must not be empty")
 	}
+	if err := validDatabaseURL(c.DatabaseURL); err != nil {
+		fail("WARDEND_DATABASE_URL: %v", err)
+	}
+	if c.DatabaseMaxIdleConns > c.DatabaseMaxOpenConns {
+		fail("WARDEND_DATABASE_MAX_IDLE_CONNS must not be larger than WARDEND_DATABASE_MAX_OPEN_CONNS")
+	}
 	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
 		fail("WARDEND_LISTEN_ADDR: %v", err)
 	}
@@ -396,6 +419,29 @@ func (c *Config) validate() error {
 		fail("WARDEND_REFRESH_TOKEN_LIFETIME must not be shorter than the access token lifetime")
 	}
 	return errors.Join(errs...)
+}
+
+// validDatabaseURL accepts an empty value (SQLite) or a PostgreSQL URL. The
+// error never quotes the value: it holds the database password.
+func validDatabaseURL(v string) error {
+	if v == "" {
+		return nil
+	}
+	scheme, _, ok := strings.Cut(v, "://")
+	switch strings.ToLower(scheme) {
+	case "postgres", "postgresql":
+		if !ok {
+			break
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.Host == "" {
+			return errors.New("not a valid URL (expected postgresql://user:password@host:5432/dbname?sslmode=verify-full)")
+		}
+		return nil
+	case "mysql", "mariadb":
+		return errors.New("MySQL and MariaDB are not supported; use PostgreSQL, or unset it for SQLite")
+	}
+	return errors.New("only postgres:// and postgresql:// URLs are supported; unset it to use SQLite in the data directory")
 }
 
 func isLocalHost(h string) bool {

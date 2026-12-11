@@ -1,0 +1,25 @@
+{{- if and (eq (include "wardend.pgMode" .) "cnpg") .Values.postgres.cnpg.scheduledBackup.enabled }}
+{{- $sb := .Values.postgres.cnpg.scheduledBackup }}
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ include "wardend.cnpgName" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+  {{- with $sb.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  schedule: {{ $sb.schedule | quote }}
+  immediate: {{ $sb.immediate }}
+  cluster:
+    name: {{ include "wardend.cnpgName" . }}
+  {{- with $sb.method }}
+  method: {{ . }}
+  {{- end }}
+  {{- with $sb.pluginConfiguration }}
+  pluginConfiguration:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

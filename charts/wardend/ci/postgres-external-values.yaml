@@ -1,0 +1,21 @@
+# An external PostgreSQL server: URL from a Secret, CA from a ConfigMap, pool
+# settings, egress to the server by address range.
+postgres:
+  pool:
+    maxOpenConns: 20
+    maxIdleConns: 5
+    connMaxLifetime: 15m
+    startupTimeout: 5m
+  external:
+    existingSecret: wardend-database
+    key: uri
+    sslMode: verify-full
+    tls:
+      configMapName: database-ca
+networkPolicy:
+  type: kubernetes
+  egress:
+    enabled: true
+    database:
+      cidrs: [10.20.0.0/24]
+      port: 5432

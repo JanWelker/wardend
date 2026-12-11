@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/JanWelker/wardend/internal/clock"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
-	"github.com/JanWelker/wardend/internal/db"
+	"github.com/JanWelker/wardend/internal/db/dbtest"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/store"
 )
@@ -24,11 +23,7 @@ import (
 // An identity without a device (no such token today, but auth.Device may be
 // nil) must not crash the event upload.
 func TestCollectEventsWithoutDevice(t *testing.T) {
-	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "e.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	d := dbtest.Open(t)
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	st := store.New(d)
 	u := &model.User{ID: crypto.NewUUID(), Enabled: true, CreatedAt: now, UpdatedAt: now, Email: "a@example.com",

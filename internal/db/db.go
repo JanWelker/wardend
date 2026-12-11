@@ -1,9 +1,12 @@
-// Package db opens the SQLite database and applies the embedded migrations.
+// Package db opens the database, SQLite (default) or PostgreSQL, and applies
+// the embedded migrations of that dialect.
 //
-// The driver is modernc.org/sqlite (pure Go), so the binary stays CGO-free.
-// Every connection runs with foreign_keys=ON, WAL journaling and a busy
+// The SQLite driver is modernc.org/sqlite and the PostgreSQL driver
+// github.com/jackc/pgx/v5 (both pure Go), so the binary stays CGO-free.
+// Every SQLite connection runs with foreign_keys=ON, WAL journaling and a busy
 // timeout; write transactions take the lock up front (BEGIN IMMEDIATE) so two
-// writers never deadlock on a lock upgrade.
+// writers never deadlock on a lock upgrade. postgres.go gives PostgreSQL the
+// same one-writer semantics.
 package db
 
 import (
@@ -24,6 +27,33 @@ import (
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
+
+//go:embed migrations_pg/*.sql
+var pgMigrationsFS embed.FS
+
+// Dialect is the SQL dialect of an open database.
+type Dialect int
+
+// The supported databases.
+const (
+	SQLite Dialect = iota
+	Postgres
+)
+
+func (d Dialect) String() string {
+	if d == Postgres {
+		return "PostgreSQL"
+	}
+	return "SQLite"
+}
+
+// DialectOf returns the dialect of a database opened by Open or OpenPostgres.
+func DialectOf(d *sql.DB) Dialect {
+	if _, ok := d.Driver().(pgDriver); ok {
+		return Postgres
+	}
+	return SQLite
+}
 
 // Open opens (creating if needed) the database file at path and applies all
 // pending migrations.
@@ -68,18 +98,27 @@ type Migration struct {
 
 var migrationName = regexp.MustCompile(`^(\d{4})_([a-z0-9_]+)\.sql$`)
 
-// Migrations returns the embedded migrations sorted by version.
-func Migrations() ([]Migration, error) { return loadMigrations(migrationsFS) }
+// Migrations returns the embedded SQLite migrations sorted by version.
+func Migrations() ([]Migration, error) { return loadMigrations(migrationsFS, "migrations") }
 
-func loadMigrations(fsys fs.FS) ([]Migration, error) {
-	entries, err := fs.Glob(fsys, "migrations/*.sql")
+// MigrationsFor returns the embedded migrations of dialect d sorted by
+// version. Both sets use the same version numbers.
+func MigrationsFor(d Dialect) ([]Migration, error) {
+	if d == Postgres {
+		return loadMigrations(pgMigrationsFS, "migrations_pg")
+	}
+	return Migrations()
+}
+
+func loadMigrations(fsys fs.FS, dir string) ([]Migration, error) {
+	entries, err := fs.Glob(fsys, dir+"/*.sql")
 	if err != nil {
 		return nil, err
 	}
 	var out []Migration
 	seen := map[int]string{}
 	for _, p := range entries {
-		base := p[len("migrations/"):]
+		base := p[len(dir)+1:]
 		m := migrationName.FindStringSubmatch(base)
 		if m == nil {
 			return nil, fmt.Errorf("migration %q: name must match NNNN_name.sql", base)
@@ -106,7 +145,7 @@ func loadMigrations(fsys fs.FS) ([]Migration, error) {
 // modules own disjoint number ranges and merge independently, so a lower
 // number can legitimately arrive after a higher one.
 func Migrate(ctx context.Context, d *sql.DB) error {
-	ms, err := Migrations()
+	ms, err := MigrationsFor(DialectOf(d))
 	if err != nil {
 		return err
 	}
@@ -177,6 +216,15 @@ func applyOne(ctx context.Context, d *sql.DB, m Migration) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
+	// Another process may have applied it since appliedVersions (several
+	// instances starting together); the transaction holds the write lock now.
+	var done int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version=?", m.Version).Scan(&done); err != nil {
+		return err
+	}
+	if done > 0 {
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
 		return err
 	}
@@ -186,6 +234,10 @@ func applyOne(ctx context.Context, d *sql.DB, m Migration) error {
 	}
 	// Foreign keys cannot be checked per statement inside a migration that
 	// rebuilds tables, so verify the whole database before committing.
+	// PostgreSQL checks them in every statement, DDL included.
+	if DialectOf(d) == Postgres {
+		return tx.Commit()
+	}
 	bad, err := foreignKeyViolations(ctx, tx)
 	if err != nil {
 		return err

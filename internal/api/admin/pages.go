@@ -14,6 +14,7 @@ import (
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/db"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/store"
@@ -426,6 +427,11 @@ func (h *handler) testSMTP(w http.ResponseWriter, r *http.Request, s *session) e
 
 func (h *handler) backupDB(w http.ResponseWriter, r *http.Request, s *session) error {
 	const back = "/diagnostics"
+	if h.d.Store.Dialect() == db.Postgres {
+		return h.result(w, s, http.StatusNotImplemented, "Backup not available",
+			"The database is PostgreSQL: back it up with pg_dump or with the backups of your PostgreSQL operator. "+
+				"Also back up the data directory (signing keys, attachments, Send files).", back)
+	}
 	dir := filepath.Join(h.d.Config.DataDir, "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return httpx.Internal(err)

@@ -92,7 +92,137 @@ restart the pod after changing the Secret.
 none. With `enabled: false` the data directory is an `emptyDir` and every pod
 restart wipes the vault: for tests only. Back up the volume with snapshots or
 the admin panel's database backup; the database runs in WAL mode, so a file
-copy of the running database is not a backup.
+copy of the running database is not a backup. With PostgreSQL the volume still
+holds the keys and files, see below.
+
+### PostgreSQL
+
+By default wardend keeps its SQLite database in the data directory. It can use
+PostgreSQL instead, through an external server (`postgres.external`) or a
+[CloudNativePG](https://cloudnative-pg.io/) cluster the chart renders
+(`postgres.cnpg`). The two are mutually exclusive, and so is
+`secrets.keys.databaseUrl` (the raw `WARDEND_DATABASE_URL` secret key): the
+render fails when more than one is set.
+
+The data directory and its volume stay in both modes: they hold the RSA
+signing key and the code key, attachments, Send files and the icon cache. Only
+the database file is gone, so back up the PostgreSQL database (the admin
+panel's backup button points you to `pg_dump` or your operator's backups) and
+the volume. **`replicas` stays one** here too: the websocket hub and the rate
+limiters live in the process's memory, and the volume is `ReadWriteOnce`;
+PostgreSQL does not change that. The connection pool (`postgres.pool`) maps to
+`WARDEND_DATABASE_MAX_OPEN_CONNS`, `..._MAX_IDLE_CONNS`, `..._CONN_MAX_LIFETIME`
+and `..._STARTUP_TIMEOUT`: at start-up wardend retries the connection with
+backoff until the timeout, but an authentication error or an unknown database
+fails at once.
+
+#### External server
+
+Put the URL in a Secret you manage; the URL never goes into values:
+
+```sh
+kubectl -n wardend create secret generic wardend-database \
+  --from-literal=uri='postgres://wardend:CHANGE-ME@db.example.com:5432/wardend'
+```
+
+```yaml
+postgres:
+  external:
+    existingSecret: wardend-database   # key `uri` by default (postgres.external.key)
+    sslMode: verify-full               # PGSSLMODE for what the URL does not set
+    tls:
+      secretName: database-ca          # or configMapName; mounted, PGSSLROOTCERT is set
+      key: ca.crt
+networkPolicy:
+  type: kubernetes
+  egress:
+    enabled: true
+    database:                          # with egress on, say where the server is
+      cidrs: [10.20.0.0/24]
+      port: 5432
+```
+
+The key is mounted read-only and passed as `WARDEND_DATABASE_URL_FILE`. With
+`networkPolicy.egress.enabled` the render fails unless `egress.database` names
+the server (`cidrs`, `pods`, and `fqdns` with the `cilium` type).
+
+#### CloudNativePG
+
+The chart renders a `postgresql.cnpg.io/v1` `Cluster`; it does not install the
+operator, whose CRDs must exist first (install the operator from its
+[documentation](https://cloudnative-pg.io/documentation/current/installation_upgrade/)).
+A minimal example:
+
+```yaml
+postgres:
+  cnpg:
+    enabled: true
+    instances: 1
+    storage:
+      size: 10Gi
+      storageClass: standard
+    parameters:
+      max_connections: "100"
+```
+
+wardend reads the connection URI from the Secret `<cluster>-app` (key `uri`)
+that the operator creates, and verifies the server certificate against the CA in
+`<cluster>-ca` (key `ca.crt`): `PGSSLMODE=verify-full` and `PGSSLROOTCERT` are
+set (`postgres.cnpg.sslMode` changes the mode). Both are mounted into the pod,
+so on a first install the pod waits in `ContainerCreating` until the operator
+has created the Secrets, and wardend's own start-up retry then covers the
+database becoming ready. There is no init container.
+
+The values model instances, `imageName` (the operator default when empty),
+storage, resources, `postgresql.parameters`, the database and owner (both
+`wardend`), `enablePDB` and `affinity`. Everything else goes through
+pass-through values: `backup`, `plugins` (for example the barman-cloud
+plugin), `extraSpec` (merged over the rendered `spec`), and `annotations` and
+`labels` of the Cluster, such as Argo CD sync waves and options.
+
+```yaml
+postgres:
+  cnpg:
+    enabled: true
+    plugins:
+      - name: barman-cloud.cloudnative-pg.io
+        isWALArchiver: true
+        parameters:
+          barmanObjectName: wardend-backups   # an ObjectStore you create
+    annotations:
+      argocd.argoproj.io/sync-wave: "-1"
+    podMonitor:
+      enabled: true                  # needs the Prometheus operator
+      labels:
+        release: prometheus
+    scheduledBackup:
+      enabled: true
+      method: plugin
+      pluginConfiguration:
+        name: barman-cloud.cloudnative-pg.io
+```
+
+With a network policy (`networkPolicy.type` `kubernetes` or `cilium`), the
+chart adds a second policy for the database pods that admits wardend and the
+cluster's own pods on 5432, the operator namespace
+(`postgres.cnpg.networkPolicy.operatorNamespace`, default `cnpg-system`) on
+5432 and the status port 8000, and, with the PodMonitor, Prometheus
+(`postgres.cnpg.networkPolicy.prometheus`) on the metrics port 9187. wardend's
+own egress policy gains a rule for the database pods. The egress of the
+database pods is not restricted.
+
+**Deleting the release does not delete the database.** The `Cluster` carries
+`helm.sh/resource-policy: keep`, so `helm uninstall` leaves it, with its data.
+To remove it on purpose:
+
+```sh
+kubectl -n wardend delete cluster <release>-wardend-db
+```
+
+What happens to its volumes and backups then follows the operator's rules (the
+PVCs are owned by the Cluster and go with it; object-store backups stay until
+you delete them). A reinstall under the same release name fails on the leftover Cluster until you
+delete it or adopt it into the release with Helm's ownership labels and annotations.
 
 ### Exposure
 

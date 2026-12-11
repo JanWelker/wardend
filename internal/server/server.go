@@ -112,7 +112,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
-	sqlDB, err := db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
+	sqlDB, err := openDB(ctx, cfg, log)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +198,27 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		httpx.CORS(httpx.CORSOptions{DomainOrigin: cfg.DomainOrigin}),
 	)
 	return s, nil
+}
+
+// openDB opens PostgreSQL when WARDEND_DATABASE_URL is set and SQLite in the
+// data directory otherwise. The data directory is needed either way: it
+// holds the signing keys, attachments, Sends and icons.
+func openDB(ctx context.Context, cfg *config.Config, log *slog.Logger) (*sql.DB, error) {
+	if cfg.DatabaseURL == "" {
+		return db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
+	}
+	d, err := db.OpenPostgres(ctx, cfg.DatabaseURL, db.PostgresOptions{
+		MaxOpenConns:    cfg.DatabaseMaxOpenConns,
+		MaxIdleConns:    cfg.DatabaseMaxIdleConns,
+		ConnMaxLifetime: cfg.DatabaseConnMaxLifetime,
+		StartupTimeout:  cfg.DatabaseStartupTimeout,
+		Log:             log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Info("database", "dialect", db.Postgres.String())
+	return d, nil
 }
 
 // HTTPServer returns an http.Server with the configured limits and timeouts.

@@ -18,6 +18,7 @@ import (
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/db/dbtest"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/storage"
 	"github.com/JanWelker/wardend/internal/store"
@@ -365,7 +366,7 @@ func TestCSRFRequiredEverywhere(t *testing.T) {
 		t.Errorf("login with wrong csrf: %d", resp.StatusCode)
 	}
 	// The valid header form also works.
-	if resp, _ := b.do(http.MethodPost, "/admin/config/backup_db", url.Values{}, "X-CSRF-Token", csrf); resp.StatusCode != http.StatusOK {
+	if resp, _ := b.do(http.MethodPost, "/admin/config/backup_db", url.Values{}, "X-CSRF-Token", csrf); resp.StatusCode != backupStatus() {
 		t.Errorf("header CSRF token rejected: %d", resp.StatusCode)
 	}
 }
@@ -835,7 +836,39 @@ func TestTrustedProxyDiagnostics(t *testing.T) {
 	}
 }
 
+// backupStatus is the answer to a backup request: a file on SQLite, a
+// pointer to pg_dump on PostgreSQL.
+func backupStatus() int {
+	if dbtest.Postgres() {
+		return http.StatusNotImplemented
+	}
+	return http.StatusOK
+}
+
+func TestBackupPostgres(t *testing.T) {
+	if !dbtest.Postgres() {
+		t.Skip("PostgreSQL only")
+	}
+	srv := newSrv(t)
+	b := newBrowser(t, srv)
+	b.mustLogin()
+	_, diag := b.do(http.MethodGet, "/admin/diagnostics", nil)
+	if strings.Contains(diag, "backup_db") || !strings.Contains(diag, "pg_dump") || !strings.Contains(diag, "PostgreSQL") {
+		t.Error("diagnostics page offers a backup on PostgreSQL or does not point to pg_dump")
+	}
+	resp, page := b.post("/admin/config/backup_db", b.pageCSRF(), nil)
+	if resp.StatusCode != http.StatusNotImplemented || !strings.Contains(page, "pg_dump") {
+		t.Fatalf("backup on PostgreSQL: %d", resp.StatusCode)
+	}
+	if files, _ := filepath.Glob(filepath.Join(srv.Config.DataDir, "backups", "*")); len(files) != 0 {
+		t.Fatalf("backup files on PostgreSQL: %v", files)
+	}
+}
+
 func TestBackup(t *testing.T) {
+	if dbtest.Postgres() {
+		t.Skip("SQLite only (VACUUM INTO); see TestBackupPostgres")
+	}
 	srv := newSrv(t)
 	srv.NewUser("alice@example.com")
 	b := newBrowser(t, srv)

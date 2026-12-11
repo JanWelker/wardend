@@ -16,9 +16,9 @@
 <button type="submit">Send test mail</button>
 </form>
 <h2>Database backup</h2>
-<p>Writes a consistent copy of the database into <code>backups/</code> in the data directory (mode 0600). The copy contains password hashes and encrypted vaults; protect it like the database itself.</p>
+{{if .SQLiteBackup}}<p>Writes a consistent copy of the database into <code>backups/</code> in the data directory (mode 0600). The copy contains password hashes and encrypted vaults; protect it like the database itself.</p>
 <form method="post" action="{{.Base}}/config/backup_db" class="inline">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button type="submit">Create backup</button>
-</form>
+</form>{{else}}<p>The database is PostgreSQL: back it up with <code>pg_dump</code> or with the backups of your PostgreSQL operator. Back up the data directory too (signing keys, attachments, Send files).</p>{{end}}
 {{template "foot" .}}

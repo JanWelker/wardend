@@ -62,6 +62,23 @@
         "kubernetes/kubernetes"
       ],
       "allowedVersions": "/^v?1\\.29\\./"
+    },
+    {
+      "description": "The CloudNativePG variant of chart-e2e runs on its own Kubernetes minor (KIND_NODE_IMAGE_CNPG, KUBECTL_VERSION_CNPG), one the operator supports; moving it is a decision made by hand.",
+      "matchDepNames": [
+        "kindest/node",
+        "kubernetes/kubernetes"
+      ],
+      "matchCurrentValue": "/^v1\\.35\\./",
+      "allowedVersions": "/^v1\\.35\\./"
+    },
+    {
+      "description": "POSTGRES_OLDEST_IMAGE tests the oldest supported PostgreSQL major (docs/configuration.md); it moves by hand when that support ends.",
+      "matchDepNames": [
+        "postgres"
+      ],
+      "matchCurrentValue": "/^15\\./",
+      "allowedVersions": "/^15\\./"
     }
   ],
   "customManagers": [
@@ -120,6 +137,42 @@
       ],
       "datasourceTemplate": "docker",
       "autoReplaceStringTemplate": "# renovate-kind-node: depName={{{depName}}}\n  KIND_NODE_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "description": "The PostgreSQL image of test-postgres and e2e-postgres (newest major), pinned by tag and digest under a `# renovate-postgres:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-postgres:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*POSTGRES_NEWEST_IMAGE:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-postgres: depName={{{depName}}}\n  POSTGRES_NEWEST_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "description": "The PostgreSQL image of test-postgres (oldest supported major), pinned by tag and digest under a `# renovate-postgres:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-postgres:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*POSTGRES_OLDEST_IMAGE:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-postgres: depName={{{depName}}}\n  POSTGRES_OLDEST_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "description": "The kind node image of the CloudNativePG variant of chart-e2e, pinned by tag and digest under a `# renovate-kind-node-cnpg:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-kind-node-cnpg:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*KIND_NODE_IMAGE_CNPG:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-kind-node-cnpg: depName={{{depName}}}\n  KIND_NODE_IMAGE_CNPG: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
     }
   ]
 }

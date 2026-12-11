@@ -3,6 +3,7 @@
 # and by the chart-e2e job of ci.yml:
 #
 #   scripts/chart/e2e.sh <image>
+#   E2E_VARIANT=cnpg scripts/chart/e2e.sh <image>
 #
 # <image> is a repo:tag in the local Docker daemon; it is loaded into the
 # node and used with pullPolicy Never, so the test runs the image built in the
@@ -21,6 +22,15 @@
 # Install 2: a path prefix in the domain, no persistence, a NetworkPolicy:
 #   the probes and `helm test` must follow the prefix.
 #
+# E2E_VARIANT=cnpg (default: sqlite, the steps above) runs a different test on
+# its own cluster: the CloudNativePG operator (pinned release manifest) is
+# installed, then the chart with postgres.cnpg.enabled and small volumes. Ready,
+# `helm test`, the API, the schema in PostgreSQL, a pod replacement, and
+# `helm uninstall` must leave the Cluster in place (helm.sh/resource-policy: keep).
+# CNPG_VERSION picks the operator release, CNPG_TIMEOUT the wait for the database.
+# The operator supports only recent Kubernetes versions: use KIND_NODE_IMAGE
+# for a node image it supports (see its supported releases page).
+#
 # Not tested here: Gateway or Ingress routing and the Cilium policy (no
 # controller or CNI for them; kubeconform validates the objects),
 # External Secrets.
@@ -37,6 +47,16 @@ tag="${IMAGE_REF##*:}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 chart="$root/charts/wardend"
 CLUSTER="${CLUSTER:-wardend-e2e}"
+VARIANT="${E2E_VARIANT:-sqlite}"
+CNPG_VERSION="${CNPG_VERSION:-1.30.3}"
+CNPG_TIMEOUT="${CNPG_TIMEOUT:-8m}"
+case "$VARIANT" in
+  sqlite | cnpg) ;;
+  *)
+    echo "E2E_VARIANT must be sqlite or cnpg, got $VARIANT" >&2
+    exit 2
+    ;;
+esac
 NS=wardend-e2e
 KEEP="${KEEP:-0}"
 work="$(mktemp -d)"
@@ -58,6 +78,10 @@ cleanup() {
   if [ "$rc" -ne 0 ] && [ "$created" = true ]; then
     echo "::group::cluster state"
     kubectl -n "$NS" get all,pvc,secret,networkpolicy -o wide || true
+    if [ "$VARIANT" = cnpg ]; then
+      kubectl -n "$NS" get clusters.postgresql.cnpg.io -o yaml || true
+      kubectl -n cnpg-system logs deployment/cnpg-controller-manager --tail=200 || true
+    fi
     kubectl -n "$NS" describe pods || true
     for p in $(kubectl -n "$NS" get pods -o name 2>/dev/null); do
       echo "--- logs $p"
@@ -86,7 +110,7 @@ install() {
   step "helm upgrade --install $rel"
   helm upgrade --install "$rel" "$chart" -n "$NS" \
     --set "image.repository=$repo" --set "image.tag=$tag" --set image.pullPolicy=Never \
-    --wait --timeout 3m "$@"
+    --wait --timeout "${HELM_TIMEOUT:-3m}" "$@"
 }
 
 # http <release> <path> [curl args]: the status code of a request through a
@@ -133,6 +157,46 @@ kubectl create namespace "$NS"
 kubectl label namespace "$NS" \
   pod-security.kubernetes.io/enforce=restricted \
   pod-security.kubernetes.io/enforce-version=latest
+
+if [ "$VARIANT" = cnpg ]; then
+  step "installing the CloudNativePG operator $CNPG_VERSION"
+  # Server-side: the CRDs are too large for the client-side annotation.
+  kubectl apply --server-side -f \
+    "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v${CNPG_VERSION}/cnpg-${CNPG_VERSION}.yaml"
+  kubectl wait --for=condition=Established --timeout=2m crd/clusters.postgresql.cnpg.io
+  kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=3m
+
+  # The pod starts before the operator has created the Secrets and the
+  # database is up: it waits in ContainerCreating, then wardend retries.
+  HELM_TIMEOUT="$CNPG_TIMEOUT" install one --set config.WARDEND_SIGNUPS_ALLOWED=true \
+    --set postgres.cnpg.enabled=true --set postgres.cnpg.storage.size=1Gi \
+    --set persistence.size=1Gi
+  helm test one -n "$NS" --logs
+  expect one /alive 200
+  expect one /api/config 200
+  expect one /notifications/hub/negotiate 401 -X POST
+  test "$(k get clusters.postgresql.cnpg.io one-wardend-db -o jsonpath='{.status.phase}')" = "Cluster in healthy state"
+  # wardend ran its migrations in PostgreSQL, not in a SQLite file.
+  tables="$(k exec one-wardend-db-1 -c postgres -- psql -U postgres -d wardend -tAc \
+    "select count(*) from information_schema.tables where table_schema = 'public'")"
+  [ "${tables:-0}" -gt 0 ] || {
+    echo "no tables in the wardend database" >&2
+    exit 1
+  }
+  step "PostgreSQL has $tables tables"
+
+  step "replacing the pod: it must reconnect and reuse the data volume"
+  k rollout restart deployment/one-wardend
+  k rollout status deployment/one-wardend --timeout=3m
+  helm test one -n "$NS"
+
+  step "uninstalling: the Cluster must stay"
+  helm uninstall one -n "$NS"
+  k get clusters.postgresql.cnpg.io one-wardend-db
+  k delete clusters.postgresql.cnpg.io one-wardend-db --wait=true --timeout=3m
+  echo "chart e2e (cnpg): ok"
+  exit 0
+fi
 
 # --- install 1
 install one --set config.WARDEND_SIGNUPS_ALLOWED=true

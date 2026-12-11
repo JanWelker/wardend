@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/JanWelker/wardend/internal/db"
 )
 
 // AdminUserRow is one line of the admin users overview.
@@ -135,10 +138,24 @@ func (s *Store) AdminRemoveTwoFactor(ctx context.Context, userID string, now tim
 	return removed, err
 }
 
+// AdminPostgresInfo returns the size of the PostgreSQL database and the
+// server version (admin diagnostics).
+func (s *Store) AdminPostgresInfo(ctx context.Context) (size int64, version string, err error) {
+	err = s.q.QueryRowContext(ctx, `SELECT pg_database_size(current_database()), current_setting('server_version')`).Scan(&size, &version)
+	return size, version, err
+}
+
+// ErrBackupUnsupported is returned by AdminBackupTo on PostgreSQL, whose
+// backups are pg_dump's or the database operator's job.
+var ErrBackupUnsupported = errors.New("database backup from the admin panel needs SQLite; use pg_dump or the backups of your PostgreSQL operator")
+
 // AdminBackupTo writes a consistent copy of the database to path with
 // VACUUM INTO. path must not exist; the caller generates it (never from
 // request data).
 func (s *Store) AdminBackupTo(ctx context.Context, path string) error {
+	if s.dialect == db.Postgres {
+		return ErrBackupUnsupported
+	}
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
 		return fmt.Errorf("backup database: %w", err)
 	}

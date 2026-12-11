@@ -1,0 +1,15 @@
+# CloudNativePG with a plain NetworkPolicy and the minimal Cluster.
+postgres:
+  cnpg:
+    enabled: true
+    podMonitor:
+      enabled: true
+    networkPolicy:
+      prometheus:
+        namespace: monitoring
+        podLabels:
+          app.kubernetes.io/name: prometheus
+networkPolicy:
+  type: kubernetes
+  egress:
+    enabled: true

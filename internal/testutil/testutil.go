@@ -5,7 +5,7 @@
 // Typical use:
 //
 //	func TestSomething(t *testing.T) {
-//		srv := testutil.NewServer(t)                 // temp SQLite db, fake clock, recording mailer
+//		srv := testutil.NewServer(t)                 // temp db, fake clock, recording mailer
 //		alice := srv.NewClient("alice@example.com")  // fresh keys, nothing sent yet
 //		alice.MustRegister()                         // send-verification-email + register/finish
 //		alice.MustLogin()                            // password grant, stores access/refresh token
@@ -29,6 +29,9 @@
 // recording mailer, so tests run with mail enabled and still read tokens), srv.Notifier records pushes, srv.Clock is a clock.Fake shared by
 // JWTs, the store and rate limiters (srv.Clock.Advance to expire tokens),
 // srv.Deps gives direct access to the store for setup and assertions.
+//
+// The database is SQLite in a temp dir, or a fresh PostgreSQL schema when
+// WARDEND_TEST_DATABASE_URL is set (see internal/db/dbtest).
 //
 // Defaults favour speed: low KDF iteration counts (5000 client, 1000 server)
 // and rate limits high enough not to trigger. Tests about limits set their
@@ -55,6 +58,7 @@ import (
 	"github.com/JanWelker/wardend/internal/clock"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/db/dbtest"
 	"github.com/JanWelker/wardend/internal/server"
 )
 
@@ -92,6 +96,9 @@ type Server struct {
 func TestConfig(t testing.TB) *config.Config {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
+	if dbtest.Postgres() {
+		cfg.DatabaseURL = dbtest.SchemaURL(t)
+	}
 	cfg.SignupsAllowed = true
 	cfg.PasswordIterations = PasswordIterations
 	cfg.ClientKDFIter = ClientKDFIter

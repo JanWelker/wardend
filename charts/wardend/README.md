@@ -92,7 +92,137 @@ restart the pod after changing the Secret.
 none. With `enabled: false` the data directory is an `emptyDir` and every pod
 restart wipes the vault: for tests only. Back up the volume with snapshots or
 the admin panel's database backup; the database runs in WAL mode, so a file
-copy of the running database is not a backup.
+copy of the running database is not a backup. With PostgreSQL the volume still
+holds the keys and files, see below.
+
+### PostgreSQL
+
+By default wardend keeps its SQLite database in the data directory. It can use
+PostgreSQL instead, through an external server (`postgres.external`) or a
+[CloudNativePG](https://cloudnative-pg.io/) cluster the chart renders
+(`postgres.cnpg`). The two are mutually exclusive, and so is
+`secrets.keys.databaseUrl` (the raw `WARDEND_DATABASE_URL` secret key): the
+render fails when more than one is set.
+
+The data directory and its volume stay in both modes: they hold the RSA
+signing key and the code key, attachments, Send files and the icon cache. Only
+the database file is gone, so back up the PostgreSQL database (the admin
+panel's backup button points you to `pg_dump` or your operator's backups) and
+the volume. **`replicas` stays one** here too: the websocket hub and the rate
+limiters live in the process's memory, and the volume is `ReadWriteOnce`;
+PostgreSQL does not change that. The connection pool (`postgres.pool`) maps to
+`WARDEND_DATABASE_MAX_OPEN_CONNS`, `..._MAX_IDLE_CONNS`, `..._CONN_MAX_LIFETIME`
+and `..._STARTUP_TIMEOUT`: at start-up wardend retries the connection with
+backoff until the timeout, but an authentication error or an unknown database
+fails at once.
+
+#### External server
+
+Put the URL in a Secret you manage; the URL never goes into values:
+
+```sh
+kubectl -n wardend create secret generic wardend-database \
+  --from-literal=uri='postgres://wardend:CHANGE-ME@db.example.com:5432/wardend'
+```
+
+```yaml
+postgres:
+  external:
+    existingSecret: wardend-database   # key `uri` by default (postgres.external.key)
+    sslMode: verify-full               # PGSSLMODE for what the URL does not set
+    tls:
+      secretName: database-ca          # or configMapName; mounted, PGSSLROOTCERT is set
+      key: ca.crt
+networkPolicy:
+  type: kubernetes
+  egress:
+    enabled: true
+    database:                          # with egress on, say where the server is
+      cidrs: [10.20.0.0/24]
+      port: 5432
+```
+
+The key is mounted read-only and passed as `WARDEND_DATABASE_URL_FILE`. With
+`networkPolicy.egress.enabled` the render fails unless `egress.database` names
+the server (`cidrs`, `pods`, and `fqdns` with the `cilium` type).
+
+#### CloudNativePG
+
+The chart renders a `postgresql.cnpg.io/v1` `Cluster`; it does not install the
+operator, whose CRDs must exist first (install the operator from its
+[documentation](https://cloudnative-pg.io/documentation/current/installation_upgrade/)).
+A minimal example:
+
+```yaml
+postgres:
+  cnpg:
+    enabled: true
+    instances: 1
+    storage:
+      size: 10Gi
+      storageClass: standard
+    parameters:
+      max_connections: "100"
+```
+
+wardend reads the connection URI from the Secret `<cluster>-app` (key `uri`)
+that the operator creates, and verifies the server certificate against the CA in
+`<cluster>-ca` (key `ca.crt`): `PGSSLMODE=verify-full` and `PGSSLROOTCERT` are
+set (`postgres.cnpg.sslMode` changes the mode). Both are mounted into the pod,
+so on a first install the pod waits in `ContainerCreating` until the operator
+has created the Secrets, and wardend's own start-up retry then covers the
+database becoming ready. There is no init container.
+
+The values model instances, `imageName` (the operator default when empty),
+storage, resources, `postgresql.parameters`, the database and owner (both
+`wardend`), `enablePDB` and `affinity`. Everything else goes through
+pass-through values: `backup`, `plugins` (for example the barman-cloud
+plugin), `extraSpec` (merged over the rendered `spec`), and `annotations` and
+`labels` of the Cluster, such as Argo CD sync waves and options.
+
+```yaml
+postgres:
+  cnpg:
+    enabled: true
+    plugins:
+      - name: barman-cloud.cloudnative-pg.io
+        isWALArchiver: true
+        parameters:
+          barmanObjectName: wardend-backups   # an ObjectStore you create
+    annotations:
+      argocd.argoproj.io/sync-wave: "-1"
+    podMonitor:
+      enabled: true                  # needs the Prometheus operator
+      labels:
+        release: prometheus
+    scheduledBackup:
+      enabled: true
+      method: plugin
+      pluginConfiguration:
+        name: barman-cloud.cloudnative-pg.io
+```
+
+With a network policy (`networkPolicy.type` `kubernetes` or `cilium`), the
+chart adds a second policy for the database pods that admits wardend and the
+cluster's own pods on 5432, the operator namespace
+(`postgres.cnpg.networkPolicy.operatorNamespace`, default `cnpg-system`) on
+5432 and the status port 8000, and, with the PodMonitor, Prometheus
+(`postgres.cnpg.networkPolicy.prometheus`) on the metrics port 9187. wardend's
+own egress policy gains a rule for the database pods. The egress of the
+database pods is not restricted.
+
+**Deleting the release does not delete the database.** The `Cluster` carries
+`helm.sh/resource-policy: keep`, so `helm uninstall` leaves it, with its data.
+To remove it on purpose:
+
+```sh
+kubectl -n wardend delete cluster <release>-wardend-db
+```
+
+What happens to its volumes and backups then follows the operator's rules (the
+PVCs are owned by the Cluster and go with it; object-store backups stay until
+you delete them). A reinstall under the same release name fails on the leftover Cluster until you
+delete it or adopt it into the release with Helm's ownership labels and annotations.
 
 ### Exposure
 
@@ -173,6 +303,10 @@ Kubernetes: `>=1.29.0-0`
 | nameOverride | string | `""` | Overrides the chart name in resource names. |
 | networkPolicy.egress.allowDns | bool | `true` | Allow DNS lookups to the cluster DNS. Turn off where the platform grants them cluster-wide. |
 | networkPolicy.egress.cidrs | list | `[]` | Address ranges the pod may reach. Entries: `cidr`, optional `except` list, and `ports` (default `[443]`). |
+| networkPolicy.egress.database.cidrs | list | `[]` | Address ranges of the database server (strings such as `10.20.0.0/24`). |
+| networkPolicy.egress.database.fqdns | list | `[]` | `cilium` type: host names of the database server. |
+| networkPolicy.egress.database.pods | list | `[]` | Pods of the database in the cluster: entries `namespace` (default: the release namespace) and `labels` (a pod label map). |
+| networkPolicy.egress.database.port | int | `5432` | Database port. |
 | networkPolicy.egress.enabled | bool | `false` | Restrict egress to what is listed here (plus DNS). Off: egress is not limited by this chart. |
 | networkPolicy.egress.fqdns | list | `[]` | `cilium` type: outside names the pod may reach. Entries: `name` or `pattern` (a wildcard such as `*.example.com`), and `ports` (default `[443]`). |
 | networkPolicy.ingress.entities | list | `["ingress"]` | `cilium` type: entities allowed to reach the HTTP port besides `host` and `remote-node` (always allowed for the probes). `ingress` is Cilium's Gateway and Ingress proxy. |
@@ -188,11 +322,53 @@ Kubernetes: `>=1.29.0-0`
 | podAnnotations | object | `{}` | Pod annotations. |
 | podLabels | object | `{}` | Extra pod labels. |
 | podSecurityContext | object | `{"fsGroup":65532,"fsGroupChangePolicy":"OnRootMismatch","runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod security context. fsGroup makes the data volume writable for uid 65532. |
+| postgres.cnpg.affinity | object | `{}` | `spec.affinity` of the Cluster. |
+| postgres.cnpg.annotations | object | `{}` | Annotations of the Cluster (for example Argo CD `argocd.argoproj.io/sync-wave` and `sync-options`). `helm.sh/resource-policy: keep` is always added. |
+| postgres.cnpg.backup | object | `{}` | `spec.backup` of the Cluster (barman object store, retention, volume snapshots). |
+| postgres.cnpg.database | string | `"wardend"` | Name of the database. |
+| postgres.cnpg.enablePDB | string | `nil` | Create the PodDisruptionBudget; empty leaves the operator default. |
+| postgres.cnpg.enabled | bool | `false` | Render a CloudNativePG `Cluster` and connect wardend to it (URI from the operator's `<cluster>-app` Secret, server verified with `<cluster>-ca`). |
+| postgres.cnpg.extraSpec | object | `{}` | Anything else of `spec`, merged over what the chart renders (for example `externalClusters`, `inheritedMetadata`, `walStorage`). Keys set here win. |
+| postgres.cnpg.imageName | string | `""` | PostgreSQL image; empty uses the operator's default. |
+| postgres.cnpg.instances | int | `1` | Number of PostgreSQL instances. |
+| postgres.cnpg.labels | object | `{}` | Extra labels of the Cluster. |
+| postgres.cnpg.name | string | `""` | Cluster name; empty uses `<release full name>-db`. |
+| postgres.cnpg.networkPolicy.enabled | bool | `true` | With `networkPolicy.type` other than `none`: also render a policy for the database pods (admits wardend, the cluster's own pods, the operator and, with the PodMonitor, Prometheus). Their egress is not restricted. |
+| postgres.cnpg.networkPolicy.operatorNamespace | string | `"cnpg-system"` | Namespace of the CloudNativePG operator. |
+| postgres.cnpg.networkPolicy.prometheus.namespace | string | `"monitoring"` | Namespace of Prometheus, which scrapes port 9187. |
+| postgres.cnpg.networkPolicy.prometheus.podLabels | object | `{}` | Labels its pods must carry; empty admits every pod of the namespace. |
+| postgres.cnpg.owner | string | `"wardend"` | Owner of the database (the application user). |
+| postgres.cnpg.parameters | object | `{}` | `postgresql.parameters` (for example `max_connections: "100"`). |
+| postgres.cnpg.plugins | list | `[]` | `spec.plugins` of the Cluster (for example the `barman-cloud.cloudnative-pg.io` plugin). |
+| postgres.cnpg.podMonitor.enabled | bool | `false` | Render a `monitoring.coreos.com/v1` PodMonitor for the database pods (needs the Prometheus operator). |
+| postgres.cnpg.podMonitor.interval | string | `""` | Scrape interval; empty uses the Prometheus default. |
+| postgres.cnpg.podMonitor.labels | object | `{}` | Extra labels of the PodMonitor (for example the `release` label your Prometheus selects on). |
+| postgres.cnpg.resources | object | `{}` | Resources of the PostgreSQL pods (requests and limits). |
+| postgres.cnpg.scheduledBackup.annotations | object | `{}` | Annotations of the ScheduledBackup. |
+| postgres.cnpg.scheduledBackup.enabled | bool | `false` | Render a `ScheduledBackup` (needs `backup` or `plugins` configured). |
+| postgres.cnpg.scheduledBackup.immediate | bool | `true` | Take a backup right away. |
+| postgres.cnpg.scheduledBackup.method | string | `""` | Backup method (`barmanObjectStore`, `volumeSnapshot`, `plugin`); empty uses the operator default. |
+| postgres.cnpg.scheduledBackup.pluginConfiguration | object | `{}` | `pluginConfiguration` for `method: plugin` (for example `name: barman-cloud.cloudnative-pg.io`). |
+| postgres.cnpg.scheduledBackup.schedule | string | `"0 0 2 * * *"` | Schedule, six fields with seconds (CloudNativePG cron). |
+| postgres.cnpg.sslMode | string | `"verify-full"` | `PGSSLMODE` wardend uses. `verify-full` checks the server certificate against the cluster CA. |
+| postgres.cnpg.storage.size | string | `"5Gi"` | Size of each instance's volume. |
+| postgres.cnpg.storage.storageClass | string | `""` | Storage class; empty uses the cluster default. |
+| postgres.external.existingSecret | string | `""` | Name of an existing Secret that holds the database URL (`postgres://user:password@host:5432/db`). Setting it selects this mode; the URL never goes into values. The key is mounted and passed as `WARDEND_DATABASE_URL_FILE`. |
+| postgres.external.key | string | `"uri"` | Key of the URL in that Secret. |
+| postgres.external.sslMode | string | `""` | `PGSSLMODE` for what the URL does not set (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`); empty leaves the driver default. |
+| postgres.external.tls.configMapName | string | `""` | ConfigMap holding that CA certificate instead. |
+| postgres.external.tls.key | string | `"ca.crt"` | Key of the CA certificate in the Secret or ConfigMap. |
+| postgres.external.tls.secretName | string | `""` | Secret holding the CA certificate that signed the server certificate (mounted, `PGSSLROOTCERT` set). Not together with `configMapName`. |
+| postgres.pool.connMaxLifetime | string | `""` | Longest age of a connection, a Go duration (server default `30m`). |
+| postgres.pool.maxIdleConns | string | `""` | Idle connections kept (server default 5). |
+| postgres.pool.maxOpenConns | string | `""` | Open connections at most (server default 10). |
+| postgres.pool.startupTimeout | string | `""` | How long start-up retries the connection, a Go duration (server default `2m`). Authentication errors and an unknown database fail at once. |
 | priorityClassName | string | `""` | Priority class of the pod. |
 | readinessProbe | object | `{"periodSeconds":10,"timeoutSeconds":5}` | Readiness probe timing. |
 | resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"20m","memory":"64Mi"}}` | Container resources. No CPU limit: it only throttles. The memory limit leaves room for the 64 MiB import bodies. |
 | secrets.existingSecret | string | `""` | Name of an existing Secret holding the secret settings. Empty mounts no secrets. The chart never creates a Secret. |
 | secrets.keys.adminToken | string | `""` | Key of `WARDEND_ADMIN_TOKEN` (an Argon2id PHC string); empty leaves the admin panel off. |
+| secrets.keys.databaseUrl | string | `""` | Key of `WARDEND_DATABASE_URL` (a `postgres://` URL). Prefer `postgres.external` or `postgres.cnpg`, which also set the TLS defaults; the three cannot be combined. |
 | secrets.keys.duoSecretKey | string | `""` | Key of `WARDEND_DUO_SKEY`. |
 | secrets.keys.hibpApiKey | string | `""` | Key of `WARDEND_HIBP_API_KEY`. |
 | secrets.keys.pushInstallationKey | string | `""` | Key of `WARDEND_PUSH_INSTALLATION_KEY`. |

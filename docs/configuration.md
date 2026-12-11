@@ -24,8 +24,8 @@ An empty variable counts as unset, so the default applies.
 
 ### Secrets and `_FILE`
 
-`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY` and
-`WARDEND_PUSH_INSTALLATION_KEY` also accept a
+`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY`,
+`WARDEND_PUSH_INSTALLATION_KEY` and `WARDEND_DATABASE_URL` also accept a
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
@@ -39,7 +39,7 @@ the `_FILE` variables (see the chart README).
 | --- | --- | --- |
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
-| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, attachments and send files. The container image sets `/data`. Must be writable by the server user. |
+| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys, attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
 | `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
@@ -49,6 +49,42 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |
 | `WARDEND_FILL_ASSIST_RULES_URL` | `https://fillassist.bitwarden.com` | Autofill rules URL advertised to clients. Must be an `https` URL. |
 | `WARDEND_HIBP_API_KEY` (and `_FILE`) | empty | API key for the "Have I Been Pwned" breach report in the web vault. The server then calls haveibeenpwned.com on behalf of the client. |
+
+## Database
+
+SQLite in the data directory is the default and needs no setting. A PostgreSQL URL in
+`WARDEND_DATABASE_URL` selects PostgreSQL instead; the migrations run at startup either way.
+PostgreSQL 15 or newer is supported, built with ICU (the official images, distribution packages
+and CloudNativePG images are): the schema uses a case-insensitive ICU collation for email
+addresses. The database user needs to create tables, indexes, functions and a collation in its
+schema (the owner of the database, as CloudNativePG's `app` user is, has all of that).
+There is no tool to move an existing SQLite database to PostgreSQL.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_DATABASE_URL` (and `_FILE`) | empty (SQLite) | `postgres://` or `postgresql://` URL, for example `postgresql://wardend:password@db.example.com:5432/wardend?sslmode=verify-full`. Any other scheme (including MySQL) is refused at startup. Secret: never logged, and error messages do not repeat it. Query parameters are passed to the server as settings (for example `search_path=wardend` to use a schema other than `public`). |
+| `WARDEND_DATABASE_MAX_OPEN_CONNS` | `10` | Maximum open PostgreSQL connections (2 to 1000). SQLite keeps its own fixed pool. |
+| `WARDEND_DATABASE_MAX_IDLE_CONNS` | `5` | Idle PostgreSQL connections kept open (0 to 1000, at most `MAX_OPEN_CONNS`). |
+| `WARDEND_DATABASE_CONN_MAX_LIFETIME` | `30m` | A PostgreSQL connection is closed and replaced after this long (`0s` keeps it). Lets connections move after a failover. |
+| `WARDEND_DATABASE_STARTUP_TIMEOUT` | `2m` | How long startup waits for PostgreSQL to accept connections (a database that starts together with wardend, as on Kubernetes). Each failed attempt is logged with host, database and the reason, never the password, and retried with backoff up to 10s. A wrong password, an unknown role or an unknown database are not retried: the server exits at once. `0s` tries once. |
+
+TLS follows the URL's `sslmode`, as in libpq: `disable` (no TLS), `allow`, `prefer` (the default:
+TLS if the server offers it, unverified), `require` (TLS, certificate not verified), `verify-ca`
+(TLS, certificate signed by a trusted CA) and `verify-full` (also checks the host name). Use
+`verify-full` across any network you do not control. `sslrootcert`, `sslcert` and `sslkey` in the
+URL name the CA and a client certificate; the libpq environment variables `PGSSLMODE`,
+`PGSSLROOTCERT`, `PGSSLCERT` and `PGSSLKEY` supply them when the URL does not (the Helm chart sets
+them for CloudNativePG).
+
+Differences an operator notices on PostgreSQL:
+
+- The admin panel cannot write a backup (it uses SQLite's `VACUUM INTO`); back up with `pg_dump`
+  or your operator's backups, and back up the data directory too.
+- One write transaction at a time, as with SQLite: every write takes a transaction-scoped
+  advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most 10 seconds
+  (`lock_timeout`, which a `lock_timeout` parameter in the URL changes). Reads never wait.
+- Still a single instance: rate limits and the websocket hub live in
+  process memory, so a second replica would split them. PostgreSQL does not change that.
 
 ## Accounts and signups
 
@@ -131,8 +167,8 @@ the proxy and shares one bucket.
 
 The panel at `/admin` exists only when an admin token is set; otherwise every `/admin`
 route answers 404. The panel lists and manages users (invite, disable, deauthorize, remove two-factor, delete)
-and organizations, shows diagnostics, sends a test mail and downloads a database backup. It
-does not edit configuration.
+and organizations, shows diagnostics, sends a test mail and, on SQLite, writes a database
+backup into the data directory. It does not edit configuration.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

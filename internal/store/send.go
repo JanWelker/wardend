@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/db"
 	"github.com/JanWelker/wardend/internal/model"
 )
 
@@ -119,8 +120,14 @@ func (s *Store) RegisterSendAccess(ctx context.Context, id string, now time.Time
 // from the size recorded in each send's data.
 func (s *Store) SendFileBytes(ctx context.Context, userID string) (int64, error) {
 	var total int64
-	err := s.q.QueryRowContext(ctx, `SELECT COALESCE(SUM(CAST(json_extract(data,'$.size') AS INTEGER)),0)
-		FROM sends WHERE user_uuid=? AND atype=1 AND json_valid(data)`, userID).Scan(&total)
+	q := `SELECT COALESCE(SUM(CAST(json_extract(data,'$.size') AS INTEGER)),0)
+		FROM sends WHERE user_uuid=? AND atype=1 AND json_valid(data)`
+	if s.dialect == db.Postgres {
+		// send_file_size (migrations_pg/0001) does what the SQLite
+		// expression does, NULL (skipped) for data that is not JSON.
+		q = `SELECT COALESCE(SUM(send_file_size(data)),0) FROM sends WHERE user_uuid=? AND atype=1`
+	}
+	err := s.q.QueryRowContext(ctx, q, userID).Scan(&total)
 	if err != nil {
 		return 0, fmt.Errorf("send file bytes: %w", err)
 	}
@@ -131,8 +138,12 @@ func (s *Store) SendFileBytes(ctx context.Context, userID string) (int64, error)
 // whose upload never completed (data.validated=false) and that were created
 // before staleBefore.
 func (s *Store) ListSendsToPurge(ctx context.Context, now, staleBefore time.Time) ([]*model.Send, error) {
+	pending := `json_valid(data) AND json_extract(data,'$.validated')=0`
+	if s.dialect == db.Postgres {
+		pending = `send_upload_pending(data)` // migrations_pg/0001: the same test
+	}
 	return collect(ctx, s, scanSend, `SELECT `+sendCols+` FROM sends WHERE deletion_date < ?
-		OR (atype=1 AND creation_date < ? AND json_valid(data) AND json_extract(data,'$.validated')=0)`,
+		OR (atype=1 AND creation_date < ? AND `+pending+`)`,
 		tv(now), tv(staleBefore))
 }
 

@@ -1,7 +1,7 @@
 # wardend
 
 wardend is a Bitwarden-compatible server written in Go. It is one static binary with SQLite
-storage, and it ships as a `FROM scratch` container image that includes the web vault. The
+storage (or PostgreSQL), and it ships as a `FROM scratch` container image that includes the web vault. The
 official Bitwarden clients (browser extension, desktop, mobile, CLI and web vault) talk to it.
 
 It is a port of the API surface of [bitwarden/server](https://github.com/bitwarden/server),
@@ -28,7 +28,9 @@ Implemented:
   Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
   credentials), recovery code. Passkey (WebAuthn) login.
 - Emergency access, with a minimum waiting time and notices to the grantor.
-- Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
+- Storage in SQLite (default, a file in the data directory) or PostgreSQL 15 or newer
+  (`WARDEND_DATABASE_URL`, see `docs/configuration.md`).
+- Admin panel at `/admin` (users, organizations, diagnostics, database backup on SQLite, test mail).
 - WebSocket notifications at `/notifications/hub`.
 - Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
   bitwarden.com/host). Privacy: device push tokens, user ids and event metadata are sent to
@@ -40,7 +42,10 @@ Implemented:
 Not implemented:
 
 - Single sign-on (SSO).
-- Databases other than SQLite (no PostgreSQL or MySQL).
+- MySQL and MariaDB.
+- Moving data between databases (SQLite to PostgreSQL, or from vaultwarden).
+- More than one instance: the websocket hub and the rate limiters live in memory, so even
+  with PostgreSQL the server runs as a single process.
 - Editing configuration at runtime from the admin panel. Configuration is environment
   variables only.
 - The organization "My Items" default collections.
@@ -98,7 +103,7 @@ The image has a health check (`wardend healthcheck`, a request to `/alive`).
 ### Kubernetes (Helm)
 
 A Helm chart is published with every release as a signed OCI artifact. It runs a single pod
-(SQLite needs exactly one) with a persistent volume, restricted Pod Security settings, and
+(the server keeps state in memory; with SQLite also the database) with a persistent volume, restricted Pod Security settings, and
 optional `HTTPRoute`, `Ingress` and network policies. Secrets (admin token, SMTP password) are
 read from a Secret you manage.
 
@@ -111,7 +116,8 @@ helm install wardend oci://ghcr.io/janwelker/charts/wardend --version <version> 
 Needs Kubernetes 1.29 or newer. The chart README documents every value, secrets, persistence,
 exposure, network policy and upgrades: [charts/wardend/README.md](charts/wardend/README.md).
 Secrets come only from an existing Secret (`secrets.existingSecret`, `secrets.keys`), never
-from values. `image.tag` is empty by default, so the image is the one of the chart's release
+from values. For PostgreSQL the chart reads the connection URI from an existing Secret, or
+creates the database with the CloudNativePG operator (`postgres.*` values). `image.tag` is empty by default, so the image is the one of the chart's release
 (a released chart pins its digest). Back up the data volume before an upgrade.
 
 ### Admin token
@@ -217,6 +223,8 @@ make chart-docs     # regenerate charts/wardend/README.md after editing values.y
 make chart-e2e      # install on a kind cluster with a local image, then helm test (needs docker and kind)
 ```
 
+`make test` runs against SQLite; set `WARDEND_TEST_DATABASE_URL` to a PostgreSQL URL to run the
+same suite against PostgreSQL (each test gets its own schema; see `CLAUDE.md`).
 `make chart` needs helm with the unittest plugin, helm-docs and kubeconform; `make chart-e2e`
 also needs docker and kind. CI runs the same targets (the `chart` and `chart-e2e` jobs among
 them), plus an end-to-end job that registers an account and drives a container with the

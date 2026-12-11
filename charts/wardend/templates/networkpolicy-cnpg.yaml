@@ -1,0 +1,105 @@
+{{- /*
+Policy for the CloudNativePG pods: only wardend, the cluster's own pods (replication),
+the operator (status port 8000 and 5432) and, with the PodMonitor, Prometheus
+(metrics port 9187) may connect. Egress of these pods is not restricted: they need
+the API server and, for backups, the object store.
+*/ -}}
+{{- $np := .Values.postgres.cnpg.networkPolicy }}
+{{- if and (eq (include "wardend.pgMode" .) "cnpg") $np.enabled (ne .Values.networkPolicy.type "none") }}
+{{- if eq .Values.networkPolicy.type "kubernetes" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "wardend.cnpgName" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "wardend.cnpgSelector" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "wardend.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "wardend.cnpgSelector" . | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.operatorNamespace }}
+      ports:
+        - port: 5432
+          protocol: TCP
+        - port: 8000
+          protocol: TCP
+    {{- if .Values.postgres.cnpg.podMonitor.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.prometheus.namespace }}
+          {{- with $np.prometheus.podLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - port: 9187
+          protocol: TCP
+    {{- end }}
+{{- else if eq .Values.networkPolicy.type "cilium" }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "wardend.cnpgName" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "wardend.cnpgSelector" . | nindent 6 }}
+  ingress:
+    # The node's kubelet probes.
+    - fromEntities:
+        - host
+        - remote-node
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            {{- include "wardend.selectorLabels" . | nindent 12 }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            {{- include "wardend.cnpgSelector" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $np.operatorNamespace }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+            - port: "8000"
+              protocol: TCP
+    {{- if .Values.postgres.cnpg.podMonitor.enabled }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $np.prometheus.namespace }}
+            {{- with $np.prometheus.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "9187"
+              protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

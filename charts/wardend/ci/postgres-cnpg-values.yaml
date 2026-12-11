@@ -1,0 +1,45 @@
+# CloudNativePG with everything on: PodMonitor, ScheduledBackup (barman-cloud
+# plugin), Argo CD annotations and a Cilium policy for wardend and the database.
+postgres:
+  cnpg:
+    enabled: true
+    instances: 3
+    imageName: ghcr.io/cloudnative-pg/postgresql:17
+    enablePDB: true
+    storage:
+      size: 10Gi
+      storageClass: standard
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+    parameters:
+      max_connections: "50"
+    plugins:
+      - name: barman-cloud.cloudnative-pg.io
+        isWALArchiver: true
+        parameters:
+          barmanObjectName: wardend-backups
+    extraSpec:
+      inheritedMetadata:
+        labels:
+          team: example
+    annotations:
+      argocd.argoproj.io/sync-wave: "-1"
+      argocd.argoproj.io/sync-options: Prune=false
+    podMonitor:
+      enabled: true
+      interval: 30s
+      labels:
+        release: prometheus
+    scheduledBackup:
+      enabled: true
+      method: plugin
+      pluginConfiguration:
+        name: barman-cloud.cloudnative-pg.io
+networkPolicy:
+  type: cilium
+  egress:
+    enabled: true

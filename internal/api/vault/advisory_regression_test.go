@@ -280,7 +280,7 @@ func TestAdvisoryOrgImportForcesOwnership(t *testing.T) {
 			t.Fatalf("organizationId %v: %d items created in a foreign organization (status %d)", org, n, st)
 		}
 		if n := count(t, srv, `SELECT COUNT(*) FROM ciphers_collections cc JOIN ciphers c ON c.uuid=cc.cipher_uuid
-			WHERE c.organization_uuid IS NOT ?`, o.ID); n != 0 {
+			WHERE (c.organization_uuid IS NULL OR c.organization_uuid <> ?)`, o.ID); n != 0 {
 			t.Fatalf("organizationId %v: %d links between a collection and an item of another owner", org, n)
 		}
 	}

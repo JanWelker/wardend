@@ -226,10 +226,12 @@ func (s *Store) EnsureDevicePushUUID(ctx context.Context, id, userID, candidate 
 
 // UserHasPushDevice reports whether any device of the user has a push token.
 func (s *Store) UserHasPushDevice(ctx context.Context, userID string) (bool, error) {
-	var n int
+	// EXISTS is an integer on SQLite and a boolean on PostgreSQL; database/sql
+	// scans both into a bool.
+	var ok bool
 	err := s.q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM devices WHERE user_uuid=? AND push_token IS NOT NULL AND push_token <> '')`,
-		userID).Scan(&n)
-	return n > 0, err
+		userID).Scan(&ok)
+	return ok, err
 }
 
 // ClearPushTokensByDeviceID removes the push token of every device row with

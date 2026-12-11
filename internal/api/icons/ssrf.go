@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -109,7 +110,7 @@ type testHooks struct {
 	allow func(ip netip.Addr, port int) bool
 }
 
-var hooks *testHooks
+var hooks atomic.Pointer[testHooks]
 
 func allowedPort(p int) bool { return p == 80 || p == 443 }
 
@@ -129,7 +130,7 @@ func control(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return errBlockedAddr
 	}
-	if h := hooks; h != nil && h.allow != nil && h.allow(ip.Unmap(), port) {
+	if h := hooks.Load(); h != nil && h.allow != nil && h.allow(ip.Unmap(), port) {
 		return nil
 	}
 	if !allowedPort(port) || isBlockedAddr(ip) {
@@ -169,7 +170,7 @@ func newSafeClient(total time.Duration) *http.Client {
 	tr := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if h := hooks; h != nil {
+			if h := hooks.Load(); h != nil {
 				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err

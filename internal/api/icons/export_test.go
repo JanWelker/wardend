@@ -12,8 +12,8 @@ import (
 // still-blocked private address. It returns the restore function. Only
 // _test.go files can call it.
 func UseFakeNet(port string, private ...string) func() {
-	hooks = fakeHooks(port, private...)
-	return func() { hooks = nil }
+	hooks.Store(fakeHooks(port, private...))
+	return func() { hooks.Store(nil) }
 }
 
 func fakeHooks(port string, private ...string) *testHooks {

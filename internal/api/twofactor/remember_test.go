@@ -49,16 +49,16 @@ func TestRememberTokenEndsWithStampRotation(t *testing.T) {
 		name   string
 		rotate func(t *testing.T, srv *testutil.Server, c *testutil.Client)
 	}{
-		{"password change", func(t *testing.T, _ *testutil.Server, c *testutil.Client) {
+		{"password change", func(_ *testing.T, _ *testutil.Server, c *testutil.Client) {
 			c.MustPostJSON("/api/accounts/password", changeBody(c, c.KDFIter, "a brand new password"), nil)
 			adopt(c, c.KDFIter, "a brand new password")
 		}},
-		{"kdf change", func(t *testing.T, _ *testutil.Server, c *testutil.Client) {
+		{"kdf change", func(_ *testing.T, _ *testutil.Server, c *testutil.Client) {
 			iter := testutil.ClientKDFIter * 2
 			c.MustPostJSON("/api/accounts/kdf", changeBody(c, iter, c.Password), nil)
 			adopt(c, iter, c.Password)
 		}},
-		{"deauthorize sessions", func(t *testing.T, _ *testutil.Server, c *testutil.Client) {
+		{"deauthorize sessions", func(_ *testing.T, _ *testutil.Server, c *testutil.Client) {
 			c.MustPostJSON("/api/accounts/security-stamp", pw(c), nil)
 		}},
 		{"admin deauthorize", func(t *testing.T, srv *testutil.Server, c *testutil.Client) {

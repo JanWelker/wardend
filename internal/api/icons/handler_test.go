@@ -18,6 +18,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/api/icons"
 	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/storage"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
@@ -316,5 +317,57 @@ func TestHandlerServesOnlyTheImage(t *testing.T) {
 		if r.Header.Get(h) == "" {
 			t.Errorf("header %s missing", h)
 		}
+	}
+}
+
+// A container format is decoded, not relayed: an owner of a domain cannot make
+// this origin serve chosen bytes inside a WebP bitstream, a BMP or an ICO
+// bitmap.
+func TestHandlerDoesNotRelayUndecodedBytes(t *testing.T) {
+	payload := []byte("<html><script>alert(document.domain)</script>C2-PAYLOAD relayed by the vault origin</html>")
+	bits := binary.LittleEndian.AppendUint32([]byte{0x2f}, uint32(15)|uint32(15)<<14)
+	bits = append(bits, payload...)
+	if len(bits)%2 == 1 {
+		bits = append(bits, ' ')
+	}
+	chunk := binary.LittleEndian.AppendUint32([]byte("VP8L"), uint32(len(bits)))
+	chunk = append(chunk, bits...)
+	body := append([]byte("WEBP"), chunk...)
+	webp := binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body)))
+	webp = append(webp, body...)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" {
+			w.Write(webp)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<html><head></head><body></body></html>`)
+	})
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil)
+	r, got := get(t, srv, "/icons/attacker.example/icon.png")
+	if r.StatusCode == http.StatusOK || bytes.Contains(got, payload) {
+		t.Fatalf("attacker bytes relayed inside a WebP container: status %d, %d bytes", r.StatusCode, len(got))
+	}
+}
+
+// An entry cached by an earlier version (unversioned name, possibly holding
+// bytes that were never decoded) is not served; the icon is fetched again.
+func TestCacheIgnoresEntriesFromBeforeVersioning(t *testing.T) {
+	var hits atomic.Int32
+	fakeNet(t, siteMux(&hits))
+	srv := newIconServer(t, nil)
+	old := []byte("RIFF\x10\x00\x00\x00WEBPVP8L-old-unparsed-bytes")
+	if _, err := srv.Deps.Files.Put(context.Background(), storage.IconCache, "old.example.com.png", bytes.NewReader(old), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	r, got := get(t, srv, "/icons/old.example.com/icon.png")
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "image/png" || bytes.Contains(got, []byte("old-unparsed")) {
+		t.Fatalf("status %d type %q", r.StatusCode, r.Header.Get("Content-Type"))
+	}
+	if hits.Load() == 0 {
+		t.Fatal("the old entry was served instead of fetching again")
 	}
 }

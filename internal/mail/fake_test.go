@@ -37,9 +37,9 @@ type fakeSMTP struct {
 	notify   chan struct{}
 	// rcptReply, when set, decides the reply to the n-th RCPT TO (1-based)
 	// over the server's lifetime: "" accepts, anything else is sent as is.
-	rcptReply func(n int) string
+	rcptReply func(n int) string // guarded by mu: tests set it while the server runs
 	// dropConn, when set, closes the n-th connection (1-based) right after accepting it.
-	dropConn func(n int) bool
+	dropConn func(n int) bool // guarded by mu
 	rcpts    atomic.Int32
 	conns    atomic.Int32
 }
@@ -90,7 +90,10 @@ func (f *fakeSMTP) serve() {
 
 func (f *fakeSMTP) handle(c net.Conn) {
 	defer c.Close()
-	if n := int(f.conns.Add(1)); f.dropConn != nil && f.dropConn(n) {
+	f.mu.Lock()
+	drop := f.dropConn
+	f.mu.Unlock()
+	if n := int(f.conns.Add(1)); drop != nil && drop(n) {
 		return
 	}
 	if f.implicit {
@@ -147,8 +150,11 @@ func (f *fakeSMTP) handle(c net.Conn) {
 			w("250 ok")
 		case strings.HasPrefix(up, "RCPT TO:"):
 			to = line[8:]
-			if f.rcptReply != nil {
-				if reply := f.rcptReply(int(f.rcpts.Add(1))); reply != "" {
+			f.mu.Lock()
+			rcptReply := f.rcptReply
+			f.mu.Unlock()
+			if rcptReply != nil {
+				if reply := rcptReply(int(f.rcpts.Add(1))); reply != "" {
 					w(reply)
 					continue
 				}
@@ -205,4 +211,16 @@ func baseSettings(f *fakeSMTP, sec string) Settings {
 		Host: "127.0.0.1", Port: f.port(), Security: sec, From: "noreply@example.com", FromName: "wardend",
 		Timeout: 3 * time.Second, Domain: "https://vault.example.com", QueueSize: 8, Workers: 1, DrainTimeout: 3 * time.Second,
 	}
+}
+
+func (f *fakeSMTP) setRcptReply(fn func(n int) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rcptReply = fn
+}
+
+func (f *fakeSMTP) setDropConn(fn func(n int) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropConn = fn
 }

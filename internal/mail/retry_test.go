@@ -45,12 +45,12 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // A 4xx reply (greylisting) is retried and the mail is delivered once.
 func TestRetryAfter4xx(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.rcptReply = func(n int) string {
+	f.setRcptReply(func(n int) string {
 		if n <= 2 {
 			return "451 4.7.1 try again later"
 		}
 		return ""
-	}
+	})
 	m := newRetryMailer(t, retrySettings(f, 4, 10*time.Millisecond), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestRetryAfter4xx(t *testing.T) {
 // A dropped connection is a network failure and is retried.
 func TestRetryAfterNetworkError(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.dropConn = func(n int) bool { return n == 1 }
+	f.setDropConn(func(n int) bool { return n == 1 })
 	m := newRetryMailer(t, retrySettings(f, 3, 10*time.Millisecond), nil)
 	if err := m.SendTwoFactorEmail(context.Background(), "a@example.com", "123456"); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestNoRetryAfter5xx(t *testing.T) {
 	for _, reply := range []string{"550 5.1.1 no such user", "554 5.7.1 rejected", "535 5.7.8 bad credentials"} {
 		t.Run(reply[:3], func(t *testing.T) {
 			f := newFake(t, nil, false, false)
-			f.rcptReply = func(int) string { return reply }
+			f.setRcptReply(func(int) string { return reply })
 			m := newRetryMailer(t, retrySettings(f, 5, 5*time.Millisecond), nil)
 			if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 				t.Fatal(err)
@@ -132,7 +132,7 @@ func TestNoRetryAfter5xx(t *testing.T) {
 // RetryAttempts caps the deliveries of one mail, the first included.
 func TestAttemptCap(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.rcptReply = func(int) string { return "451 busy" }
+	f.setRcptReply(func(int) string { return "451 busy" })
 	m := newRetryMailer(t, retrySettings(f, 3, 5*time.Millisecond), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestAttemptCap(t *testing.T) {
 // With one attempt (the default of a bare Settings) nothing is retried.
 func TestRetriesOffByDefault(t *testing.T) {
 	f := newFake(t, nil, false, false)
-	f.rcptReply = func(int) string { return "451 busy" }
+	f.setRcptReply(func(int) string { return "451 busy" })
 	m := newRetryMailer(t, baseSettings(f, "off"), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
@@ -164,12 +164,12 @@ func TestRetriesOffByDefault(t *testing.T) {
 func TestStaleCodeNotDelivered(t *testing.T) {
 	t.Run("retry would be too late", func(t *testing.T) {
 		f := newFake(t, nil, false, false)
-		f.rcptReply = func(n int) string {
+		f.setRcptReply(func(n int) string {
 			if n == 1 {
 				return "451 busy"
 			}
 			return ""
-		}
+		})
 		s := retrySettings(f, 4, 5*time.Second)
 		s.CodeExpiry = time.Second
 		m := newRetryMailer(t, s, nil)
@@ -187,12 +187,12 @@ func TestStaleCodeNotDelivered(t *testing.T) {
 	})
 	t.Run("expired while waiting", func(t *testing.T) {
 		f := newFake(t, nil, false, false)
-		f.rcptReply = func(n int) string {
+		f.setRcptReply(func(n int) string {
 			if n == 1 {
 				return "451 busy"
 			}
 			return ""
-		}
+		})
 		var offset atomic.Int64
 		base := time.Now()
 		now := func() time.Time { return base.Add(time.Duration(offset.Load())) }

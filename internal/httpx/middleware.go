@@ -16,12 +16,14 @@ import (
 func Recover(log *slog.Logger) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, _ := withRouteInfo(r.Context())
+			r = r.WithContext(ctx)
 			defer func() {
 				if v := recover(); v != nil {
 					if e, ok := v.(error); ok && errors.Is(e, http.ErrAbortHandler) {
 						panic(v)
 					}
-					log.Error("panic in handler", "method", r.Method, "path", r.URL.Path,
+					log.Error("panic in handler", "method", r.Method, "route", RouteOf(r),
 						"panic", fmt.Sprint(v), "stack", string(debug.Stack()))
 					WriteError(w, r, nil, Internal(errors.New("panic")))
 				}
@@ -82,13 +84,17 @@ func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(s.ResponseWriter).Hijack()
 }
 
-// Logging logs one line per request: method, path (never the query string,
-// which can carry tokens), status, size, duration and client IP. Bodies and
-// headers are never logged.
+// Logging logs one line per request: method, route pattern, status, size,
+// duration and client IP. The path is logged only at debug level: it carries
+// the sites in users' vaults (/icons/<domain>/...), Send access ids and other
+// per-user values, and together with the IP the info log would list them per
+// client. The query string (tokens), bodies and headers are never logged.
 func Logging(log *slog.Logger) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			ctx, ri := withRouteInfo(r.Context())
+			r = r.WithContext(ctx)
 			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(sw, r)
 			if r.Method == http.MethodOptions {
@@ -98,8 +104,16 @@ func Logging(log *slog.Logger) Middleware {
 			if strings.HasPrefix(r.URL.Path, "/alive") || isStaticPath(r.URL.Path) {
 				lvl = slog.LevelDebug
 			}
-			log.Log(r.Context(), lvl, "request", "method", r.Method, "path", r.URL.Path, "status", sw.status,
-				"bytes", sw.bytes, "duration_ms", time.Since(start).Milliseconds(), "ip", ClientIPString(r.Context()))
+			route := ri.pattern
+			if route == "" {
+				route = "unmatched"
+			}
+			attrs := []any{"method", r.Method, "route", route, "status", sw.status,
+				"bytes", sw.bytes, "duration_ms", time.Since(start).Milliseconds(), "ip", ClientIPString(ctx)}
+			if log.Enabled(ctx, slog.LevelDebug) {
+				attrs = append(attrs, "path", LogSafe(r.URL.Path))
+			}
+			log.Log(ctx, lvl, "request", attrs...)
 		})
 	}
 }

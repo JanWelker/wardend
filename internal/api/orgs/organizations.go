@@ -26,18 +26,9 @@ func (k *orgKeysReq) valid() bool {
 		validPublicKey(k.PublicKey)
 }
 
-// validPublicKey: base64 SPKI of bounded size.
-func validPublicKey(s string) bool {
-	if s == "" || len(s) > accounts.MaxKeyLen {
-		return false
-	}
-	for _, c := range s {
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '/' && c != '=' {
-			return false
-		}
-	}
-	return true
-}
+// validPublicKey: base64 SPKI of an RSA key (crypto.ValidPublicKey). Keys of
+// organizations stored before this check are served as they are.
+func validPublicKey(s string) bool { return crypto.ValidPublicKey(s) }
 
 func validOrgName(n string) bool {
 	n = strings.TrimSpace(n)

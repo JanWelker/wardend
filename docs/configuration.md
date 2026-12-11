@@ -24,7 +24,8 @@ An empty variable counts as unset, so the default applies.
 
 ### Secrets and `_FILE`
 
-`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD` and `WARDEND_HIBP_API_KEY` also accept a
+`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY` and
+`WARDEND_PUSH_INSTALLATION_KEY` also accept a
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
@@ -207,3 +208,30 @@ these paths.
 | `WARDEND_WS_MAX_ANONYMOUS_PER_IP` | `25` | Unauthenticated connections per client IP (1 to 1000). |
 | `WARDEND_WS_SEND_QUEUE` | `64` | Queued frames per connection before a slow client is dropped (1 to 10000). |
 | `WARDEND_WS_REVALIDATE_INTERVAL` | `2m` | How often a connection's access token is rechecked (1s to 1h). |
+
+## Mobile push relay
+
+The official mobile apps get push sync only through Bitwarden's push relay. Get an
+installation id and key at <https://bitwarden.com/host> (choose your data region), then set
+the id and key; push is off until both are set.
+
+Privacy: the relay receives each mobile device's push token, user ids, device ids and event
+metadata (event type, object id, revision date). Vault data (item contents, folder names,
+Send contents) is never sent. The server contacts only the two hosts below, over https with
+certificate verification, and follows no redirects.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_PUSH_INSTALLATION_ID` | empty | Installation id (a UUID). |
+| `WARDEND_PUSH_INSTALLATION_KEY` | empty | Installation key. Secret; also accepts `_FILE`. Never logged. |
+| `WARDEND_PUSH_ENABLED` | on when id and key are set | `false` switches push off while keeping the credentials; `true` demands id and key. |
+| `WARDEND_PUSH_RELAY_URI` | `https://push.bitwarden.com` | Relay. EU region: `https://api.bitwarden.eu`. |
+| `WARDEND_PUSH_IDENTITY_URI` | `https://identity.bitwarden.com` | Identity server that issues the relay token. EU region: `https://identity.bitwarden.eu`. |
+
+Startup fails if only one of id and key is set, if the id is not a UUID, or if a URI is not a
+plain https URL (no credentials, query or fragment). Delivery is best effort and never
+slows or fails a request: events are queued (1024, four workers), dropped with a rate-limited
+warning when the queue is full, retried a few times with backoff on network errors and 5xx
+answers, and drained on shutdown. Mobile apps register their push token with
+`PUT /api/devices/identifier/{id}/token`; devices that already have a token re-register at
+login. Organization ciphers are not pushed (as in vaultwarden).

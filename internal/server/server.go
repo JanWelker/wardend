@@ -31,6 +31,7 @@ import (
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/mail"
 	"github.com/JanWelker/wardend/internal/notify"
+	"github.com/JanWelker/wardend/internal/push"
 	"github.com/JanWelker/wardend/internal/storage"
 	"github.com/JanWelker/wardend/internal/store"
 )
@@ -84,6 +85,7 @@ type module struct {
 // vault from "GET /", the least specific pattern.
 var modules = []module{
 	{"notify", notify.Register},
+	{"push", push.Register},
 	{"mail", mail.Register},
 	{"identity", identity.Register},
 	{"accounts", accounts.Register},

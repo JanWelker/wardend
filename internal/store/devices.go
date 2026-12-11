@@ -206,6 +206,63 @@ func (s *Store) DeleteDevice(ctx context.Context, id, userID string) error {
 	return err
 }
 
+// EnsureDevicePushUUID returns the push id of the device, storing candidate
+// first when it has none. The push id is what the push relay knows the
+// device by; it is random and unrelated to the client-chosen device id.
+func (s *Store) EnsureDevicePushUUID(ctx context.Context, id, userID, candidate string) (string, error) {
+	if _, err := s.exec(ctx, `UPDATE devices SET push_uuid=? WHERE uuid=? AND user_uuid=? AND COALESCE(push_uuid,'')=''`,
+		candidate, id, userID); err != nil {
+		return "", fmt.Errorf("set push uuid: %w", err)
+	}
+	var out *string
+	if err := s.q.QueryRowContext(ctx, `SELECT push_uuid FROM devices WHERE uuid=? AND user_uuid=?`, id, userID).Scan(&out); err != nil {
+		return "", notFound(err)
+	}
+	if out == nil {
+		return "", ErrNotFound
+	}
+	return *out, nil
+}
+
+// UserHasPushDevice reports whether any device of the user has a push token.
+func (s *Store) UserHasPushDevice(ctx context.Context, userID string) (bool, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM devices WHERE user_uuid=? AND push_token IS NOT NULL AND push_token <> '')`,
+		userID).Scan(&n)
+	return n > 0, err
+}
+
+// ClearPushTokensByDeviceID removes the push token of every device row with
+// the given client device id (the id is client-chosen, so several accounts
+// can share it) and returns the push ids that were registered.
+func (s *Store) ClearPushTokensByDeviceID(ctx context.Context, id string) ([]string, error) {
+	ids, err := s.pushIDsByDevice(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.exec(ctx, `UPDATE devices SET push_token=NULL WHERE uuid=?`, id); err != nil {
+		return nil, fmt.Errorf("clear push tokens: %w", err)
+	}
+	return ids, nil
+}
+
+func (s *Store) pushIDsByDevice(ctx context.Context, id string) ([]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT push_uuid FROM devices WHERE uuid=? AND push_token IS NOT NULL AND push_uuid IS NOT NULL AND push_uuid <> ''`, id)
+	if err != nil {
+		return nil, fmt.Errorf("list push ids: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		ids = append(ids, p)
+	}
+	return ids, rows.Err()
+}
+
 // DeviceExists reports whether a device id is registered for the user with email.
 func (s *Store) DeviceExists(ctx context.Context, email, deviceID string) (bool, error) {
 	var n int

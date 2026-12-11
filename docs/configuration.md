@@ -160,7 +160,8 @@ device email, email two-factor, invitations by mail) are unavailable.
 ## Two-factor authentication
 
 Authenticator apps (TOTP), email codes, WebAuthn security keys, recovery codes and
-passkey login are available. Duo and YubiKey OTP are not.
+passkey login are available. YubiKey OTP is available once its API credentials are set.
+Duo is not.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -172,6 +173,9 @@ passkey login are available. Duo and YubiKey OTP are not.
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
 | `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
+| `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
+| `WARDEND_YUBICO_SECRET_KEY` (and `_FILE`) | empty | The base64 secret of that API key. Requests and answers are signed with it; unsigned or mismatched answers are refused. |
+| `WARDEND_YUBICO_SERVER` | `https://api.yubico.com/wsapi/2.0/verify` | Verify endpoint of a validation server speaking protocol 2.0, for a self-hosted one. `https` only; the certificate is verified, no proxy and no redirects are used. |
 
 ## Icons
 

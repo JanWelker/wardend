@@ -8,8 +8,6 @@
 // Not implemented, by design:
 //   - Duo (types 2 and 6): needs a Duo account and outbound OIDC calls; it is
 //     always reported as unavailable.
-//   - YubiKey OTP (type 3): needs outbound calls to YubiCloud with HMAC
-//     verification and API credentials; reported as unavailable.
 //   - The U2F-to-WebAuthn migration and the U2F appid extension.
 //
 // Setup flows follow the current official API: a "get-*" call verifies the
@@ -109,6 +107,7 @@ func loadSettings(cfg *config.Config) (settings, error) {
 
 type handler struct {
 	d     *app.Deps
+	yubi  *yubico // nil when YubiKey OTP is not configured
 	s     settings
 	wa2fa *webauthn.WebAuthn // nil when the domain cannot be a WebAuthn RP
 	waPK  *webauthn.WebAuthn // passkey login (also accepts browser extension origins)
@@ -122,6 +121,9 @@ func newHandler(d *app.Deps) (*handler, error) {
 		return nil, err
 	}
 	h := &handler{d: d, s: s}
+	if h.yubi, err = newYubico(d.Config); err != nil {
+		return nil, err
+	}
 	if h.wa2fa, h.waPK, err = newWebAuthn(d.Config); err != nil {
 		// Like upstream: a domain WebAuthn cannot use (an IP address) only
 		// disables WebAuthn, the server still starts.
@@ -153,6 +155,11 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("POST /api/two-factor/authenticator", h.activateAuthenticator)
 	a.Handle("PUT /api/two-factor/authenticator", h.activateAuthenticator)
 	a.Handle("DELETE /api/two-factor/authenticator", h.disableAuthenticator)
+
+	a.Handle("POST /api/two-factor/get-yubikey", h.getYubiKey)
+	a.Handle("POST /api/two-factor/yubikey", h.activateYubiKey)
+	a.Handle("PUT /api/two-factor/yubikey", h.activateYubiKey)
+	a.Handle("DELETE /api/two-factor/yubikey", h.deleteYubiKey)
 
 	a.Handle("POST /api/two-factor/get-email", h.getEmail)
 	a.Handle("POST /api/two-factor/send-email", h.sendEmailSetup)
@@ -195,6 +202,8 @@ func (h *handler) usable(t int) bool {
 	switch t {
 	case TypeAuthenticator, TypeRecoveryCode:
 		return true
+	case TypeYubiKey:
+		return h.yubi != nil
 	case TypeEmail:
 		return h.s.emailEnabled
 	case TypeWebAuthn:
@@ -202,7 +211,7 @@ func (h *handler) usable(t int) bool {
 	case TypeRemember:
 		return !h.d.Config.Disable2FARemember
 	}
-	// Duo, YubiKey, U2F: not supported.
+	// U2F, unknown types and providers this server lacks the config for.
 	return false
 }
 

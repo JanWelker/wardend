@@ -24,8 +24,8 @@ Implemented:
 - Sends: text and file Sends with password, expiry, access count and email-address restriction.
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
   events, password reset, public API import. Optional (see `docs/configuration.md`).
-- Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, recovery code.
-  Passkey (WebAuthn) login.
+- Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, recovery code,
+  YubiKey OTP (with YubiCloud API credentials). Passkey (WebAuthn) login.
 - Emergency access.
 - Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
@@ -35,7 +35,7 @@ Implemented:
 
 Not implemented:
 
-- Duo and YubiKey OTP two-factor.
+- Duo two-factor.
 - Single sign-on (SSO).
 - The mobile push relay: mobile clients get updates by polling and WebSocket only.
 - Databases other than SQLite (no PostgreSQL or MySQL).

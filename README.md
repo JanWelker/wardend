@@ -204,8 +204,10 @@ explains how to report a vulnerability.
 
 ## Verifying releases
 
-Images, binaries, the SBOM and the Helm chart are built by the release workflow and signed with
-cosign. The commands, and one exception for chart 0.1.0, are in
+The release workflow signs the container image and the Helm chart with cosign, and publishes
+GitHub build provenance attestations for the image, the binary archives, the SBOM and
+`SHA256SUMS`. The binaries and `SHA256SUMS` are not signed with cosign; they are verified with
+`gh attestation verify`. The commands, and one exception for chart 0.1.0, are in
 [docs/verifying.md](docs/verifying.md).
 
 ## Development

@@ -32,8 +32,10 @@ Only the latest release gets fixes. Upgrade to the latest version to get one.
 
 ## Verifying a release
 
-Images, binaries and the Helm chart are signed by the release workflow. The commands, and one
-exception (the chart of 0.1.0 is not signed), are in [docs/verifying.md](docs/verifying.md).
+The container image and the Helm chart are signed with cosign by the release workflow. The
+image, the binary archives, the SBOM and `SHA256SUMS` also have GitHub build provenance
+attestations (the binaries are not signed with cosign). The commands, and one exception (the
+chart of 0.1.0 is not signed), are in [docs/verifying.md](docs/verifying.md).
 
 ## Scope
 

@@ -42,9 +42,10 @@ locally without `-race` and failed in CI.
 - A new job in `ci.yml` must also be added to the ruleset's required checks, or it blocks nothing.
 - The Helm chart (`charts/wardend`) is released by the `chart` job of `release.yml`, after `publish`, as
   `oci://ghcr.io/janwelker/charts/wardend` signed with cosign; `Chart.yaml` keeps placeholder versions and
-  the job sets version, appVersion and the image digest. `charts/` is not a shipped path, so a chart-only
+  the job sets version, appVersion and the image digest; `image.tag` in `values.yaml` stays empty (a pinned digest there renders an invalid image reference). `charts/` is not a shipped path, so a chart-only
   change releases with the next shipped change. Chart tools are pinned like the other CI tools
   (`HELM_VERSION` and friends under `# renovate:` comments); the kind node image and kubectl stay on 1.29.
+- Pull requests that are each green can break `main` together (duplicate test helpers, tests that rely on behaviour another PR tightened). Update a branch from `main` before it merges.
 - `.github/bw-cli/` pins the official CLI the e2e job drives. `dependency-review` fails on
   advisories in its transitive dependencies; fix them with `overrides` in that `package.json`
   and regenerate the lockfile (`npm install --package-lock-only --ignore-scripts`).
@@ -74,7 +75,7 @@ charts/wardend/         Helm chart: values.yaml (+ values.schema.json), template
 scripts/chart/e2e.sh    kind install test of the chart (make chart-e2e, CI job chart-e2e)
 scripts/upstream/       collector, patch guard and PR-body sanitiser of the upstream-sync workflow (stdlib only)
 .upstream/              sync state, path filters and the agent prompt
-docs/                   configuration.md (every WARDEND_* variable), upstream-sync.md
+docs/                   configuration.md (every WARDEND_* variable), differences.md (deliberate differences from upstream), upstream-sync.md
 ```
 
 API modules: `identity` (token endpoint, prelogin, registration), `accounts` (profile, keys,
@@ -117,7 +118,13 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 - Never write back a row loaded earlier in the request or job. A state change is one narrow
   `UPDATE` of the columns it changes, guarded by the values the decision was based on
   (`WHERE uuid=? AND status=? ...`, `users.row_version`). A full-row save in the emergency
-  access job once approved a takeover the grantor had just rejected.
+  access job once approved a takeover the grantor had just rejected. The same holds for
+  memberships (guarded transitions, 409 when the guard misses) and organization keys.
+- Writes of a user's own vault data (ciphers, folders, Sends) call `Store.RequireStamp` inside
+  their transaction, so a write from before a key rotation answers 401.
+- Encrypted values are validated on every write with `crypto.ValidEncString` (`accounts.ValidEncString`
+  adds a length limit); reads are not. Tests send valid ones (`testutil.EncSym`, `EncRSA`), never
+  placeholders like `"2.abc"`. Assigning ciphers to collections goes through `MemberAccess.MayAssignInto`.
 - A quota checked against an announced size is checked again, in a transaction, against the
   size actually stored.
 - Unauthenticated endpoints that send mail go through `d.MailUniformly` (per-recipient and global
@@ -138,7 +145,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 - Every module has table-driven unit tests plus HTTP-level tests through `internal/testutil`
   against a real SQLite database in a temp dir. No mocks of the store.
 - Wrap errors with `%w` and context; handlers return errors to a central writer in `httpx`.
-- Comments explain why, and note where behaviour deliberately differs from upstream.
+- Comments explain why, and note where behaviour deliberately differs from upstream; a new
+  difference also gets a row in `docs/differences.md`.
 - A new `WARDEND_*` variable is documented in `docs/configuration.md` in the same change; the
   README feature list changes when something moves in or out of "Not implemented". A new secret read
   with `Reader.Secret` (a `*_FILE` variable) also gets a `secrets.keys` entry in the chart

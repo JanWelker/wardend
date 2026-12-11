@@ -8,6 +8,14 @@ chart therefore runs exactly one pod: a `Deployment` with the `Recreate`
 strategy and a `ReadWriteOnce` volume. Two pods on one database are never
 safe, so there is no `replicas` value and no HorizontalPodAutoscaler.
 
+## Requirements and upgrades
+
+The chart needs Kubernetes 1.29 or newer (`kubeVersion`). Upgrade with `helm upgrade` and the new
+chart version; the pod is replaced (`Recreate`), so there is a short outage, and the server applies
+database migrations at startup. Back up the volume first. Secrets come only from an existing
+Secret, never from values. `image.tag` is empty by default and the image is the chart's
+`appVersion`; a released chart pins the image digest, which wins over the tag.
+
 ## Install
 
 The chart is published as a signed OCI artifact next to the image:

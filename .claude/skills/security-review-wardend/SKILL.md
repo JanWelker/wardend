@@ -63,6 +63,26 @@ its Rules section states the invariants.
 - **SSRF.** Outbound HTTP to a host a user influences goes through the icons client; check
   at dial time, every redirect hop, no proxy from the environment, size cap after
   decompression. Operator-configured hosts are validated at startup instead.
+- **Validation on the happy path only.** Encrypted values, email addresses or key blobs checked
+  on some routes and not on the sibling that stores the same field (attachments, import,
+  rotation, send edits). Look at every writer of a column, not the one handler.
+- **Rotation and write racing.** A key rotation compared against a listing read before its
+  transaction, while another session still writes items under the old key. Writes of personal
+  vault data check the security stamp in their own transaction (`Store.RequireStamp`).
+- **Cooling-off missing on token-only routes.** Official clients send no master password on
+  invite, confirm or approve routes, so a stolen access token alone can arm a takeover.
+  Delay it, notify the owner, and let a stamp rotation cancel it.
+- **Policy edges.** A role exemption that also skips other organizations' policies; a
+  bulk or directory path that skips the join checks the interactive path runs; a policy that
+  can be switched off while another depends on it.
+- **Mail failure that leaves state.** A device or token stored before the mail that must
+  announce it; a refused login whose retry then looks like a known device.
+- **Relays and reflected bytes.** Anything cached and served from a remote body (icons) must
+  be re-encoded by the server; a deny list applies to every host the client contacts, not
+  only the first.
+- **Client-supplied times and ids in audit data.** Event dates come from the server clock.
+- **Silent downgrade of protection on edit.** An update body from an older client that names
+  no protection (Send password, hidden fields, access flags) must keep the stored value.
 - **Test-only switches reachable in production.** Hooks that relax a check must be settable
   from Go test code only, never from config or environment.
 

@@ -127,6 +127,8 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		ok, err = h.verifyDuoLogin(ctx, in, byType[TypeDuo])
 	case TypeWebAuthn:
 		ok, err = h.verifyWebAuthnLogin(ctx, u, in.Token)
+	case TypeYubiKey:
+		ok, err = h.verifyYubiKeyLogin(ctx, byType[TypeYubiKey], in.Token)
 	case TypeRecoveryCode:
 		ok = u.TOTPRecover != nil && crypto.TokenMatchesHash(normalizeRecoveryCode(in.Token), *u.TOTPRecover)
 		if ok {
@@ -240,6 +242,12 @@ func (h *handler) twoFactorRequired(ctx context.Context, u *model.User, provider
 				return httpx.Internal(err)
 			}
 			p2[key] = map[string]any{"Email": obscureEmail(ed.Email)}
+		case TypeYubiKey:
+			prompt, err := h.yubiKeyPrompt(ctx, u.ID)
+			if err != nil {
+				return httpx.Internal(err)
+			}
+			p2[key] = prompt
 		}
 	}
 	return &app.TwoFactorRequiredError{Providers: providers, Providers2: p2}

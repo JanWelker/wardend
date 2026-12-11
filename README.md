@@ -25,7 +25,8 @@ Implemented:
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
   events, password reset, public API import. Optional (see `docs/configuration.md`).
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
-  Prompt (the legacy iframe prompt is not supported), recovery code. Passkey (WebAuthn) login.
+  Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
+  credentials), recovery code. Passkey (WebAuthn) login.
 - Emergency access.
 - Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
 - WebSocket notifications at `/notifications/hub`.
@@ -38,7 +39,6 @@ Implemented:
 
 Not implemented:
 
-- YubiKey OTP two-factor.
 - Single sign-on (SSO).
 - Databases other than SQLite (no PostgreSQL or MySQL).
 - Editing configuration at runtime from the admin panel. Configuration is environment

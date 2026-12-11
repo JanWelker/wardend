@@ -165,7 +165,8 @@ device email, email two-factor, invitations by mail) are unavailable.
 ## Two-factor authentication
 
 Authenticator apps (TOTP), email codes, WebAuthn security keys, Duo (Universal Prompt),
-recovery codes and passkey login are available. YubiKey OTP is not.
+recovery codes and passkey login are available. YubiKey OTP is available once its API
+credentials are set.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -183,6 +184,9 @@ recovery codes and passkey login are available. YubiKey OTP is not.
 | `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Wrong second factors (after a correct password) that lock two-step login for a user (3 to 1000). A recovery code still works while locked. |
 | `WARDEND_TWO_FACTOR_LOCKOUT_BASE` | `15m` | Length of the first lockout; every further lockout without a successful two-step login in between doubles it (1m to 720h). |
 | `WARDEND_TWO_FACTOR_LOCKOUT_MAX` | `24h` | Upper bound for the doubled lockout (1m to 8760h). Must not be shorter than `WARDEND_TWO_FACTOR_LOCKOUT_BASE`. Invalid values stop the server at startup. |
+| `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
+| `WARDEND_YUBICO_SECRET_KEY` (and `_FILE`) | empty | The base64 secret of that API key. Requests and answers are signed with it; unsigned or mismatched answers are refused. |
+| `WARDEND_YUBICO_SERVER` | `https://api.yubico.com/wsapi/2.0/verify` | Verify endpoint of a validation server speaking protocol 2.0, for a self-hosted one. `https` only; the certificate is verified, no proxy and no redirects are used. |
 
 ## Icons
 

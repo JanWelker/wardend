@@ -886,3 +886,34 @@ func merge(m map[string]string, k, v string) map[string]string {
 	out[k] = v
 	return out
 }
+
+// A message to one user never names another user's device: the identifier is
+// a capability (clear-token, login with device).
+func TestPushNeverNamesAnotherUsersDevice(t *testing.T) {
+	e := newEnv(t, nil)
+	alice := e.registered("alice@example.com")
+	bob := e.registered("bob@example.com")
+	e.fake.waitOK(2)
+	ctx := context.Background()
+	n := e.srv.Deps.Notifier
+	rev := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	uid, dev := bob.UserID, alice.DeviceID
+	calls := []func(){
+		func() { n.UserUpdate(ctx, app.SyncSettings, uid, rev, dev) },
+		func() { n.Logout(ctx, uid, dev) },
+		func() { n.FolderUpdate(ctx, app.SyncFolderCreate, "f", uid, rev, dev) },
+		func() { n.CipherUpdate(ctx, app.SyncCipherUpdate, "c", []string{uid}, "", nil, rev, dev) },
+		func() { n.SendUpdate(ctx, app.SyncSendUpdate, "s", uid, rev, dev) },
+		func() { n.AuthRequest(ctx, uid, "ar1", dev) },
+		func() { n.AuthResponse(ctx, uid, "ar2", dev) },
+	}
+	for _, c := range calls {
+		c()
+	}
+	got := e.fake.waitOK(2 + len(calls))
+	for _, r := range got[2:] {
+		if r.Body["identifier"] != nil || r.Body["deviceId"] != nil {
+			t.Fatalf("push to bob names alice's device: %v", r.Body)
+		}
+	}
+}

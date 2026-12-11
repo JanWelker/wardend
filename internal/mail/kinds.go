@@ -235,10 +235,22 @@ func (m *Mailer) SendSingleOrgRemovedFromOrg(_ context.Context, to, org string) 
 	})
 }
 
-func (m *Mailer) SendAdminResetPassword(_ context.Context, to, userName, org string) error {
+func (m *Mailer) SendAdminResetPassword(_ context.Context, to, userName, org string, resetPassword, resetTwoFactor bool) error {
+	who := cleanText(org) + " reset "
+	subject, title := "Your master password was reset", "Master password reset"
+	var paras []string
+	switch {
+	case resetPassword && resetTwoFactor:
+		subject, title = "Your master password and two-step login were reset", "Account recovery"
+		paras = []string{"An administrator of " + who + "the master password and removed two-step login from the account for " + cleanText(userName) + ". Sign in with the new password you were given, change it in your account settings and set up two-step login again."}
+	case resetTwoFactor:
+		subject, title = "Your two-step login was reset", "Two-step login reset"
+		paras = []string{"An administrator of " + who + "two-step login: it was removed from the account for " + cleanText(userName) + ". Sign in with your master password and set up two-step login again in your account settings."}
+	default:
+		paras = []string{"An administrator of " + who + "the master password of the account for " + cleanText(userName) + ". Sign in with the new password you were given and change it in your account settings."}
+	}
 	return m.enqueue("AdminResetPassword", to, content{
-		Subject: "Your master password was reset", Title: "Master password reset",
-		Paras:       []string{"An administrator of " + cleanText(org) + " reset the master password of the account for " + cleanText(userName) + ". Sign in with the new password you were given and change it in your account settings."},
+		Subject: subject, Title: title, Paras: paras,
 		ActionLabel: "Account settings", ActionURL: m.link("settings/account", nil),
 	})
 }

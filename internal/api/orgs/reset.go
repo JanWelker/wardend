@@ -116,9 +116,18 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) err
 		NewMasterPasswordHash string `json:"newMasterPasswordHash"`
 		Key                   string `json:"key"`
 		ResetMasterPassword   *bool  `json:"resetMasterPassword"`
+		ResetTwoFactor        bool   `json:"resetTwoFactor"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
 		return err
+	}
+	// Clients that predate the flags send only the new password: reset it.
+	resetPw := req.NewMasterPasswordHash != "" || req.Key != ""
+	if req.ResetMasterPassword != nil {
+		resetPw = *req.ResetMasterPassword
+	}
+	if !resetPw && !req.ResetTwoFactor {
+		return httpx.BadRequest("No action requested.")
 	}
 	m, u, err := h.recoveryTarget(r)
 	if err != nil {
@@ -130,12 +139,8 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) err
 	if m.Status != model.MembershipConfirmed {
 		return httpx.BadRequest("Organization user must be confirmed for password reset functionality")
 	}
-	if req.ResetMasterPassword != nil && !*req.ResetMasterPassword {
-		// Resetting only two-step login is not supported.
-		return httpx.BadRequest("Only resetting the master password is supported.")
-	}
-	if req.NewMasterPasswordHash == "" || len(req.NewMasterPasswordHash) > 1000 ||
-		!accounts.ValidEncString(req.Key, accounts.MaxKeyLen) {
+	if resetPw && (req.NewMasterPasswordHash == "" || len(req.NewMasterPasswordHash) > 1000 ||
+		!accounts.ValidEncString(req.Key, accounts.MaxKeyLen)) {
 		return httpx.Errorf(http.StatusUnprocessableEntity, "Unprocessable request")
 	}
 	o, err := h.loadOrg(r)
@@ -143,16 +148,40 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	// Mail first: a reset the member is not told about must not happen.
-	if err := h.d.Mailer.SendAdminResetPassword(ctx, u.Email, u.Name, o.Name); err != nil {
+	if err := h.d.Mailer.SendAdminResetPassword(ctx, u.Email, u.Name, o.Name, resetPw, req.ResetTwoFactor); err != nil {
 		return httpx.BadRequest("Error sending the reset password email").WithErr(err)
 	}
-	accounts.SetPassword(h.d.Config, u, req.NewMasterPasswordHash)
-	u.AKey = req.Key
+	if req.ResetTwoFactor {
+		// Providers, pending logins, recovery code and remember-me tokens go
+		// in one transaction. The user row changes (row version), so it is
+		// loaded again before the password and the security stamp are saved.
+		if _, err := h.d.Store.AdminRemoveTwoFactor(ctx, u.ID, h.d.Now()); err != nil {
+			return httpx.Internal(err)
+		}
+		if u, err = h.d.Store.GetUser(ctx, u.ID); err != nil {
+			return httpx.Internal(err)
+		}
+	}
+	if resetPw {
+		accounts.SetPassword(h.d.Config, u, req.NewMasterPasswordHash)
+		u.AKey = req.Key
+	}
 	if err := accounts.SaveWithNewStamp(ctx, h.d, u); err != nil {
 		return accounts.SaveError(err)
 	}
 	h.d.Notifier.Logout(ctx, u.ID, "")
-	h.logEvent(r, app.Event{Type: evOrgUserAdminResetPassword, OrgUserID: m.ID})
+	if resetPw {
+		h.logEvent(r, app.Event{Type: evOrgUserAdminResetPassword, OrgUserID: m.ID})
+	}
+	if req.ResetTwoFactor {
+		h.logEvent(r, app.Event{Type: evOrgUserAdminResetTwoFactor, OrgUserID: m.ID})
+		// Without a second factor the member no longer meets the two-step
+		// login policy of their organizations (upstream revokes them too).
+		ev := requestEvent(r, app.Event{})
+		if err := h.d.Hooks.Policies().EnforceTwoFactorPolicy(ctx, u.ID, org(r).User.ID, true, ev.DeviceType, ev.IP); err != nil {
+			h.d.Log.Error("enforce two-step login policy after 2FA reset", "err", err)
+		}
+	}
 	return httpx.NoContent(w)
 }
 

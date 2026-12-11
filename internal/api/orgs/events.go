@@ -35,6 +35,7 @@ const (
 	evOrgUserResetPasswordEnroll     = 1506
 	evOrgUserResetPasswordWithdraw   = 1507
 	evOrgUserAdminResetPassword      = 1508
+	evOrgUserAdminResetTwoFactor     = 1519
 	evOrgUserRevoked                 = 1511
 	evOrgUserRestored                = 1512
 	evOrgUserLeft                    = 1516

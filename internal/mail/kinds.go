@@ -320,6 +320,56 @@ func (m *Mailer) SendEmergencyRecoveryTimedOut(_ context.Context, to, grantee, t
 	})
 }
 
+// SendEmergencyAccessNotice tells the grantor about a step of an emergency
+// access grant. The mails all say what happened, what it can lead to and
+// what to do when it was not the grantor: delete the contact and change the
+// master password (which also ends every session).
+func (m *Mailer) SendEmergencyAccessNotice(_ context.Context, to string, n app.EmergencyNotice) error {
+	who := cleanText(n.Contact)
+	typ := cleanText(n.AccessType)
+	notYou := "If this was not you, someone may be using your account: delete this emergency contact in the web vault " +
+		"(Settings, Emergency access) and change your master password, which also signs out every session."
+	var subject string
+	var paras []string
+	when := ""
+	if !n.ActiveFrom.IsZero() {
+		when = " It cannot be used before " + fmtTime(n.ActiveFrom) + "."
+	}
+	switch n.Event {
+	case app.EmergencyNoticeInvited:
+		subject = "Emergency contact added"
+		paras = []string{fmt.Sprintf("%s was invited as an emergency contact for your account (%s, wait time %d day(s)).", who, typ, n.WaitDays), notYou}
+	case app.EmergencyNoticeChanged:
+		subject = "Emergency contact changed"
+		paras = []string{fmt.Sprintf("The emergency access of %s to your account was changed to %s with a wait time of %d day(s).%s", who, typ, n.WaitDays, when), notYou}
+	case app.EmergencyNoticeConfirmed:
+		subject = "Emergency contact confirmed"
+		paras = []string{fmt.Sprintf("%s was confirmed as an emergency contact for your account (%s, wait time %d day(s)) and can now request access.%s", who, typ, n.WaitDays, when), notYou}
+	case app.EmergencyNoticeApproved:
+		subject = "Emergency access approved"
+		paras = []string{fmt.Sprintf("The emergency access request of %s (%s) to your account was approved.", who, typ), notYou}
+	case app.EmergencyNoticeTakeover:
+		subject = "Emergency takeover started"
+		paras = []string{fmt.Sprintf("%s started an emergency takeover of your account and can now set a new master password.", who),
+			"If you did not expect this, reject the request in the web vault at once."}
+	case app.EmergencyNoticePasswordReset:
+		subject = "Master password reset by emergency contact"
+		paras = []string{fmt.Sprintf("%s set a new master password for your account through emergency access. Two-step login was removed and every session ended.", who)}
+	case app.EmergencyNoticeCancelled:
+		subject = "Emergency access request cancelled"
+		paras = []string{fmt.Sprintf("The emergency access request of %s (%s) was cancelled because your master password or sessions changed. %s can request access again.", who, typ, who)}
+	case app.EmergencyNoticeUnconfirmed:
+		subject = "Emergency contact needs confirming again"
+		paras = []string{fmt.Sprintf("%s was confirmed as an emergency contact only recently, and your master password or sessions changed since. The confirmation was undone; confirm the contact again in the web vault if you want to keep it.", who)}
+	default:
+		return fmt.Errorf("unknown emergency notice %q", n.Event)
+	}
+	return m.enqueue("EmergencyAccessNotice", to, content{
+		Subject: subject, Title: subject, Paras: paras,
+		ActionLabel: "Open the web vault", ActionURL: m.link("settings/emergency-access", nil),
+	})
+}
+
 func (m *Mailer) SendSendOTP(_ context.Context, to, code string) error {
 	return m.enqueue("SendOTP", to, content{
 		Subject: "Your verification code", Title: "Verification code",

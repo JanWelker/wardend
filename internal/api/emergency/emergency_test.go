@@ -99,6 +99,10 @@ func (f *fixture) advance(d time.Duration) {
 	f.bob.MustLogin()
 }
 
+// pastCoolingOff moves the clock past the cooling-off after a confirm, so the
+// grantor may approve by hand.
+func (f *fixture) pastCoolingOff() { f.advance(emergency.DefaultMinDelay) }
+
 func (f *fixture) runJob() {
 	if err := emergency.ApproveExpired(context.Background(), f.srv.Deps); err != nil {
 		f.srv.T.Fatal(err)
@@ -191,6 +195,7 @@ func TestTakeoverFlow(t *testing.T) {
 	f := newFixture(t, 1)
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	if st := f.p(f.alice, "approve"); st != 200 {
 		t.Fatalf("approve: %d", st)
 	}
@@ -305,6 +310,7 @@ func TestCrossUser(t *testing.T) {
 	f := newFixture(t, 0)
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	f.p(f.alice, "approve")
 	carol := f.srv.NewUser("carol@example.com")
 	base := "/api/emergency-access/" + f.id
@@ -545,6 +551,7 @@ func TestViewAttachment(t *testing.T) {
 	if st := f.p(f.bob, "initiate"); st != 200 {
 		t.Fatalf("initiate: %d", st)
 	}
+	f.pastCoolingOff()
 	if st := f.p(f.alice, "approve"); st != 200 {
 		t.Fatalf("approve: %d", st)
 	}
@@ -598,6 +605,7 @@ func TestViewAttachmentNotForTakeover(t *testing.T) {
 	aid := f.alice.UploadAttachment(c["id"].(string), f.alice.UserKey, "x", []byte("x"))
 	f.acceptAndConfirm()
 	f.p(f.bob, "initiate")
+	f.pastCoolingOff()
 	f.p(f.alice, "approve")
 	if st := f.bob.GetJSON("/api/emergency-access/"+f.id+"/"+c["id"].(string)+"/attachment/"+aid, nil); st != 400 {
 		t.Fatalf("takeover grant: %d", st)

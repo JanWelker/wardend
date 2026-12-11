@@ -143,7 +143,7 @@ func (s *Store) ListSendsToPurge(ctx context.Context, now, staleBefore time.Time
 // UpsertSendOTP stores (replaces) the hashed code for send and email.
 func (s *Store) UpsertSendOTP(ctx context.Context, o *model.SendOTP) error {
 	_, err := s.exec(ctx, `INSERT INTO sends_otp (send_uuid, email, code, creation_date, revision_date, expiration_date)
-		VALUES (?,?,?,?,?,?) ON CONFLICT (send_uuid, email) DO UPDATE SET code=excluded.code,
+		VALUES (?,?,?,?,?,?) ON CONFLICT (send_uuid, email) DO UPDATE SET code=excluded.code, attempts=0,
 		revision_date=excluded.revision_date, expiration_date=excluded.expiration_date`,
 		o.SendID, o.Email, o.CodeHash, tv(o.CreationDate), tv(o.RevisionDate), tv(o.ExpirationDate))
 	if err != nil {
@@ -169,6 +169,26 @@ func (s *Store) GetSendOTP(ctx context.Context, sendID, email string) (*model.Se
 func (s *Store) ConsumeSendOTP(ctx context.Context, sendID, email string) (bool, error) {
 	n, err := s.exec(ctx, `DELETE FROM sends_otp WHERE send_uuid=? AND email=?`, sendID, email)
 	return n == 1, err
+}
+
+// ChargeSendOTPAttempt counts one guess against the code of send and email,
+// before the code is compared, and reports whether the guess may be compared:
+// false when no code exists or its limit guesses are used up (a parallel guess
+// that loses the race for the last attempt never gets to compare). The
+// counter moves in one guarded UPDATE, so parallel requests cannot exceed limit.
+func (s *Store) ChargeSendOTPAttempt(ctx context.Context, sendID, email string, limit int) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE sends_otp SET attempts=attempts+1 WHERE send_uuid=? AND email=? AND attempts<?`, sendID, email, limit)
+	if err != nil {
+		return false, fmt.Errorf("charge send otp attempt: %w", err)
+	}
+	return n == 1, nil
+}
+
+// VoidSendOTPIfSpent deletes the code of send and email once its guesses are
+// used up, so a new code has to be requested.
+func (s *Store) VoidSendOTPIfSpent(ctx context.Context, sendID, email string, limit int) error {
+	_, err := s.exec(ctx, `DELETE FROM sends_otp WHERE send_uuid=? AND email=? AND attempts>=?`, sendID, email, limit)
+	return err
 }
 
 // DeleteExpiredSendOTPs removes codes past their expiry.

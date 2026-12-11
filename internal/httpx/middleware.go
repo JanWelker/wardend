@@ -135,6 +135,11 @@ type HeaderOptions struct {
 	IconServiceCSP         string // extra img-src sources for an external icon service
 }
 
+// OfficialFrameAncestors are the browser extensions (Chrome, Edge, Firefox)
+// that embed the web vault and its connector pages.
+const OfficialFrameAncestors = "chrome-extension://nngceckbapebfimnlniiiahkandclblb " +
+	"chrome-extension://jbkfoedolllekgbhcbcoahefnbanhhlh moz-extension://*"
+
 // CSP returns the Content-Security-Policy for HTML/API responses. It follows
 // the policy the web vault needs: own scripts and WASM only, inline styles
 // (Angular requires them), frames only for Duo, and connect-src for the
@@ -153,8 +158,7 @@ func (o HeaderOptions) CSP() string {
 		"style-src 'self' 'unsafe-inline'",
 		"child-src 'self' https://*.duosecurity.com https://*.duofederal.com",
 		"frame-src 'self' https://*.duosecurity.com https://*.duofederal.com",
-		strings.TrimSpace("frame-ancestors 'self' chrome-extension://nngceckbapebfimnlniiiahkandclblb " +
-			"chrome-extension://jbkfoedolllekgbhcbcoahefnbanhhlh moz-extension://* " + o.AllowedIframeAncestors),
+		strings.TrimSpace("frame-ancestors 'self' " + OfficialFrameAncestors + " " + o.AllowedIframeAncestors),
 		strings.TrimSpace("img-src 'self' data: https://haveibeenpwned.com " + o.IconServiceCSP),
 		strings.TrimSpace("connect-src 'self' https://api.pwnedpasswords.com https://api.2fa.directory " +
 			"https://app.simplelogin.io/api/ https://app.addy.io/api/ https://api.fastmail.com/ " +
@@ -175,8 +179,8 @@ const permissionsPolicy = "accelerometer=(), ambient-light-sensor=(), autoplay=(
 
 // SecurityHeaders sets the security headers on every response. Defaults are
 // set before the handler runs, so a handler may override or delete one (the
-// web module drops CSP/X-Frame-Options for *-connector.html as upstream
-// does). Just before the status is written, image responses get the strict
+// web module replaces CSP/X-Frame-Options on *connector.html with a
+// per-page policy). Just before the status is written, image responses get the strict
 // image CSP and no Cross-Origin-Resource-Policy (desktop clients load icons
 // cross-origin), and responses without Cache-Control get "no-store".
 func SecurityHeaders(o HeaderOptions) Middleware {
@@ -228,8 +232,10 @@ type CORSOptions struct {
 }
 
 // CORS answers preflight requests and sets Access-Control-Allow-Origin for
-// the origins official clients use: the web vault itself, the Safari
+// the origins official clients use (the list of upstream's
+// CoreHelpers.IsCorsOriginAllowed): the web vault itself, the Safari
 // extension ("file://") and the desktop app ("bw-desktop-file://bundle").
+// Allowed origins also get Access-Control-Allow-Credentials on every response.
 // Browser extensions use host permissions and need no CORS. Any other origin
 // gets no CORS headers, so browsers block it.
 func CORS(o CORSOptions) Middleware {
@@ -241,7 +247,13 @@ func CORS(o CORSOptions) Middleware {
 			h := w.Header()
 			h.Add("Vary", "Origin")
 			if ok {
+				// As upstream (ASP.NET AllowCredentials), the origin and the
+				// credentials flag go on actual responses too, not only on
+				// preflights: a credentialed fetch from the desktop or Safari
+				// renderer rejects a response without them. The origin is
+				// echoed only after the exact match above, never "*".
 				h.Set("Access-Control-Allow-Origin", origin)
+				h.Set("Access-Control-Allow-Credentials", "true")
 			}
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				if ok {
@@ -249,7 +261,6 @@ func CORS(o CORSOptions) Middleware {
 					if rh := r.Header.Get("Access-Control-Request-Headers"); rh != "" && isTokenList(rh) {
 						h.Set("Access-Control-Allow-Headers", rh)
 					}
-					h.Set("Access-Control-Allow-Credentials", "true")
 					h.Set("Access-Control-Max-Age", "600")
 				}
 				h.Set("Content-Type", "text/plain")

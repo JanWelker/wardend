@@ -54,6 +54,26 @@ type userView struct {
 	Orgs, Ciphers     int
 	Size              string
 	AttachmentBytes   int64
+	KDF               string // type and parameters, read-only
+	KDFBelowMinimum   bool   // stored settings are below what registration or a KDF change accepts now
+}
+
+// kdfLabel is the read-only KDF column of the users page.
+func kdfLabel(k accounts.KDF) string {
+	switch k.Type {
+	case model.KDFPBKDF2:
+		return fmt.Sprintf("PBKDF2, %d iterations", k.Iterations)
+	case model.KDFArgon2id:
+		mem, par := "?", "?"
+		if k.Memory != nil {
+			mem = fmt.Sprint(*k.Memory)
+		}
+		if k.Parallelism != nil {
+			par = fmt.Sprint(*k.Parallelism)
+		}
+		return fmt.Sprintf("Argon2id, %d iterations, %s MiB, parallelism %s", k.Iterations, mem, par)
+	}
+	return fmt.Sprintf("unknown type %d", k.Type)
 }
 
 func (h *handler) userViews(r *http.Request) ([]userView, error) {
@@ -63,16 +83,19 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 		return nil, httpx.Internal(err)
 	}
 	out := make([]userView, 0, len(rows))
-	for _, u := range rows {
+	for i := range rows {
+		u := &rows[i]
 		tf, err := h.d.Hooks.TwoFactor().Enabled(ctx, u.ID)
 		if err != nil {
 			return nil, httpx.Internal(err)
 		}
+		k := accounts.KDF{Type: u.KDFType, Iterations: u.KDFIterations, Memory: u.KDFMemory, Parallelism: u.KDFParallelism}
 		out = append(out, userView{
 			ID: u.ID, Email: u.Email, Name: u.Name, Created: fmtTime(&u.CreatedAt), LastActive: fmtTime(u.LastActive),
 			TwoFactor: tf, Verified: h.d.EmailVerified(&model.User{VerifiedAt: u.VerifiedAt}),
 			Enabled: u.Enabled, HasPassword: u.HasPassword, Orgs: u.Orgs, Ciphers: u.Ciphers,
 			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes,
+			KDF: kdfLabel(k), KDFBelowMinimum: accounts.KDFBelowMinimum(h.d.Config, k),
 		})
 	}
 	return out, nil
@@ -96,12 +119,14 @@ func (h *handler) usersJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 		Organizations   int    `json:"organizations"`
 		Ciphers         int    `json:"ciphers"`
 		AttachmentBytes int64  `json:"attachmentBytes"`
+		KDF             string `json:"kdf"`
+		BelowMinimum    bool   `json:"kdfBelowMinimum"`
 	}
 	out := make([]item, 0, len(views))
 	for i := range views {
 		v := &views[i]
 		out = append(out, item{"user", v.ID, v.Email, v.Name, v.Created, v.LastActive, v.TwoFactor, v.Verified, v.Enabled,
-			v.Orgs, v.Ciphers, v.AttachmentBytes})
+			v.Orgs, v.Ciphers, v.AttachmentBytes, v.KDF, v.KDFBelowMinimum})
 	}
 	return httpx.JSON(w, out)
 }

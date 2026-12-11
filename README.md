@@ -30,7 +30,7 @@ Implemented:
 - Emergency access, with a minimum waiting time and notices to the grantor.
 - Storage in SQLite (default, a file in the data directory) or PostgreSQL 15 or newer
   (`WARDEND_DATABASE_URL`, see `docs/configuration.md`; TLS verifies the server unless told otherwise).
-- Admin panel at `/admin` (users, organizations, diagnostics, database backup on SQLite, test mail).
+- Admin panel at `/admin` (users with their KDF settings, organizations, diagnostics, database backup on SQLite, test mail).
 - WebSocket notifications at `/notifications/hub`.
 - Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
   bitwarden.com/host). Privacy: device push tokens, user ids and event metadata are sent to

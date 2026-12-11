@@ -149,7 +149,11 @@ func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 		if err := tx.RevokeRefreshTokens(ctx, u.ID); err != nil {
 			return err
 		}
-		return tx.ClearTwoFactorRemember(ctx, u.ID)
+		if err := tx.ClearTwoFactorRemember(ctx, u.ID); err != nil {
+			return err
+		}
+		// Pending and approved login-with-device requests belong to the old stamp.
+		return tx.DeleteAuthRequestsForUser(ctx, u.ID)
 	})
 }
 

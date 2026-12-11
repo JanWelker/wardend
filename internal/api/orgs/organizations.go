@@ -399,9 +399,19 @@ func (h *handler) plans(w http.ResponseWriter, _ *http.Request) error {
 	return httpx.JSON(w, list([]any{plan(0), plan(1)}))
 }
 
-// ssoVerified: no SSO here, so no organization claims a domain.
+// ssoVerified answers which organization's SSO an email belongs to. Without
+// SSO none; with SSO the one instance-wide provider, under the fixed
+// identifier vaultwarden uses (sso.FakeOrgID), whatever the email: the
+// clients then start the SSO flow without asking for an identifier.
 func (h *handler) ssoVerified(w http.ResponseWriter, _ *http.Request) error {
-	return httpx.JSON(w, list([]any{}))
+	if !h.d.Config.SSO.Enabled {
+		return httpx.JSON(w, list([]any{}))
+	}
+	const fakeOrgID = "00000000-01DC-01DC-01DC-000000000000" // sso.FakeOrgID; orgs does not import sso
+	return httpx.JSON(w, list([]any{map[string]any{
+		"organizationIdentifier": fakeOrgID, "organizationName": fakeOrgID,
+		"domainName": h.d.Config.DomainURL.Hostname(), "object": "verifiedOrganizationDomainSsoDetails",
+	}}))
 }
 
 // myCollections is GET /api/collections: the caller's collections.

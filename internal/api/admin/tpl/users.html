@@ -6,7 +6,7 @@
 <button type="submit">Invite</button>
 </form>
 <table>
-<thead><tr><th>Email</th><th>Name</th><th>Created</th><th>Last active</th><th>2FA</th><th>Verified</th><th>Enabled</th><th>Orgs</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
+<thead><tr><th>Email</th><th>Name</th><th>Created</th><th>Last active</th><th>2FA</th><th>Verified</th><th>Enabled</th><th>SSO</th><th>Orgs</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
 <tbody>
 {{range .Users}}
 <tr>
@@ -17,6 +17,7 @@
 <td>{{if .TwoFactor}}yes{{else}}no{{end}}</td>
 <td>{{if .Verified}}yes{{else}}no{{end}}</td>
 <td>{{if .Enabled}}yes{{else}}no{{end}}</td>
+<td>{{if .SSO}}<span title="{{.SSO}}">linked</span>{{else}}no{{end}}</td>
 <td>{{.Orgs}}</td>
 <td>{{.Ciphers}}</td>
 <td>{{.Size}}</td>
@@ -26,12 +27,13 @@
 {{if .Enabled}}<form method="post" action="{{$.Base}}/users/{{$id}}/disable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Disable</button></form>
 {{else}}<form method="post" action="{{$.Base}}/users/{{$id}}/enable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Enable</button></form>{{end}}
 {{if .TwoFactor}}<form method="post" action="{{$.Base}}/users/{{$id}}/remove-2fa" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Remove 2FA</button></form>{{end}}
+{{if .SSO}}<form method="post" action="{{$.Base}}/users/{{$id}}/unlink-sso" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Unlink SSO</button></form>{{end}}
 {{if not .HasPassword}}<form method="post" action="{{$.Base}}/users/{{$id}}/resend-invite" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Resend invite</button></form>{{end}}
 <a class="button danger" href="{{$.Base}}/users/{{$id}}/delete">Delete</a>
 </td>
 </tr>
 {{else}}
-<tr><td colspan="11">No users.</td></tr>
+<tr><td colspan="12">No users.</td></tr>
 {{end}}
 </tbody>
 </table>

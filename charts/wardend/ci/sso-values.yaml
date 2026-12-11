@@ -1,0 +1,18 @@
+# Single sign-on, SSO-only, with the client secret from an existing Secret
+# and restricted egress to the provider.
+domain: https://vault.example.com
+sso:
+  enabled: true
+  only: true
+  authority: https://idp.example.com/application/o/wardend/
+  clientId: wardend
+  scopes: email profile offline_access
+  signupsMatchEmail: true
+secrets:
+  existingSecret: wardend-config
+  keys:
+    ssoClientSecret: sso-client-secret
+networkPolicy:
+  type: cilium
+  egress:
+    enabled: true

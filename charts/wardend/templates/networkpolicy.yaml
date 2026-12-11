@@ -58,6 +58,25 @@ spec:
           protocol: TCP
         {{- end }}
     {{- end }}
+    {{- if .Values.sso.enabled }}
+    {{- if .Values.sso.egress.fqdns }}
+    {{- fail "sso.egress.fqdns needs networkPolicy.type cilium: a NetworkPolicy cannot match host names; use sso.egress.cidrs" }}
+    {{- end }}
+    {{- range .Values.sso.egress.cidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr }}
+            {{- with .except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range (.ports | default (list 443)) }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    {{- end }}
   {{- end }}
 {{- else if eq .Values.networkPolicy.type "cilium" }}
 apiVersion: cilium.io/v2
@@ -134,6 +153,38 @@ spec:
             - port: {{ . | quote }}
               protocol: TCP
             {{- end }}
+    {{- end }}
+    {{- if .Values.sso.enabled }}
+    {{- $u := urlParse (required "sso.authority is required when sso.enabled" .Values.sso.authority) }}
+    {{- $port := int (regexFind "[0-9]+$" (default "" $u.host) | default 443) }}
+    {{- range (.Values.sso.egress.fqdns | default (list (dict "name" $u.hostname "ports" (list $port)))) }}
+    - toFQDNs:
+        {{- if .name }}
+        - matchName: {{ .name | quote }}
+        {{- else }}
+        - matchPattern: {{ required "an sso egress fqdn needs name or pattern" .pattern | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            {{- range (.ports | default (list 443)) }}
+            - port: {{ . | quote }}
+              protocol: TCP
+            {{- end }}
+    {{- end }}
+    {{- range .Values.sso.egress.cidrs }}
+    - toCIDRSet:
+        - cidr: {{ .cidr }}
+          {{- with .except }}
+          except:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      toPorts:
+        - ports:
+            {{- range (.ports | default (list 443)) }}
+            - port: {{ . | quote }}
+              protocol: TCP
+            {{- end }}
+    {{- end }}
     {{- end }}
   {{- end }}
 {{- end }}

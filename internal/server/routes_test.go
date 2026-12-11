@@ -50,6 +50,9 @@ var unauthenticatedRoutes = map[string]string{
 	"GET /api/now":                                                "server time",
 	"GET /api/version":                                            "server version",
 	"GET /api/config":                                             "client configuration",
+	"GET /identity/sso/prevalidate":                               "SSO: pre-check before login; an opaque token, no account data",
+	"GET /identity/connect/authorize":                             "SSO: starts a login in the browser; official clients' redirect URIs only, PKCE required",
+	"GET /identity/connect/oidc-signin":                           "SSO: the provider's callback, bound to the state and the browser cookie",
 	// The admin panel authenticates with its own session cookie (admin
 	// module tests); it is not mounted without WARDEND_ADMIN_TOKEN.
 	"GET /admin": "admin session", "POST /admin": "admin session", "PUT /admin": "admin session",

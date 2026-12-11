@@ -1,0 +1,108 @@
+suite: single sign-on
+templates:
+  - deployment.yaml
+tests:
+  - it: renders no SSO variable while disabled
+    set:
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.only: true
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ENABLED, value: "true"}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ONLY, value: "true"}
+  - it: renders only the non-default settings when enabled
+    set:
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      sso.only: true
+      sso.signupsAllowed: false
+      sso.scopes: email profile offline_access
+      sso.pkce: false
+      sso.clientCacheExpiration: 5m
+      sso.masterPasswordPolicy: {minLength: 12}
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ENABLED, value: "true"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_AUTHORITY, value: "https://idp.example.com/application/o/wardend/"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_CLIENT_ID, value: wardend}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ONLY, value: "true"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_SIGNUPS_ALLOWED, value: "false"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_SCOPES, value: email profile offline_access}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_PKCE, value: "false"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_CLIENT_CACHE_EXPIRATION, value: 5m}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_MASTER_PASSWORD_POLICY, value: '{"minLength":12}'}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_SIGNUPS_MATCH_EMAIL, value: "true"}
+  - it: passes the client secret as a file from the Secret
+    set:
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      secrets.existingSecret: wardend-config
+      secrets.keys.ssoClientSecret: sso-client-secret
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_CLIENT_SECRET_FILE, value: /run/secrets/wardend/sso-client-secret}
+      - equal: {path: "spec.template.spec.volumes[2].secret.items", value: [{key: sso-client-secret, path: sso-client-secret}]}
+  - it: enabled without an authority fails
+    set:
+      sso.enabled: true
+      sso.clientId: wardend
+    asserts:
+      - failedTemplate:
+          errorPattern: sso.authority is required
+  - it: enabled without a client ID fails
+    set:
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+    asserts:
+      - failedTemplate:
+          errorPattern: sso.clientId is required
+  - it: config may not carry a setting the chart renders for SSO
+    set:
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+      config:
+        WARDEND_SSO_ONLY: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: the schema rejects a bad cache expiration
+    set:
+      sso.clientCacheExpiration: soon
+    asserts:
+      - failedTemplate: {}
+  - it: the schema rejects an authority without a scheme
+    set:
+      sso.authority: idp.example.com
+    asserts:
+      - failedTemplate: {}
+  - it: the schema rejects an unknown sso value
+    set:
+      sso.mode: strict
+    asserts:
+      - failedTemplate: {}

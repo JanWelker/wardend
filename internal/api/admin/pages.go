@@ -53,6 +53,7 @@ type userView struct {
 	Orgs, Ciphers     int
 	Size              string
 	AttachmentBytes   int64
+	SSO               string // "issuer subject" of the linked SSO identity, "" when none
 }
 
 func (h *handler) userViews(r *http.Request) ([]userView, error) {
@@ -61,8 +62,16 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 	if err != nil {
 		return nil, httpx.Internal(err)
 	}
+	links, err := h.d.Store.ListSSOIdentities(ctx)
+	if err != nil {
+		return nil, httpx.Internal(err)
+	}
 	out := make([]userView, 0, len(rows))
 	for _, u := range rows {
+		sso := ""
+		if l := links[u.ID]; l != nil {
+			sso = l.Issuer + " " + l.Subject
+		}
 		tf, err := h.d.Hooks.TwoFactor().Enabled(ctx, u.ID)
 		if err != nil {
 			return nil, httpx.Internal(err)
@@ -71,7 +80,7 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 			ID: u.ID, Email: u.Email, Name: u.Name, Created: fmtTime(&u.CreatedAt), LastActive: fmtTime(u.LastActive),
 			TwoFactor: tf, Verified: h.d.EmailVerified(&model.User{VerifiedAt: u.VerifiedAt}),
 			Enabled: u.Enabled, HasPassword: u.HasPassword, Orgs: u.Orgs, Ciphers: u.Ciphers,
-			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes,
+			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes, SSO: sso,
 		})
 	}
 	return out, nil
@@ -95,12 +104,13 @@ func (h *handler) usersJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 		Organizations   int    `json:"organizations"`
 		Ciphers         int    `json:"ciphers"`
 		AttachmentBytes int64  `json:"attachmentBytes"`
+		SSOIdentifier   string `json:"ssoIdentifier"`
 	}
 	out := make([]item, 0, len(views))
 	for i := range views {
 		v := &views[i]
 		out = append(out, item{"user", v.ID, v.Email, v.Name, v.Created, v.LastActive, v.TwoFactor, v.Verified, v.Enabled,
-			v.Orgs, v.Ciphers, v.AttachmentBytes})
+			v.Orgs, v.Ciphers, v.AttachmentBytes, v.SSO})
 	}
 	return httpx.JSON(w, out)
 }
@@ -151,6 +161,25 @@ func (h *handler) deauth(w http.ResponseWriter, r *http.Request, s *session) err
 	}
 	h.audit(r, "deauth", u.ID)
 	return h.result(w, s, http.StatusOK, "Deauthorized", "All sessions of "+u.Email+" were signed out.", usersBack)
+}
+
+// unlinkSSO removes a user's SSO identity link (as vaultwarden's admin
+// panel). The identity's next login is treated as a first one; the user's
+// SSO sessions end at their next refresh.
+func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) error {
+	u, err := h.userFromPath(r)
+	if err != nil {
+		return err
+	}
+	ok, err := h.d.Store.UnlinkSSOIdentity(r.Context(), u.ID)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !ok {
+		return httpx.NotFound("The user has no SSO identity.")
+	}
+	h.audit(r, "unlink-sso", u.ID)
+	return h.result(w, s, http.StatusOK, "SSO unlinked", "The SSO identity of "+u.Email+" was unlinked.", usersBack)
 }
 
 func (h *handler) deauthUser(r *http.Request, u *model.User) error {

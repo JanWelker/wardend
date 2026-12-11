@@ -26,6 +26,7 @@ const (
 	msgBadClient      = "Invalid client credentials."
 	msgDisabled       = "This user has been disabled"
 	msgVerifyEmail    = "Please verify your email before trying again."
+	msgSSORequired    = "SSO sign-in is required"
 )
 
 func invalidGrant(msg string) *httpx.Error {
@@ -60,7 +61,14 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	switch gt := f.Get("grant_type"); gt {
+	gt := f.Get("grant_type")
+	// SSO-only: every first-factor login other than the identity provider is
+	// refused, as vaultwarden: the password grant (which also carries login
+	// with device) and passkey login. The personal API key stays (CLI).
+	if h.d.Config.SSOOnly() && (gt == "password" || gt == "webauthn") {
+		return invalidGrant(msgSSORequired)
+	}
+	switch gt {
 	case "password":
 		return h.passwordLogin(w, r, f)
 	case "refresh_token":
@@ -166,7 +174,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if err != nil {
 		var tfr *app.TwoFactorRequiredError
 		if errors.As(err, &tfr) {
-			return twoFactorRequired(ctx, d, u, tfr)
+			return TwoFactorRequired(ctx, d, u, tfr, nil)
 		}
 		return err
 	}
@@ -189,7 +197,9 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	})
 }
 
-func twoFactorRequired(ctx context.Context, d *app.Deps, u *model.User, e *app.TwoFactorRequiredError) error {
+// TwoFactorRequired renders the "Two factor required." answer of the token
+// endpoint; extra adds fields (the SSO grant's SsoEmail2faSessionToken).
+func TwoFactorRequired(ctx context.Context, d *app.Deps, u *model.User, e *app.TwoFactorRequiredError, extra map[string]any) error {
 	providers := make([]string, len(e.Providers))
 	p2 := map[string]any{}
 	for i, p := range e.Providers {
@@ -199,13 +209,17 @@ func twoFactorRequired(ctx context.Context, d *app.Deps, u *model.User, e *app.T
 	for k, v := range e.Providers2 {
 		p2[k] = v
 	}
-	return &httpx.Error{Status: http.StatusBadRequest, Message: "Two factor required.", Body: map[string]any{
+	body := map[string]any{
 		"error":                "invalid_grant",
 		"error_description":    "Two factor required.",
 		"TwoFactorProviders":   providers,
 		"TwoFactorProviders2":  p2,
 		"MasterPasswordPolicy": accounts.MasterPasswordPolicy(ctx, d, u),
-	}}
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	return &httpx.Error{Status: http.StatusBadRequest, Message: "Two factor required.", Body: body}
 }
 
 func (h *handler) resendVerifyEmail(ctx context.Context, u *model.User) {
@@ -294,7 +308,7 @@ type LoginParams struct {
 	User           *model.User
 	Device         *model.Device
 	DeviceIsNew    bool
-	Method         string // auth.MethodPassword, auth.MethodWebAuthn, auth.MethodUserAPIKey
+	Method         string // auth.MethodPassword, auth.MethodWebAuthn, auth.MethodUserAPIKey, auth.MethodSSO
 	ClientID       string
 	TwoFactorToken string // remember token to return, if any
 	IssueRefresh   bool   // false for API key logins, which re-login instead
@@ -353,7 +367,6 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 		"access_token":         at.Token,
 		"expires_in":           at.ExpiresIn,
 		"token_type":           "Bearer",
-		"PrivateKey":           u.PrivateKey,
 		"Kdf":                  u.ClientKDFType,
 		"KdfIterations":        u.ClientKDFIter,
 		"KdfMemory":            u.ClientKDFMemory,
@@ -374,7 +387,14 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	res["AccountKeys"] = keys
+	// An account without keys yet (first SSO login) gets neither field: with
+	// a private key and no master password the clients take the account for
+	// a trusted-device one and refuse to log in, instead of asking for a new
+	// master password. As upstream.
+	if u.PrivateKey != nil {
+		res["PrivateKey"] = u.PrivateKey
+		res["AccountKeys"] = keys
+	}
 	if p.TwoFactorToken != "" {
 		res["TwoFactorToken"] = p.TwoFactorToken
 	}
@@ -470,6 +490,31 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 	// of forking the chain.
 	newTok := crypto.DeriveToken(d.CodeKey, crypto.PurposeRefreshRotation, tok)
 	newHash := crypto.HashToken(newTok)
+	// The auth method decides whether the chain may continue: password and
+	// passkey chains end when SSO becomes mandatory, SSO chains when SSO is
+	// switched off or (WARDEND_SSO_AUTH_ONLY_NOT_SESSION=false) the
+	// provider ends the session. Checked before rotating, as vaultwarden.
+	checkMethod := func() error {
+		switch method {
+		case auth.MethodSSO:
+			if !d.Config.SSO.Enabled {
+				return invalidGrant("SSO is now disabled, log in again using your email and master password")
+			}
+			if err := d.Hooks.SSOSessions().Refresh(ctx, u, dev); err != nil {
+				if errors.Is(err, app.ErrSSOUnavailable) {
+					d.Log.Warn("sso refresh: identity provider unavailable", "user", u.ID, "err", err)
+					return &httpx.Error{Status: http.StatusServiceUnavailable, Message: "Unable to refresh login credentials, try again later."}
+				}
+				d.Log.Info("sso refresh refused, session ended", "user", u.ID, "device", dev.ID, "err", err)
+				return invalidGrant("Invalid refresh token")
+			}
+		case auth.MethodPassword, auth.MethodWebAuthn:
+			if d.Config.SSOOnly() {
+				return invalidGrant("SSO is now required, log in again")
+			}
+		}
+		return nil
+	}
 	if !crypto.ConstantTimeEqual(dev.RefreshTokenHash, hash) {
 		// The previous generation: accepted only within the grace window
 		// after the rotation that superseded it, and only while its
@@ -482,7 +527,13 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 		if !crypto.ConstantTimeEqual(dev.RefreshTokenHash, newHash) {
 			return invalidGrant("Invalid refresh token")
 		}
+		if err := checkMethod(); err != nil {
+			return err
+		}
 	} else {
+		if err := checkMethod(); err != nil {
+			return err
+		}
 		life := d.Config.RefreshTokenLifetime
 		if model.IsMobileDevice(dev.Type) {
 			life = d.Config.MobileRefreshTokenLifetime

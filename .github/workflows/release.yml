@@ -44,7 +44,7 @@ env:
   GIT_CLIFF_VERSION: v2.14.2
   CHART_REGISTRY: oci://ghcr.io/janwelker/charts
   # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.2
+  HELM_VERSION: v4.3.3
 
 jobs:
   plan:

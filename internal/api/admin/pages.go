@@ -54,6 +54,7 @@ type userView struct {
 	Orgs, Ciphers     int
 	Size              string
 	AttachmentBytes   int64
+	SSO               string // "issuer subject" of the linked SSO identity, "" when none
 	KDF               string // type and parameters, read-only
 	KDFBelowMinimum   bool   // stored settings are below what registration or a KDF change accepts now
 }
@@ -82,9 +83,17 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 	if err != nil {
 		return nil, httpx.Internal(err)
 	}
+	links, err := h.d.Store.ListSSOIdentities(ctx)
+	if err != nil {
+		return nil, httpx.Internal(err)
+	}
 	out := make([]userView, 0, len(rows))
 	for i := range rows {
 		u := &rows[i]
+		sso := ""
+		if l := links[u.ID]; l != nil {
+			sso = l.Issuer + " " + l.Subject
+		}
 		tf, err := h.d.Hooks.TwoFactor().Enabled(ctx, u.ID)
 		if err != nil {
 			return nil, httpx.Internal(err)
@@ -94,7 +103,7 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 			ID: u.ID, Email: u.Email, Name: u.Name, Created: fmtTime(&u.CreatedAt), LastActive: fmtTime(u.LastActive),
 			TwoFactor: tf, Verified: h.d.EmailVerified(&model.User{VerifiedAt: u.VerifiedAt}),
 			Enabled: u.Enabled, HasPassword: u.HasPassword, Orgs: u.Orgs, Ciphers: u.Ciphers,
-			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes,
+			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes, SSO: sso,
 			KDF: kdfLabel(k), KDFBelowMinimum: accounts.KDFBelowMinimum(h.d.Config, k),
 		})
 	}
@@ -119,6 +128,7 @@ func (h *handler) usersJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 		Organizations   int    `json:"organizations"`
 		Ciphers         int    `json:"ciphers"`
 		AttachmentBytes int64  `json:"attachmentBytes"`
+		SSOIdentifier   string `json:"ssoIdentifier"`
 		KDF             string `json:"kdf"`
 		BelowMinimum    bool   `json:"kdfBelowMinimum"`
 	}
@@ -126,7 +136,7 @@ func (h *handler) usersJSON(w http.ResponseWriter, r *http.Request, _ *session) 
 	for i := range views {
 		v := &views[i]
 		out = append(out, item{"user", v.ID, v.Email, v.Name, v.Created, v.LastActive, v.TwoFactor, v.Verified, v.Enabled,
-			v.Orgs, v.Ciphers, v.AttachmentBytes, v.KDF, v.KDFBelowMinimum})
+			v.Orgs, v.Ciphers, v.AttachmentBytes, v.SSO, v.KDF, v.KDFBelowMinimum})
 	}
 	return httpx.JSON(w, out)
 }
@@ -177,6 +187,30 @@ func (h *handler) deauth(w http.ResponseWriter, r *http.Request, s *session) err
 	}
 	h.audit(r, "deauth", u.ID)
 	return h.result(w, s, http.StatusOK, "Deauthorized", "All sessions of "+u.Email+" were signed out.", usersBack)
+}
+
+// unlinkSSO removes a user's SSO identity link (as vaultwarden's admin
+// panel). The identity's next login is treated as a first one. Unlike
+// vaultwarden, every session of the user ends at once (new security stamp,
+// logout push): access tokens, refresh chains of any method and API key
+// logins must not outlive the link they were obtained through.
+func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) error {
+	u, err := h.userFromPath(r)
+	if err != nil {
+		return err
+	}
+	ok, err := h.d.Store.UnlinkSSOIdentity(r.Context(), u.ID, h.d.Now())
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if !ok {
+		return httpx.NotFound("The user has no SSO identity.")
+	}
+	h.audit(r, "unlink-sso", u.ID)
+	if err := h.deauthUser(r, u); err != nil {
+		return err
+	}
+	return h.result(w, s, http.StatusOK, "SSO unlinked", "The SSO identity of "+u.Email+" was unlinked.", usersBack)
 }
 
 func (h *handler) deauthUser(r *http.Request, u *model.User) error {

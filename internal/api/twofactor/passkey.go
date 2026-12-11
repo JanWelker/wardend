@@ -102,8 +102,11 @@ func (h *handler) assertionOptions(scope, userID string) (map[string]any, error)
 }
 
 // GET /identity/accounts/webauthn/assertion-options (unauthenticated, rate limited).
+// errPasskeySSOOnly refuses new passkeys under WARDEND_SSO_ONLY.
+var errPasskeySSOOnly = httpx.BadRequest("Passkeys cannot be created for your account. SSO login is required.")
+
 func (h *handler) loginAssertionOptions(w http.ResponseWriter, _ *http.Request) error {
-	if h.waPK == nil {
+	if h.waPK == nil || h.d.Config.SSOOnly() {
 		return errPasskeyUnavailable
 	}
 	out, err := h.assertionOptions(scopeAuthentication, "")
@@ -297,6 +300,11 @@ func (h *handler) passkeyAttestationOptions(w http.ResponseWriter, r *http.Reque
 	if h.waPK == nil {
 		return errPasskeyUnavailable
 	}
+	// Passkey login would bypass the identity provider (as vaultwarden).
+	// Existing passkeys stay listed so that they can be removed.
+	if h.d.Config.SSOOnly() {
+		return errPasskeySSOOnly
+	}
 	ctx := r.Context()
 	u := auth.User(ctx)
 	var sd secretData
@@ -381,6 +389,11 @@ func validPRFKey(v string, rsa bool) bool {
 func (h *handler) createPasskey(w http.ResponseWriter, r *http.Request) error {
 	if h.waPK == nil {
 		return errPasskeyUnavailable
+	}
+	// Passkey login would bypass the identity provider (as vaultwarden).
+	// Existing passkeys stay listed so that they can be removed.
+	if h.d.Config.SSOOnly() {
+		return errPasskeySSOOnly
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)

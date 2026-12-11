@@ -36,11 +36,22 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "register" {
-		fmt.Fprintln(os.Stderr, "usage: wardend-e2e register --server URL --email EMAIL --password-env VAR [--verification-token TOKEN]")
+	var run func([]string, io.Writer) error
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "register":
+			run = register
+		case "fake-oidc":
+			run = fakeOIDC
+		case "sso-browser":
+			run = ssoBrowser
+		}
+	}
+	if run == nil {
+		fmt.Fprintln(os.Stderr, "usage: wardend-e2e register --server URL --email EMAIL --password-env VAR [--verification-token TOKEN]\n       wardend-e2e fake-oidc --listen ADDR --email EMAIL\n       wardend-e2e sso-browser [--cacert FILE] HUB_URL")
 		os.Exit(2)
 	}
-	if err := register(os.Args[2:], os.Stdout); err != nil {
+	if err := run(os.Args[2:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "wardend-e2e: FAIL:", err)
 		os.Exit(1)
 	}

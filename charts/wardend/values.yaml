@@ -50,6 +50,67 @@ secrets:
     # -- Key of `WARDEND_DATABASE_URL` (a `postgres://` URL). Prefer `postgres.external`
     # or `postgres.cnpg`, which also set the TLS defaults; the three cannot be combined.
     databaseUrl: ""
+    # -- Key of `WARDEND_SSO_CLIENT_SECRET`; required when `sso.enabled`, unless the secret comes from `extraEnv`.
+    ssoClientSecret: ""
+
+sso:
+  # -- Enable single sign-on with an OpenID Connect provider (`WARDEND_SSO_*`).
+  # The variables below are rendered only when this is `true`, and only when
+  # they differ from the server default. Needs `sso.authority`, `sso.clientId`
+  # and `secrets.keys.ssoClientSecret`.
+  enabled: false
+  # -- Close the password login: every user signs in through the provider
+  # (`WARDEND_SSO_ONLY`).
+  only: false
+  # -- Let a first SSO login create the account (`WARDEND_SSO_SIGNUPS_ALLOWED`).
+  signupsAllowed: true
+  # -- Link a first SSO login to an existing account with the same verified
+  # e-mail address (`WARDEND_SSO_SIGNUPS_MATCH_EMAIL`). Off: such a login fails.
+  signupsMatchEmail: false
+  # -- Accept identities whose provider sends no `email_verified` claim
+  # (`WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION`). `email_verified: false`
+  # is always refused.
+  allowUnknownEmailVerification: false
+  # -- Issuer URL of the provider (`WARDEND_SSO_AUTHORITY`), for example
+  # `https://idp.example.com/application/o/wardend/`. Must match the `iss` of
+  # the provider's tokens exactly, including a trailing slash. Required when enabled.
+  authority: ""
+  # -- OAuth2 client ID (`WARDEND_SSO_CLIENT_ID`). Required when enabled.
+  clientId: ""
+  # -- Space separated scopes (`WARDEND_SSO_SCOPES`); `openid` is always added.
+  scopes: email profile
+  # -- URL-encoded query string appended to the authorize request
+  # (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `acr_values=mfa`.
+  authorizeExtraParams: ""
+  # -- Use PKCE (`WARDEND_SSO_PKCE`).
+  pkce: true
+  # -- Regular expression for audiences an ID token may carry besides the
+  # client ID; it must match a whole audience (`WARDEND_SSO_AUDIENCE_TRUSTED`).
+  audienceTrusted: ""
+  # -- Master password policy for SSO users (`WARDEND_SSO_MASTER_PASSWORD_POLICY`),
+  # an object that the chart renders as JSON.
+  masterPasswordPolicy: {}
+  # -- Use the provider only to authenticate, not to end the session
+  # (`WARDEND_SSO_AUTH_ONLY_NOT_SESSION`).
+  authOnlyNotSession: false
+  # -- How long the provider's discovery document and keys are cached, a Go
+  # duration (`WARDEND_SSO_CLIENT_CACHE_EXPIRATION`).
+  clientCacheExpiration: 10m
+  # -- Accept ID tokens signed with HMAC using the client secret, when the
+  # provider announces them (`WARDEND_SSO_ID_TOKEN_HMAC`). Anyone who knows
+  # the secret can forge such a token; prefer an asymmetric signing key.
+  idTokenHmac: false
+  egress:
+    # -- Egress to the provider, used when `sso.enabled` and
+    # `networkPolicy.egress.enabled` are both on. `cilium` type: names the pod
+    # may reach (`name` or `pattern`, and `ports`, default `[443]`). Empty
+    # allows the host of `sso.authority` on its port (default 443). The
+    # `kubernetes` type cannot match names and fails on this list; use `cidrs`.
+    fqdns: []
+    # -- Address ranges of the provider (`cidr`, optional `except`, `ports`
+    # default `[443]`), for both types. The `kubernetes` type allows nothing
+    # to the provider unless this or `networkPolicy.egress.cidrs` covers it.
+    cidrs: []
 
 # -- Extra environment variables for the container (a list of `name`/`value`
 # or `valueFrom` entries). Prefer `config` and `secrets`.

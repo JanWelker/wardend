@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
@@ -50,6 +51,9 @@ var unauthenticatedRoutes = map[string]string{
 	"GET /api/now":                                                "server time",
 	"GET /api/version":                                            "server version",
 	"GET /api/config":                                             "client configuration",
+	"GET /identity/sso/prevalidate":                               "SSO: pre-check before login; an opaque token, no account data",
+	"GET /identity/connect/authorize":                             "SSO: starts a login in the browser; official clients' redirect URIs only, PKCE required",
+	"GET /identity/connect/oidc-signin":                           "SSO: the provider's callback, bound to the state and the browser cookie",
 	// The admin panel authenticates with its own session cookie (admin
 	// module tests); it is not mounted without WARDEND_ADMIN_TOKEN.
 	"GET /admin": "admin session", "POST /admin": "admin session", "PUT /admin": "admin session",
@@ -75,14 +79,49 @@ func probePath(p string) string {
 	})
 }
 
+// ssoUnauthenticatedRoutes answer without a bearer token only while SSO is
+// enabled (they are authenticated otherwise).
+var ssoUnauthenticatedRoutes = map[string]string{
+	"POST /api/organizations/domain/sso/verified": "SSO: the clients ask for the organization identifier before login (as upstream); a fixed identifier, no account data",
+}
+
+// routeModes are the configurations the route checks run in: the SSO routes
+// answer "not available" while SSO is off, so the allowlist is only proven
+// for them with SSO on (and SSO-only, which changes more answers).
+func routeModes(t *testing.T) map[string]struct {
+	srv   *testutil.Server
+	allow map[string]string
+} {
+	both := map[string]string{}
+	for k, v := range unauthenticatedRoutes {
+		both[k] = v
+	}
+	for k, v := range ssoUnauthenticatedRoutes {
+		both[k] = v
+	}
+	return map[string]struct {
+		srv   *testutil.Server
+		allow map[string]string
+	}{
+		"sso off":  {testutil.NewServer(t), unauthenticatedRoutes},
+		"sso on":   {testutil.NewSSOServer(t).Server, both},
+		"sso only": {testutil.NewSSOServer(t, func(c *config.Config) { c.SSO.Only = true }).Server, both},
+	}
+}
+
 func TestEveryRouteRequiresAuth(t *testing.T) {
-	srv := testutil.NewServer(t)
+	for name, m := range routeModes(t) {
+		t.Run(name, func(t *testing.T) { everyRouteRequiresAuth(t, m.srv, m.allow) })
+	}
+}
+
+func everyRouteRequiresAuth(t *testing.T, srv *testutil.Server, allow map[string]string) {
 	routes := srv.App.Router.Routes()
 	if len(routes) < 100 {
 		t.Fatalf("only %d routes enumerated", len(routes))
 	}
 	for _, rt := range routes {
-		if _, allowed := unauthenticatedRoutes[rt]; allowed {
+		if _, allowed := allow[rt]; allowed {
 			continue
 		}
 		method, path, ok := strings.Cut(rt, " ")
@@ -116,12 +155,19 @@ func TestEveryRouteRequiresAuth(t *testing.T) {
 // Stale allowlist entries hide nothing but rot; every entry must still exist
 // (the web vault routes only when the directory exists).
 func TestUnauthenticatedRoutesExist(t *testing.T) {
-	srv := testutil.NewServer(t)
+	srv := testutil.NewSSOServer(t).Server
 	have := map[string]bool{}
 	for _, rt := range srv.App.Router.Routes() {
 		have[rt] = true
 	}
-	for rt := range unauthenticatedRoutes {
+	all := map[string]string{}
+	for k, v := range unauthenticatedRoutes {
+		all[k] = v
+	}
+	for k, v := range ssoUnauthenticatedRoutes {
+		all[k] = v
+	}
+	for rt := range all {
 		if !have[rt] && rt != "GET /css/vaultwarden.css" {
 			t.Errorf("allowlisted route %q is not registered", rt)
 		}

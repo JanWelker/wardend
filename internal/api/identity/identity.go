@@ -107,6 +107,13 @@ type sendVerificationReq struct {
 	Name  *string `json:"name"`
 }
 
+// errSSOOnlyRegistration: with WARDEND_SSO_ONLY accounts come from the
+// identity provider only. Deviation from vaultwarden, which only hides the
+// link: an account registered with a password could never log in, and with
+// WARDEND_SSO_SIGNUPS_MATCH_EMAIL off it would block the address for the
+// person the provider knows by it.
+var errSSOOnlyRegistration = httpx.BadRequest("Registration not allowed or user already exists")
+
 // registerTokenLifetime bounds how long a registration token is usable.
 const registerTokenLifetime = 30 * time.Minute
 
@@ -196,6 +203,9 @@ func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) 
 	var req sendVerificationReq
 	if err := httpx.DecodeJSON(w, r, httpx.MaxUnauthBody, &req); err != nil {
 		return err
+	}
+	if d.Config.SSOOnly() {
+		return errSSOOnlyRegistration
 	}
 	email := store.NormalizeEmail(req.Email)
 	if !accounts.ValidEmail(email) {
@@ -353,6 +363,9 @@ func (h *handler) registerLegacy(w http.ResponseWriter, r *http.Request) error {
 func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) error {
 	ctx := r.Context()
 	d := h.d
+	if d.Config.SSOOnly() {
+		return errSSOOnlyRegistration
+	}
 	var req registerReq
 	if err := httpx.DecodeJSON(w, r, httpx.MaxRegisterBody, &req); err != nil {
 		return err

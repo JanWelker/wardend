@@ -89,11 +89,15 @@ pushInstallationKey: WARDEND_PUSH_INSTALLATION_KEY
 duoSecretKey: WARDEND_DUO_SKEY
 yubicoSecretKey: WARDEND_YUBICO_SECRET_KEY
 databaseUrl: WARDEND_DATABASE_URL
+ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 {{- end -}}
 
 {{/* Variables the chart sets itself; `config` may not carry them. */}}
 {{- define "wardend.reservedVars" -}}
 {{- $r := list "WARDEND_DOMAIN" "WARDEND_DATA_DIR" "WARDEND_LISTEN_ADDR" "WARDEND_DATABASE_MAX_OPEN_CONNS" "WARDEND_DATABASE_MAX_IDLE_CONNS" "WARDEND_DATABASE_CONN_MAX_LIFETIME" "WARDEND_DATABASE_STARTUP_TIMEOUT" -}}
+{{- if .Values.sso.enabled -}}
+{{- $r = concat $r (list "WARDEND_SSO_ENABLED" "WARDEND_SSO_ONLY" "WARDEND_SSO_SIGNUPS_ALLOWED" "WARDEND_SSO_SIGNUPS_MATCH_EMAIL" "WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION" "WARDEND_SSO_AUTHORITY" "WARDEND_SSO_CLIENT_ID" "WARDEND_SSO_SCOPES" "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS" "WARDEND_SSO_PKCE" "WARDEND_SSO_AUDIENCE_TRUSTED" "WARDEND_SSO_MASTER_PASSWORD_POLICY" "WARDEND_SSO_AUTH_ONLY_NOT_SESSION" "WARDEND_SSO_CLIENT_CACHE_EXPIRATION" "WARDEND_SSO_ID_TOKEN_HMAC") -}}
+{{- end -}}
 {{- range $k, $v := (include "wardend.secretVars" . | fromYaml) -}}
 {{- $r = append $r $v -}}
 {{- $r = append $r (printf "%s_FILE" $v) -}}
@@ -117,6 +121,67 @@ databaseUrl: WARDEND_DATABASE_URL
 {{- toJson $items -}}
 {{- end -}}
 
+{{/* SSO settings as env entries; only when enabled, and only those that differ from the server default. */}}
+{{- define "wardend.ssoEnv" -}}
+{{- $s := .Values.sso -}}
+{{- if $s.enabled }}
+- name: WARDEND_SSO_ENABLED
+  value: "true"
+- name: WARDEND_SSO_AUTHORITY
+  value: {{ required "sso.authority is required when sso.enabled" $s.authority | quote }}
+- name: WARDEND_SSO_CLIENT_ID
+  value: {{ required "sso.clientId is required when sso.enabled" $s.clientId | quote }}
+{{- if $s.only }}
+- name: WARDEND_SSO_ONLY
+  value: "true"
+{{- end }}
+{{- if not $s.signupsAllowed }}
+- name: WARDEND_SSO_SIGNUPS_ALLOWED
+  value: "false"
+{{- end }}
+{{- if $s.signupsMatchEmail }}
+- name: WARDEND_SSO_SIGNUPS_MATCH_EMAIL
+  value: "true"
+{{- end }}
+{{- if $s.allowUnknownEmailVerification }}
+- name: WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION
+  value: "true"
+{{- end }}
+{{- if and $s.scopes (ne $s.scopes "email profile") }}
+- name: WARDEND_SSO_SCOPES
+  value: {{ $s.scopes | quote }}
+{{- end }}
+{{- if $s.authorizeExtraParams }}
+- name: WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS
+  value: {{ $s.authorizeExtraParams | quote }}
+{{- end }}
+{{- if not $s.pkce }}
+- name: WARDEND_SSO_PKCE
+  value: "false"
+{{- end }}
+{{- if $s.audienceTrusted }}
+- name: WARDEND_SSO_AUDIENCE_TRUSTED
+  value: {{ $s.audienceTrusted | quote }}
+{{- end }}
+{{- if $s.masterPasswordPolicy }}
+- name: WARDEND_SSO_MASTER_PASSWORD_POLICY
+  value: {{ $s.masterPasswordPolicy | toJson | quote }}
+{{- end }}
+{{- if $s.authOnlyNotSession }}
+- name: WARDEND_SSO_AUTH_ONLY_NOT_SESSION
+  value: "true"
+{{- end }}
+{{- if and $s.clientCacheExpiration (ne $s.clientCacheExpiration "10m") }}
+- name: WARDEND_SSO_CLIENT_CACHE_EXPIRATION
+  value: {{ $s.clientCacheExpiration | quote }}
+{{- end }}
+{{- if $s.idTokenHmac }}
+- name: WARDEND_SSO_ID_TOKEN_HMAC
+  value: "true"
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* Environment of the container: chart-owned settings, then config, then extraEnv. */}}
 {{- define "wardend.env" -}}
 - name: WARDEND_DOMAIN
@@ -133,6 +198,7 @@ databaseUrl: WARDEND_DATABASE_URL
 - name: {{ $k }}
   value: {{ $v | toString | quote }}
 {{- end }}
+{{- include "wardend.ssoEnv" . }}
 {{- range $i := include "wardend.secretItems" . | fromJsonArray }}
 - name: {{ $i.env }}_FILE
   value: {{ printf "%s/%s" $.Values.secrets.mountPath $i.key | quote }}

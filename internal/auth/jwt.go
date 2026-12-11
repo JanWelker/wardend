@@ -40,6 +40,7 @@ const (
 	KindWebAuthn          Kind = "webauthn"        // passkey login challenge state
 	KindProtectedAction   Kind = "protectedaction" // reserved
 	KindTwoFactorVerify   Kind = "2faverify"       // twofactor: user verification token of 2FA setup
+	KindSSOEmail2FA       Kind = "ssoemail2fa"     // sso: lets an SSO login ask for the email 2FA code (SSOEmail2FAClaims)
 )
 
 // maxTokenLen bounds parsing cost of attacker-supplied tokens.
@@ -185,4 +186,12 @@ type RegisterVerifyClaims struct {
 // embedding Base.
 type SubjectClaims struct {
 	Base
+}
+
+// SSOEmail2FAClaims stand in for the master password when an SSO login asks
+// for the email 2FA code (POST /api/two-factor/send-email-login): the
+// subject is the user, Device the device of that login.
+type SSOEmail2FAClaims struct {
+	Base
+	Device string `json:"device"`
 }

@@ -25,7 +25,7 @@ An empty variable counts as unset, so the default applies.
 ### Secrets and `_FILE`
 
 `WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY`,
-`WARDEND_PUSH_INSTALLATION_KEY` and `WARDEND_DATABASE_URL` also accept a
+`WARDEND_SSO_CLIENT_SECRET`, `WARDEND_PUSH_INSTALLATION_KEY` and `WARDEND_DATABASE_URL` also accept a
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
@@ -262,6 +262,83 @@ credentials are set.
 | `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
 | `WARDEND_YUBICO_SECRET_KEY` (and `_FILE`) | empty | The base64 secret of that API key. Requests and answers are signed with it; unsigned or mismatched answers are refused. |
 | `WARDEND_YUBICO_SERVER` | `https://api.yubico.com/wsapi/2.0/verify` | Verify endpoint of a validation server speaking protocol 2.0, for a self-hosted one. `https` only; the certificate is verified, no proxy and no redirects are used. |
+
+## Single sign-on (OpenID Connect)
+
+Users log in at an OpenID Connect provider (authentik, Keycloak, Authelia, Entra ID, ...)
+instead of with their master password. As in vaultwarden, the provider only authenticates:
+the master password still decrypts the vault. A user's first SSO login creates the account
+(or links an existing one, see below) and the client then asks the user to set a master
+password. All official clients (web vault, browser extension, desktop, mobile, CLI) use
+the "Use single sign-on" button; the organization identifier they ask for is ignored, there
+is one provider per instance.
+
+At the provider, create a confidential OAuth2/OpenID client:
+
+- Redirect URI: `<WARDEND_DOMAIN>/identity/connect/oidc-signin`, for example
+  `https://vault.example.com/identity/connect/oidc-signin` (exact match).
+- ID tokens signed with an asymmetric key (RS256, PS256, ES256, EdDSA, ...).
+- Scopes `openid email profile`, plus `offline_access` (or whatever your provider needs to
+  issue refresh tokens) unless `WARDEND_SSO_AUTH_ONLY_NOT_SESSION` is on.
+- The token endpoint must accept `client_secret_basic` or `client_secret_post`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_SSO_ENABLED` | `false` | Offer SSO login. Needs the three variables below; the server does not start without them. |
+| `WARDEND_SSO_ONLY` | `false` | Refuse every other way in: password login, passkey login and login with device (they use the password grant), the personal API key (refused even when valid; the CLI logs in with `bw login --sso` instead), registration, and the refresh of sessions that started with a password or passkey. Existing passkeys stay listed, new ones cannot be created. Refresh tokens end at their next use when the provider revokes the session or the identity is unlinked (an admin unlink ends every session at once), but an access token already issued, including one from an API key login before this was switched on, stays valid until it expires (`WARDEND_ACCESS_TOKEN_LIFETIME`). Needs `WARDEND_SSO_ENABLED`. |
+| `WARDEND_SSO_AUTHORITY` | none | The provider's issuer URL, exactly as the provider announces it in its discovery document, including a trailing slash if it has one (authentik: `https://idp.example.com/application/o/<slug>/`). `https`; `http` only for localhost. Discovery is fetched from `<issuer without trailing slash>/.well-known/openid-configuration` and its `issuer` must match byte for byte. |
+| `WARDEND_SSO_CLIENT_ID` | none | The client id at the provider. |
+| `WARDEND_SSO_CLIENT_SECRET` (and `_FILE`) | none | The client secret. Never logged, never sent to clients. |
+| `WARDEND_SSO_SCOPES` | `email profile` | Space separated scopes requested besides `openid` (always sent). Add `offline_access` for providers that need it to issue a refresh token, and any custom scope. |
+| `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS` | empty | Extra parameters for the authorization request, URL-encoded (`prompt=login&acr_values=mfa`). Parameters wardend sets itself (`client_id`, `redirect_uri`, `response_type`, `response_mode`, `scope`, `state`, `nonce`, `code_challenge`, `code_challenge_method`, `request`, `request_uri`) are refused. |
+| `WARDEND_SSO_PKCE` | `true` | Use PKCE (S256) towards the provider. Turn off only for a provider that rejects it. Clients always use PKCE towards wardend. |
+| `WARDEND_SSO_SIGNUPS_ALLOWED` | `true` | Whether a first SSO login of an unknown email creates an account. Independent of `WARDEND_SIGNUPS_ALLOWED`; `WARDEND_SIGNUPS_DOMAINS_ALLOWED`, when set, decides instead. Invited addresses (organization or admin invitations) may always sign up. |
+| `WARDEND_SSO_SIGNUPS_MATCH_EMAIL` | `false` | Whether a first SSO login may link to an existing account with the same email. Off: such a login is refused and the account keeps working with its password; the operator can turn this on for a migration (the admin panel can unlink an identity but has no action that links one). On: the provider must say `email_verified: true`. An account already linked to another identity is never relinked. vaultwarden's default is `true`. |
+| `WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` | `false` | Accept identities whose provider sends no `email_verified` claim (for creating and for linking accounts). `email_verified: false` is always refused. |
+| `WARDEND_SSO_AUDIENCE_TRUSTED` | empty | Regular expression for additional audiences an ID token may carry besides the client id. It must match the whole audience (wardend anchors it, vaultwarden does not). |
+| `WARDEND_SSO_MASTER_PASSWORD_POLICY` | empty | Master password policy for SSO users without an organization policy, as JSON: `{"minComplexity":3,"minLength":12,"requireLower":true,"requireUpper":true,"requireNumbers":true,"requireSpecial":true,"enforceOnLogin":false}` (any subset; unknown keys are refused). The clients enforce it when the password is set. |
+| `WARDEND_SSO_AUTH_ONLY_NOT_SESSION` | `false` | Off: the wardend session follows the provider session. At every refresh of the wardend login (by default every `WARDEND_ACCESS_TOKEN_LIFETIME`) wardend refreshes the provider token, or without a refresh token checks the access token at the userinfo endpoint until it expires; a provider that ended the session ends the wardend session too. If the provider is unreachable the client is told to retry, the session is kept. On: the provider is used only for the login itself. |
+| `WARDEND_SSO_CLIENT_CACHE_EXPIRATION` | `10m` | How long the discovery document and the signing keys are cached (1m to 24h). An unknown key id triggers one early refetch, at most every 30 seconds. vaultwarden's `0` (no cache) does not exist. |
+| `WARDEND_SSO_ID_TOKEN_HMAC` | `false` | Accept ID tokens signed with HMAC (HS256/384/512) using the client secret, when the provider announces them. Off by default: such a token can be forged by anyone who knows the client secret. |
+
+Provider tokens (refresh and access tokens) are stored encrypted with a key derived from the
+server's code key, bound to the device and user; they are never logged. ID tokens are not
+stored.
+
+Requests to the provider go through their own HTTP client: TLS always verified, the proxy from
+`HTTPS_PROXY`, 10 second timeout, 1 MiB answers at most, no redirects. Private and loopback
+addresses are allowed (the provider usually runs next to wardend); this client is never used for
+user-supplied hosts.
+
+### Mapping from vaultwarden
+
+| vaultwarden | wardend |
+| --- | --- |
+| `SSO_ENABLED` | `WARDEND_SSO_ENABLED` |
+| `SSO_ONLY` | `WARDEND_SSO_ONLY` |
+| `SSO_SIGNUPS_MATCH_EMAIL` | `WARDEND_SSO_SIGNUPS_MATCH_EMAIL` (default `false`, vaultwarden `true`) |
+| `SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` | `WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` |
+| `SSO_AUTHORITY` | `WARDEND_SSO_AUTHORITY` |
+| `SSO_SCOPES` | `WARDEND_SSO_SCOPES` |
+| `SSO_AUTHORIZE_EXTRA_PARAMS` | `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS` |
+| `SSO_PKCE` | `WARDEND_SSO_PKCE` |
+| `SSO_AUDIENCE_TRUSTED` | `WARDEND_SSO_AUDIENCE_TRUSTED` (anchored) |
+| `SSO_CLIENT_ID` | `WARDEND_SSO_CLIENT_ID` |
+| `SSO_CLIENT_SECRET` | `WARDEND_SSO_CLIENT_SECRET` (and `_FILE`) |
+| `SSO_MASTER_PASSWORD_POLICY` | `WARDEND_SSO_MASTER_PASSWORD_POLICY` |
+| `SSO_AUTH_ONLY_NOT_SESSION` | `WARDEND_SSO_AUTH_ONLY_NOT_SESSION` |
+| `SSO_CLIENT_CACHE_EXPIRATION` | `WARDEND_SSO_CLIENT_CACHE_EXPIRATION` (a duration, never `0`) |
+| `SSO_SIGNUPS_ALLOWED` (vaultwarden's `is_sso_signup_allowed`) | `WARDEND_SSO_SIGNUPS_ALLOWED` |
+| none | `WARDEND_SSO_ID_TOKEN_HMAC` (vaultwarden accepts what its OIDC library accepts) |
+
+Left out:
+
+- `SSO_DEBUG_TOKENS`: would log provider tokens; wardend never logs tokens.
+- `SSO_CALLBACK_PATH`: the callback is always `<WARDEND_DOMAIN>/identity/connect/oidc-signin`.
+- `SSO_FRONTEND`, `SSO_TRUSTED_DEVICE_ENCRYPTION` and Key Connector: trusted-device
+  encryption without a master password is not implemented.
+- `PURGE_INCOMPLETE_SSO_AUTH` (a cron schedule): pending logins expire after 10 minutes and are
+  deleted every 5 minutes.
 
 ## Icons
 

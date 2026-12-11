@@ -41,7 +41,60 @@
             "pushInstallationKey": { "type": "string" },
             "duoSecretKey": { "type": "string" },
             "yubicoSecretKey": { "type": "string" },
-            "databaseUrl": { "type": "string" }
+            "databaseUrl": { "type": "string" },
+            "ssoClientSecret": { "type": "string" }
+          }
+        }
+      }
+    },
+    "sso": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "only": { "type": "boolean" },
+        "signupsAllowed": { "type": "boolean" },
+        "signupsMatchEmail": { "type": "boolean" },
+        "allowUnknownEmailVerification": { "type": "boolean" },
+        "authority": { "type": "string", "pattern": "^(https?://[^/?#@\\s]+(/[^?#\\s]*)?)?$" },
+        "clientId": { "type": "string" },
+        "scopes": { "type": "string" },
+        "authorizeExtraParams": { "type": "string", "pattern": "^[^\\s?#]*$" },
+        "pkce": { "type": "boolean" },
+        "audienceTrusted": { "type": "string" },
+        "masterPasswordPolicy": { "type": "object" },
+        "authOnlyNotSession": { "type": "boolean" },
+        "clientCacheExpiration": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$" },
+        "idTokenHmac": { "type": "boolean" },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fqdns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string" },
+                  "pattern": { "type": "string" },
+                  "ports": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+                }
+              }
+            },
+            "cidrs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["cidr"],
+                "additionalProperties": false,
+                "properties": {
+                  "cidr": { "type": "string" },
+                  "except": { "type": "array", "items": { "type": "string" } },
+                  "ports": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+                }
+              }
+            }
           }
         }
       }

@@ -406,6 +406,14 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		if !u.HasMasterPassword() || !accounts.CheckPassword(u, req.MasterPasswordHash) {
 			return fail()
 		}
+	case req.SsoEmail2FaSessionToken != "":
+		// Handed out with the 2FA prompt of an SSO login: the provider was
+		// the first factor. Bound to the user and the device of that login.
+		c := &auth.SSOEmail2FAClaims{}
+		if h.d.Auth.Verify(auth.KindSSOEmail2FA, req.SsoEmail2FaSessionToken, c) != nil ||
+			c.Subject != u.ID || c.Device != req.DeviceIdentifier {
+			return fail()
+		}
 	case req.AuthRequestID != "" && req.AuthRequestAccessCode != "":
 		if h.d.Hooks.AuthRequests().VerifyLogin(ctx, u.ID, req.AuthRequestID, req.AuthRequestAccessCode, req.DeviceIdentifier, ip) != nil {
 			crypto.DummyVerify(req.AuthRequestAccessCode, h.d.Config.PasswordIterations)

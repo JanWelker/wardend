@@ -85,6 +85,49 @@ and sets the matching `WARDEND_*_FILE` variable, so no secret appears in the
 pod spec or the process environment. The server reads secrets at startup:
 restart the pod after changing the Secret.
 
+### Single sign-on (OpenID Connect)
+
+`sso.enabled` turns on sign-in through an OpenID Connect provider. The chart
+renders the `WARDEND_SSO_*` variables (only those that differ from the server
+default) and takes the client secret from the Secret of `secrets.keys`
+(`ssoClientSecret`, passed as `WARDEND_SSO_CLIENT_SECRET_FILE`).
+`sso.authority`, `sso.clientId` and the secret are required when enabled.
+
+Example with [authentik](https://goauthentik.io/):
+
+1. Create an OAuth2/OpenID provider: client type confidential, redirect URI
+   `https://vault.example.com/identity/connect/oidc-signin` with matching mode
+   strict, a signing key (RS256), and the scopes `email`, `profile` and
+   `offline_access`.
+2. Create an application that uses the provider. Its issuer is
+   `https://idp.example.com/application/o/<slug>/`; keep the trailing slash,
+   the value must match the provider's `iss` exactly.
+3. Store the client secret in your Secret and reference it:
+
+```yaml
+domain: https://vault.example.com
+sso:
+  enabled: true
+  authority: https://idp.example.com/application/o/wardend/
+  clientId: wardend
+  scopes: email profile offline_access
+secrets:
+  existingSecret: wardend-config
+  keys:
+    ssoClientSecret: sso-client-secret
+```
+
+A first SSO login creates an account (`sso.signupsAllowed`). Matching an
+existing account by e-mail address is off by default (`sso.signupsMatchEmail`):
+turn it on only if the provider verifies e-mail addresses. `sso.only: true`
+closes the password login, so make sure an SSO login works first and that
+you can still reach the admin panel.
+
+With `networkPolicy.egress.enabled` the chart also allows egress to the
+provider. The `cilium` type uses the host and port of `sso.authority`, or
+`sso.egress.fqdns`. The `kubernetes` type cannot match names: list the
+provider's addresses in `sso.egress.cidrs`.
+
 ### Persistence
 
 `persistence.enabled` (default) creates a PersistentVolumeClaim for `/data`;
@@ -197,6 +240,7 @@ Kubernetes: `>=1.29.0-0`
 | secrets.keys.hibpApiKey | string | `""` | Key of `WARDEND_HIBP_API_KEY`. |
 | secrets.keys.pushInstallationKey | string | `""` | Key of `WARDEND_PUSH_INSTALLATION_KEY`. |
 | secrets.keys.smtpPassword | string | `""` | Key of `WARDEND_SMTP_PASSWORD`. |
+| secrets.keys.ssoClientSecret | string | `""` | Key of `WARDEND_SSO_CLIENT_SECRET`; required when `sso.enabled`, unless the secret comes from `extraEnv`. |
 | secrets.keys.yubicoSecretKey | string | `""` | Key of `WARDEND_YUBICO_SECRET_KEY`. |
 | secrets.mountPath | string | `"/run/secrets/wardend"` | Directory the Secret keys are mounted at (read-only). |
 | securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context. |
@@ -206,6 +250,23 @@ Kubernetes: `>=1.29.0-0`
 | serviceAccount.annotations | object | `{}` | ServiceAccount annotations. |
 | serviceAccount.create | bool | `true` | Create a dedicated ServiceAccount. |
 | serviceAccount.name | string | `""` | Name of the ServiceAccount; empty uses the release's full name. |
+| sso.allowUnknownEmailVerification | bool | `false` | Accept identities whose provider sends no `email_verified` claim (`WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION`). `email_verified: false` is always refused. |
+| sso.audienceTrusted | string | `""` | Regular expression for audiences an ID token may carry besides the client ID; it must match a whole audience (`WARDEND_SSO_AUDIENCE_TRUSTED`). |
+| sso.authOnlyNotSession | bool | `false` | Use the provider only to authenticate, not to end the session (`WARDEND_SSO_AUTH_ONLY_NOT_SESSION`). |
+| sso.authority | string | `""` | Issuer URL of the provider (`WARDEND_SSO_AUTHORITY`), for example `https://idp.example.com/application/o/wardend/`. Must match the `iss` of the provider's tokens exactly, including a trailing slash. Required when enabled. |
+| sso.authorizeExtraParams | string | `""` | URL-encoded query string appended to the authorize request (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `acr_values=mfa`. |
+| sso.clientCacheExpiration | string | `"10m"` | How long the provider's discovery document and keys are cached, a Go duration (`WARDEND_SSO_CLIENT_CACHE_EXPIRATION`). |
+| sso.clientId | string | `""` | OAuth2 client ID (`WARDEND_SSO_CLIENT_ID`). Required when enabled. |
+| sso.egress.cidrs | list | `[]` | Address ranges of the provider (`cidr`, optional `except`, `ports` default `[443]`), for both types. The `kubernetes` type allows nothing to the provider unless this or `networkPolicy.egress.cidrs` covers it. |
+| sso.egress.fqdns | list | `[]` | Egress to the provider, used when `sso.enabled` and `networkPolicy.egress.enabled` are both on. `cilium` type: names the pod may reach (`name` or `pattern`, and `ports`, default `[443]`). Empty allows the host of `sso.authority` on its port (default 443). The `kubernetes` type cannot match names and fails on this list; use `cidrs`. |
+| sso.enabled | bool | `false` | Enable single sign-on with an OpenID Connect provider (`WARDEND_SSO_*`). The variables below are rendered only when this is `true`, and only when they differ from the server default. Needs `sso.authority`, `sso.clientId` and `secrets.keys.ssoClientSecret`. |
+| sso.idTokenHmac | bool | `false` | Accept ID tokens signed with HMAC using the client secret, when the provider announces them (`WARDEND_SSO_ID_TOKEN_HMAC`). Anyone who knows the secret can forge such a token; prefer an asymmetric signing key. |
+| sso.masterPasswordPolicy | object | `{}` | Master password policy for SSO users (`WARDEND_SSO_MASTER_PASSWORD_POLICY`), an object that the chart renders as JSON. |
+| sso.only | bool | `false` | Close the password login: every user signs in through the provider (`WARDEND_SSO_ONLY`). |
+| sso.pkce | bool | `true` | Use PKCE (`WARDEND_SSO_PKCE`). |
+| sso.scopes | string | `"email profile"` | Space separated scopes (`WARDEND_SSO_SCOPES`); `openid` is always added. |
+| sso.signupsAllowed | bool | `true` | Let a first SSO login create the account (`WARDEND_SSO_SIGNUPS_ALLOWED`). |
+| sso.signupsMatchEmail | bool | `false` | Link a first SSO login to an existing account with the same verified e-mail address (`WARDEND_SSO_SIGNUPS_MATCH_EMAIL`). Off: such a login fails. |
 | startupProbe | object | `{"failureThreshold":60,"periodSeconds":5}` | Startup probe timing (the handler is `GET <prefix>/alive`). |
 | terminationGracePeriodSeconds | int | `30` | Seconds the pod may take to stop; the server drains for up to 20 s. |
 | tolerations | list | `[]` | Tolerations. |

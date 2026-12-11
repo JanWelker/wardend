@@ -126,8 +126,10 @@ func (h *handler) version(w http.ResponseWriter, _ *http.Request) error {
 	return httpx.JSON(w, v)
 }
 
+// signupsDisabled hides registration: closed signups, or SSO-only, where
+// accounts come from the identity provider (as vaultwarden).
 func signupsDisabled(c *config.Config) bool {
-	return !c.SignupsAllowed && len(c.SignupsDomainsAllowed) == 0
+	return (!c.SignupsAllowed && len(c.SignupsDomainsAllowed) == 0) || c.SSOOnly()
 }
 
 func (h *handler) config(fillAssist string, suppress bool) map[string]any {
@@ -252,8 +254,6 @@ func buildCSS(c *config.Config) *stylesheet {
 		// always: features that do not exist on a self-hosted server
 		`bit-nav-item[route="settings/subscription"]`,
 		`a[href$="/settings/sponsored-families"]`,
-		// no SSO support
-		`.vw-email-sso`, `.vw-sso-login`, `.vw-other-login`,
 		`bit-nav-item[route="settings/two-factor"]`, `a[href$="/settings/two-factor"]`,
 		`app-organization-plans > form > bit-section:nth-child(2)`,
 		`app-security > app-two-factor-setup > form`,
@@ -265,6 +265,15 @@ func buildCSS(c *config.Config) *stylesheet {
 			hide = append(hide, sel...)
 		}
 	}
+	// SSO, as vaultwarden's stylesheet: the SSO button and its email field
+	// only with SSO; the "continue" path and the other login options go
+	// away with SSO-only, as does passkey login (refused there).
+	sso, only := c.SSO.Enabled, c.SSOOnly()
+	add(!sso, `.vw-email-sso`, `.vw-sso-login`)
+	add(sso, `.vw-email-continue`, `.vw-continue-login`)
+	add(!sso || only, `.vw-other-login`)
+	add(only, `.vw-or-text`, `.vw-passkey-login`,
+		`app-user-layout app-password-settings app-webauthn-login-settings > button`)
 	add(signupsDisabled(c), `app-root a[routerlink="/signup"]`)
 	add(c.Disable2FARemember, `app-two-factor-auth > form > bit-form-control`)
 	add(!c.MailEnabled(), `.providers-2fa-1`)

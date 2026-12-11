@@ -129,7 +129,14 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	member.Handle("GET "+o+"/billing/vnext/warnings", h.billingWarnings)
 	member.Handle("GET "+o+"/billing/vnext/self-host/metadata", h.selfHostMetadata)
 	a.Handle("GET /api/plans", h.plans)
-	a.Handle("POST /api/organizations/domain/sso/verified", h.ssoVerified)
+	// The clients ask before login, without a token; that matters only with
+	// SSO (the answer is the same for every email). Without SSO it stays
+	// behind authentication like the rest.
+	if d.Config.SSO.Enabled {
+		unauth.Handle("POST /api/organizations/domain/sso/verified", h.ssoVerified)
+	} else {
+		a.Handle("POST /api/organizations/domain/sso/verified", h.ssoVerified)
+	}
 	a.Handle("GET /api/collections", h.myCollections)
 
 	// Members

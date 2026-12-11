@@ -101,7 +101,15 @@ func TestSendEmailCodeGuessesOfOneClientDoNotLockOthers(t *testing.T) {
 	if !limited {
 		t.Fatal("the guessing address was never limited")
 	}
+	// The guesses used up the code itself (void after 3 wrong guesses, for
+	// everyone), so the recipient asks for a new one. What must hold is that
+	// the stranger's rate limit does not carry over to the recipient.
+	if st := tok("198.51.100.7", url.Values{"otp": {m.Args["code"].(string)}}); st != 400 {
+		t.Fatalf("spent code accepted or recipient rate limited: %d", st)
+	}
+	tok("198.51.100.7", nil) // asks for a new code
+	m, _ = f.srv.Mailer.Last("SendOTP", "bob@example.com")
 	if st := tok("198.51.100.7", url.Values{"otp": {m.Args["code"].(string)}}); st != 200 {
-		t.Fatalf("recipient refused: %d", st)
+		t.Fatalf("recipient refused with a new code: %d", st)
 	}
 }

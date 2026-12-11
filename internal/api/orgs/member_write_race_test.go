@@ -45,6 +45,9 @@ func TestEnrollmentDoesNotUndoRevoke(t *testing.T) {
 	owner, adm := e.NewUser("owner@example.com"), e.NewUser("admin@example.com")
 	o := e.newOrg(owner)
 	aid := e.add(owner, o, adm, model.MembershipAdmin, nil)
+	if st := status(owner, "PUT", o.path("/policies/3"), map[string]any{"enabled": true}); st != http.StatusOK {
+		t.Fatalf("enable single org policy: %d", st)
+	}
 	if st := status(owner, "PUT", o.path("/policies/8"), map[string]any{"enabled": true,
 		"data": map[string]any{"autoEnrollEnabled": false}}); st != http.StatusOK {
 		t.Fatalf("enable reset policy: %d", st)

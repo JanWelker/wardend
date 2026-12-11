@@ -86,13 +86,16 @@ func (h *handler) createFolder(w http.ResponseWriter, r *http.Request) error {
 	now := h.d.Now()
 	f := &model.Folder{ID: crypto.NewUUID(), CreatedAt: now, UpdatedAt: now, UserID: u.ID, Name: req.Name}
 	err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
 		if err := tx.CreateFolder(ctx, f); err != nil {
 			return err
 		}
 		return tx.TouchUser(ctx, u.ID, now)
 	})
 	if err != nil {
-		return httpx.Internal(err)
+		return txError(err)
 	}
 	h.d.Notifier.FolderUpdate(ctx, app.SyncFolderCreate, f.ID, u.ID, f.UpdatedAt, deviceID(r))
 	return httpx.JSON(w, folderJSON(f))
@@ -118,6 +121,9 @@ func (h *handler) updateFolder(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		f.Name, f.UpdatedAt = req.Name, h.d.Now()
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
 		if err := tx.UpdateFolder(ctx, f); err != nil {
 			return err
 		}

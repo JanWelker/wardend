@@ -396,6 +396,9 @@ func TestAdminResetPassword(t *testing.T) {
 		t.Errorf("enrolment without mail: %d", st)
 	}
 	e.Config.SMTP.Host, e.Config.SMTP.From = "smtp.invalid", "w@example.com"
+	if st := status(owner, "PUT", o.path("/policies/3"), map[string]any{"enabled": true}); st != 200 {
+		t.Fatalf("single org policy: %d", st)
+	}
 	if st := status(owner, "PUT", o.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}); st != 200 {
 		t.Fatalf("policy: %d", st)
 	}
@@ -508,5 +511,63 @@ func TestDisabling2FARevokesUnderPolicy(t *testing.T) {
 	}
 	if !types[1520] || !types[1003] {
 		t.Errorf("org events: %v", types)
+	}
+}
+
+// Without mail the directory import accepts existing accounts at once, so it
+// runs the same join checks as the interactive invite: a member another
+// organization's single-organization policy binds, or one without 2FA under
+// this organization's two-step login policy, is added as Invited instead.
+func TestPublicImportRunsJoinPolicies(t *testing.T) {
+	e := newEnv(t)
+	owner, other := e.NewUser("owner@example.com"), e.NewUser("other@example.com")
+	bound, no2fa, free := e.NewUser("bound@example.com"), e.NewUser("no2fa@example.com"), e.NewUser("free@example.com")
+	o, o2 := e.newOrg(owner), e.newOrg(other)
+	if st := status(owner, "PUT", o.path("/policies/3"), map[string]any{"enabled": true}); st != http.StatusOK {
+		t.Fatalf("enable single org: %d", st)
+	}
+	e.add(owner, o, bound, model.MembershipUser, nil)
+	// The interactive invite is refused for the bound member.
+	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{bound.Email}, "type": 2}); st != http.StatusBadRequest {
+		t.Fatalf("interactive invite under single-org policy: %d", st)
+	}
+	e.enable2FA(other.UserID)
+	if st := status(other, "PUT", o2.path("/policies/0"), map[string]any{"enabled": true}); st != http.StatusOK {
+		t.Fatalf("enable two-step login policy: %d", st)
+	}
+	e.enable2FA(free.UserID)
+
+	var k map[string]any
+	other.MustPostJSON(o2.path("/api-key"), map[string]any{"masterPasswordHash": other.PasswordHash()}, &k)
+	st, out := other.Token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"organization." + o2.ID},
+		"client_secret": {k["apiKey"].(string)}, "scope": {"api.organization"}})
+	tok, _ := out["access_token"].(string)
+	if st != http.StatusOK || tok == "" {
+		t.Fatalf("org api login: %d", st)
+	}
+	c := e.NewClient("anon@example.com")
+	c.AccessToken = tok
+	if st := status(c, "POST", "/api/public/organization/import", map[string]any{"members": []any{
+		map[string]any{"email": bound.Email, "externalId": "b"},
+		map[string]any{"email": no2fa.Email, "externalId": "n"},
+		map[string]any{"email": free.Email, "externalId": "f"},
+	}, "groups": []any{}, "overwriteExisting": false}); st/100 != 2 {
+		t.Fatalf("import: %d", st)
+	}
+	for _, tc := range []struct {
+		email string
+		want  int
+	}{{bound.Email, model.MembershipInvited}, {no2fa.Email, model.MembershipInvited}, {free.Email, model.MembershipAccepted}} {
+		m := e.membership(o2, tc.email)
+		if m.Status != tc.want {
+			t.Errorf("%s: status %d, want %d", tc.email, m.Status, tc.want)
+		}
+		if m.ExternalID == nil || *m.ExternalID == "" {
+			t.Errorf("%s: external id not kept", tc.email)
+		}
+	}
+	// Re-inviting runs the check again and still refuses.
+	if st := status(other, "POST", o2.path("/users/"+e.memberID(o2, bound.Email)+"/reinvite"), nil); st != http.StatusBadRequest {
+		t.Errorf("reinvite of the bound member: %d", st)
 	}
 }

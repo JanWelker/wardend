@@ -30,6 +30,9 @@ func newRecoveryEnv(t *testing.T) *recoveryEnv {
 	e.add(r.owner, r.o, r.admin, model.MembershipAdmin, nil)
 	e.add(r.owner, r.o, r.user2, model.MembershipUser, nil)
 	r.ownerID = e.memberID(r.o, r.owner.Email)
+	if st := status(r.owner, "PUT", r.o.path("/policies/3"), map[string]any{"enabled": true}); st != 200 {
+		t.Fatalf("single org policy: %d", st)
+	}
 	if st := status(r.owner, "PUT", r.o.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}); st != 200 {
 		t.Fatalf("policy: %d", st)
 	}

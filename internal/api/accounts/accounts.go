@@ -502,18 +502,21 @@ func (h *handler) postEmailToken(w http.ResponseWriter, r *http.Request) error {
 	if !ValidEmail(newEmail) {
 		return httpx.BadRequest("The NewEmail field is not a valid e-mail address.")
 	}
-	if existing, err := h.d.Store.GetUserByEmail(ctx, newEmail); err == nil {
-		if h.d.Config.MailEnabled() && existing.HasMasterPassword() {
-			if err := h.d.Mailer.SendChangeEmailExisting(ctx, newEmail, u.Email); err != nil {
-				h.d.Log.Error("sending change-email-existing", "err", err)
-			}
-		}
-		return httpx.BadRequest("Email already in use")
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return httpx.Internal(err)
-	}
+	// The domain rule depends on the address only, never on whether it is
+	// registered, so it may answer differently.
 	if len(h.d.Config.SignupsDomainsAllowed) > 0 && !h.d.Config.SignupAllowedFor(newEmail) {
 		return httpx.BadRequest("Email domain not allowed")
+	}
+	// Whether newEmail already has an account must not show in the answer
+	// (any logged-in user could otherwise enumerate accounts): same status,
+	// body, stored state and timing either way. For a registered address the
+	// pending change gets a code nobody was told, so POST /accounts/email
+	// answers "Token mismatch" exactly as for a wrong code; its owner gets a
+	// notice instead of a token. (Deviation from vaultwarden, which answers
+	// 400 "Email already in use"; upstream mails the owner and answers alike.)
+	existing, lookupErr := h.d.Store.GetUserByEmail(ctx, newEmail)
+	if lookupErr != nil && !errors.Is(lookupErr, store.ErrNotFound) {
+		return httpx.Internal(lookupErr)
 	}
 	token := crypto.RandomDigits(6)
 	hash := crypto.HashCode(h.d.CodeKey, crypto.PurposeEmailChange, token)
@@ -522,11 +525,21 @@ func (h *handler) postEmailToken(w http.ResponseWriter, r *http.Request) error {
 	if err := h.d.Store.UpdateUser(ctx, u); err != nil {
 		return SaveError(err)
 	}
+	var send func(context.Context) error
 	if h.d.Config.MailEnabled() {
-		if err := h.d.Mailer.SendChangeEmail(ctx, newEmail, token); err != nil {
-			h.d.Log.Error("sending change-email", "err", err)
+		if lookupErr == nil {
+			// The code stored above is never delivered for a registered address.
+			if existing.HasMasterPassword() {
+				requester := u.Email
+				send = func(ctx context.Context) error {
+					return h.d.Mailer.SendChangeEmailExisting(ctx, newEmail, requester)
+				}
+			}
+		} else {
+			send = func(ctx context.Context) error { return h.d.Mailer.SendChangeEmail(ctx, newEmail, token) }
 		}
 	}
+	h.d.MailUniformly(ctx, app.MailKindChangeEmail, newEmail, send)
 	return httpx.NoContent(w)
 }
 

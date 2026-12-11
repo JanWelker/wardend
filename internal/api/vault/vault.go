@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -391,6 +392,33 @@ func (h *handler) deleteCipherFiles(ids ...string) {
 			h.d.Log.Warn("deleting attachment files failed", "cipher", id, "err", err)
 		}
 	}
+}
+
+// Test seams (set through export_test.go; atomic because requests run on
+// their own goroutines). beforeStampCheck runs inside the write transaction
+// right before the stamp check, to change the stamp "after authentication";
+// afterRotationListing runs between a rotation's listings and its write
+// transaction, to let another session change the vault there.
+var (
+	beforeStampCheck     atomic.Pointer[func(tx *store.Store, userID string)]
+	afterRotationListing atomic.Pointer[func(userID string)]
+)
+
+// requireStamp fails with 401 when the user's security stamp changed since
+// the request authenticated (a key rotation, password or KDF change finished
+// in between). It runs in the transaction that writes user-owned items: the
+// item would be encrypted with a user key that no longer exists.
+func requireStamp(ctx context.Context, tx *store.Store, u *model.User) error {
+	if f := beforeStampCheck.Load(); f != nil {
+		(*f)(tx, u.ID)
+	}
+	if err := tx.RequireStamp(ctx, u.ID, u.SecurityStamp); err != nil {
+		if errors.Is(err, store.ErrStaleStamp) {
+			return httpx.Unauthorized("The session is no longer valid, log in again.")
+		}
+		return err
+	}
+	return nil
 }
 
 // txError passes client errors through and wraps everything else as a 500.

@@ -42,7 +42,17 @@ func TestOrgExportRoles(t *testing.T) {
 
 	managed := e.newCollection(owner, o, []map[string]any{{"id": userM, "manage": true}})
 	other := e.newCollection(owner, o, []map[string]any{{"id": userM}})
-	hiddenCol := e.newCollection(owner, o, []map[string]any{{"id": hiddenM, "manage": true, "hidePasswords": true}})
+	// The API refuses manage with hidePasswords; rows stored before that rule
+	// can still hold the combination, so write it directly.
+	hiddenCol := e.newCollection(owner, o, []map[string]any{{"id": hiddenM, "manage": true}})
+	hm, err := e.Deps.Store.GetMembership(t.Context(), hiddenM, o.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Deps.Store.UpsertCollectionUser(t.Context(), &model.CollectionUser{UserID: hm.UserID,
+		CollectionID: hiddenCol, Manage: true, HidePasswords: true}); err != nil {
+		t.Fatal(err)
+	}
 	iManaged := e.orgItem(owner, o, managed)
 	iOther := e.orgItem(owner, o, other)
 	iHidden := e.orgItem(owner, o, hiddenCol)

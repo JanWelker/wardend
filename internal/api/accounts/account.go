@@ -256,6 +256,16 @@ func ValidEncString(s string, limit int) bool {
 
 // ValidEmail is a conservative syntax check: one "@", non-empty local part
 // and a dotted or single-label domain, no spaces or control characters.
+//
+// Only ASCII is accepted. Upstream (StrictEmailAddress) requires an ASCII
+// local part but lets the domain hold any Unicode letter; wardend is stricter
+// on the domain on purpose: an internationalised domain must be given in its
+// punycode form (xn--...), so no look-alike of an existing address (Cyrillic
+// "а" for "a") can be registered next to it, and the lowercase mapping that
+// derives the account salt is the same in every client. Call it where an
+// address enters the system (registration, email change, invites, send email
+// lists, admin invite), never on a stored address: existing accounts keep
+// working whatever they hold.
 func ValidEmail(e string) bool {
 	if len(e) < 3 || len(e) > MaxEmailLen {
 		return false
@@ -265,7 +275,7 @@ func ValidEmail(e string) bool {
 		return false
 	}
 	for _, c := range e {
-		if c <= ' ' || c == 0x7f || c == '<' || c == '>' || c == '"' || c == ',' || c == ';' || c == '\\' {
+		if c <= ' ' || c >= 0x7f || c == '<' || c == '>' || c == '"' || c == ',' || c == ';' || c == '\\' {
 			return false
 		}
 	}

@@ -348,6 +348,11 @@ type Attachment struct {
 	FileName string
 	FileSize int64
 	AKey     *string
+	// CreatedAt is when the row was created (the announcement of a v2
+	// upload); UploadedAt is when its file was received and validated, nil
+	// while the announced upload is still pending.
+	CreatedAt  *time.Time
+	UploadedAt *time.Time
 }
 
 // Send is a row of sends.

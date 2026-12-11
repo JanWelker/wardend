@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/model"
 )
@@ -11,20 +12,21 @@ import (
 // area "attachments" as <cipher_uuid>/<id>; deleting rows here never
 // removes files, the caller does that.
 
-const attachmentCols = `id, cipher_uuid, file_name, file_size, akey`
+const attachmentCols = `id, cipher_uuid, file_name, file_size, akey, created_at, uploaded_at`
 
 func scanAttachment(r rowScanner) (*model.Attachment, error) {
 	a := &model.Attachment{}
-	if err := r.Scan(&a.ID, &a.CipherID, &a.FileName, &a.FileSize, &a.AKey); err != nil {
+	if err := r.Scan(&a.ID, &a.CipherID, &a.FileName, &a.FileSize, &a.AKey, nts(&a.CreatedAt), nts(&a.UploadedAt)); err != nil {
 		return nil, notFound(err)
 	}
 	return a, nil
 }
 
-// CreateAttachment inserts a.
+// CreateAttachment inserts a, with its CreatedAt and UploadedAt (nil while
+// the file of an announced upload is pending).
 func (s *Store) CreateAttachment(ctx context.Context, a *model.Attachment) error {
-	if _, err := s.exec(ctx, `INSERT INTO attachments (`+attachmentCols+`) VALUES (?,?,?,?,?)`,
-		a.ID, a.CipherID, a.FileName, a.FileSize, a.AKey); err != nil {
+	if _, err := s.exec(ctx, `INSERT INTO attachments (`+attachmentCols+`) VALUES (?,?,?,?,?,?,?)`,
+		a.ID, a.CipherID, a.FileName, a.FileSize, a.AKey, ntv(a.CreatedAt), ntv(a.UploadedAt)); err != nil {
 		return fmt.Errorf("create attachment: %w", err)
 	}
 	return nil
@@ -41,6 +43,57 @@ func (s *Store) UpdateAttachment(ctx context.Context, a *model.Attachment) error
 		return ErrNotFound
 	}
 	return nil
+}
+
+// MarkAttachmentUploaded records that the file of a pending attachment was
+// received and validated: it sets uploaded_at and the real size. The UPDATE
+// only matches while uploaded_at IS NULL, so of several concurrent uploads of
+// one attachment (in this process or in another instance on the same
+// database) exactly one gets true; the others get false and must leave the
+// attachment alone. ErrNotFound when the attachment is gone.
+func (s *Store) MarkAttachmentUploaded(ctx context.Context, id, cipherID string, size int64, at time.Time) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE attachments SET uploaded_at=?, file_size=? WHERE id=? AND cipher_uuid=? AND uploaded_at IS NULL`,
+		tv(at), size, id, cipherID)
+	if err != nil {
+		return false, fmt.Errorf("mark attachment uploaded: %w", err)
+	}
+	if n == 1 {
+		return true, nil
+	}
+	if _, err := s.GetAttachment(ctx, id, cipherID); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// PendingAttachment is an announced attachment whose file never arrived.
+type PendingAttachment struct {
+	ID, CipherID string
+}
+
+// ListStalePendingAttachments returns the attachments announced before
+// cutoff that still have no uploaded file. Rows without a creation time
+// (never written by the server) are not listed.
+func (s *Store) ListStalePendingAttachments(ctx context.Context, cutoff time.Time) ([]*PendingAttachment, error) {
+	return collect(ctx, s, func(r rowScanner) (*PendingAttachment, error) {
+		p := &PendingAttachment{}
+		if err := r.Scan(&p.ID, &p.CipherID); err != nil {
+			return nil, notFound(err)
+		}
+		return p, nil
+	}, `SELECT id, cipher_uuid FROM attachments WHERE uploaded_at IS NULL AND created_at IS NOT NULL AND created_at < ?
+		ORDER BY created_at LIMIT 500`, tv(cutoff))
+}
+
+// DeletePendingAttachment deletes the attachment only while it is still
+// pending, so a file that arrived since the list was read is kept. It
+// reports whether a row was deleted.
+func (s *Store) DeletePendingAttachment(ctx context.Context, id, cipherID string) (bool, error) {
+	n, err := s.exec(ctx, `DELETE FROM attachments WHERE id=? AND cipher_uuid=? AND uploaded_at IS NULL`, id, cipherID)
+	if err != nil {
+		return false, fmt.Errorf("delete pending attachment: %w", err)
+	}
+	return n == 1, nil
 }
 
 // GetAttachment returns attachment id of cipher cipherID.
@@ -69,7 +122,7 @@ func (s *Store) ListAttachments(ctx context.Context, cipherID string) ([]*model.
 // ListAttachmentsForUserAndOrgs returns the attachments of the user's
 // personal ciphers and of every cipher of the organizations.
 func (s *Store) ListAttachmentsForUserAndOrgs(ctx context.Context, userID string, orgIDs []string) ([]*model.Attachment, error) {
-	q := `SELECT a.id, a.cipher_uuid, a.file_name, a.file_size, a.akey FROM attachments a
+	q := `SELECT a.id, a.cipher_uuid, a.file_name, a.file_size, a.akey, a.created_at, a.uploaded_at FROM attachments a
 		JOIN ciphers c ON c.uuid=a.cipher_uuid WHERE c.user_uuid=?`
 	args := []any{userID}
 	if len(orgIDs) > 0 {

@@ -122,6 +122,13 @@ func TestRenderAllKinds(t *testing.T) {
 		{"EmergencyRecoveryRejected", func() error { return m.SendEmergencyRecoveryRejected(ctx, "a@example.com", hostile) }, ""},
 		{"EmergencyRecoveryReminder", func() error { return m.SendEmergencyRecoveryReminder(ctx, "a@example.com", hostile, hostile, 3) }, "3 day"},
 		{"EmergencyRecoveryTimedOut", func() error { return m.SendEmergencyRecoveryTimedOut(ctx, "a@example.com", hostile, hostile) }, ""},
+		{"EmergencyAccessNoticeConfirmed", func() error {
+			return m.SendEmergencyAccessNotice(ctx, "a@example.com", app.EmergencyNotice{Event: app.EmergencyNoticeConfirmed,
+				Contact: hostile, AccessType: "Takeover", WaitDays: 7, ActiveFrom: at})
+		}, "/#/settings/emergency-access"},
+		{"EmergencyAccessNoticePasswordReset", func() error {
+			return m.SendEmergencyAccessNotice(ctx, "a@example.com", app.EmergencyNotice{Event: app.EmergencyNoticePasswordReset, Contact: hostile})
+		}, "Two-step login was removed"},
 		{"SendOTP", func() error { return m.SendSendOTP(ctx, "a@example.com", "999000") }, "999000"},
 		{"Test", func() error { return m.SendTest(ctx, "a@example.com") }, ""},
 	}

@@ -250,6 +250,22 @@ func (a *MemberAccess) Writable(col *model.Collection) bool {
 	return false
 }
 
+// MayAssignInto reports whether the member may put items into col at all as
+// far as My Items is concerned: a shared collection passes (its own write
+// rules apply separately), another member's My Items never does, whatever the
+// member's role or "edit any collection" right. Every path that assigns
+// ciphers to collections in bulk (import, share, collection updates) checks
+// this one rule.
+func (a *MemberAccess) MayAssignInto(col *model.Collection) bool {
+	if col == nil {
+		return false
+	}
+	if col.DefaultUserID == nil {
+		return true
+	}
+	return a.ok() && col.OrgID == a.Member.OrgID && *col.DefaultUserID == a.Member.UserID
+}
+
 // InVault reports whether the collection is in the member's own vault (the
 // "collections" of /api/sync and GET /api/collections, upstream
 // find_by_user_uuid): assigned directly or through a group, or reached

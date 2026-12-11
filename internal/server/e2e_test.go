@@ -523,6 +523,7 @@ func TestKeyRotationEverything(t *testing.T) {
 	// Account recovery: alice is enrolled in bob's organization.
 	o := createOrg(t, bob)
 	join(t, srv, bob, o, alice)
+	bob.MustPutJSON(o.path("/policies/3"), map[string]any{"enabled": true}, nil)
 	bob.MustPutJSON(o.path("/policies/8"), map[string]any{"enabled": true, "data": map[string]any{"autoEnrollEnabled": false}}, nil)
 	rk, err := testutil.RSAEncrypt(o.Pub, alice.UserKey.Bytes())
 	if err != nil {

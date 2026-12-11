@@ -119,6 +119,9 @@ func (h *handler) importPersonal(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
 		folders, err := h.importFolders(ctx, tx, u.ID, req.Folders, req.FolderRelationships)
 		if err != nil {
 			return err
@@ -208,6 +211,10 @@ func (h *handler) importOrganization(w http.ResponseWriter, r *http.Request) err
 		for i, ic := range req.Collections {
 			if ic.ID != nil {
 				if col := byID[*ic.ID]; col != nil {
+					// Not even an elevated caller imports into another member's My Items.
+					if !ua.collectionAssignable(orgID, col) {
+						return &httpx.Error{Status: http.StatusBadRequest, Message: "The current user isn't allowed to manage this collection", Compact: true}
+					}
 					if !elevated {
 						ok := ua.collectionWritable(orgID, col)
 						if m.Member.Type != model.MembershipManager {

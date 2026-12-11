@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -39,27 +40,34 @@ var blockedV4 = mustPrefixes(
 	"192.52.193.0/24",
 	"192.88.99.0/24", // deprecated 6to4 relay anycast
 	"192.175.48.0/24",
-	"198.18.0.0/15",   // benchmarking
-	"198.51.100.0/24", // documentation
-	"203.0.113.0/24",  // documentation
-	"240.0.0.0/4",     // reserved + broadcast
+	"168.63.129.16/32", // Azure WireServer / platform DNS, a public-looking address on every Azure VM
+	"198.18.0.0/15",    // benchmarking
+	"198.51.100.0/24",  // documentation
+	"203.0.113.0/24",   // documentation
+	"240.0.0.0/4",      // reserved + broadcast
 )
 
 var blockedV6 = mustPrefixes(
-	"::/96",           // unspecified, loopback, deprecated IPv4-compatible
-	"::ffff:0:0:0/96", // IPv4-translated (SIIT)
-	"64:ff9b:1::/48",  // local-use NAT64
-	"100::/64",        // discard-only
-	"2001::/23",       // IETF protocol assignments incl. Teredo (2001::/32), ORCHID
-	"2001:db8::/32",   // documentation
-	"2002::/16",       // 6to4: embedded IPv4 is checked below, but nothing legit needs it
-	"3fff::/20",       // documentation
-	"5f00::/16",       // SRv6 SIDs
-	"fc00::/7",        // unique local
-	"fe80::/10",       // link-local
-	"fec0::/10",       // deprecated site-local
-	"ff00::/8",        // multicast
+	"::/96",             // unspecified, loopback, deprecated IPv4-compatible
+	"::ffff:0:0:0/96",   // IPv4-translated (SIIT)
+	"64:ff9b:1::/48",    // local-use NAT64
+	"100::/64",          // discard-only
+	"2001::/23",         // IETF protocol assignments incl. Teredo (2001::/32), ORCHID
+	"2001:db8::/32",     // documentation
+	"2002::/16",         // 6to4: embedded IPv4 is checked below, but nothing legit needs it
+	"3fff::/20",         // documentation
+	"5f00::/16",         // SRv6 SIDs
+	"fc00::/7",          // unique local
+	"fe80::/10",         // link-local
+	"fec0::/10",         // deprecated site-local
+	"ff00::/8",          // multicast
+	"2620:4f:8000::/48", // direct delegation AS112
 )
+
+// globalV6 is the only block IANA has delegated for global unicast use;
+// netip.IsGlobalUnicast also accepts the unallocated rest of the space
+// (4000::/3, 8000::/1, ...), which is reserved and must not be dialled.
+var globalV6 = netip.MustParsePrefix("2000::/3")
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
@@ -82,18 +90,18 @@ func isBlockedAddr(a netip.Addr) bool {
 		}
 		return false
 	}
+	if nat64.Contains(a) {
+		b := a.As16()
+		return isBlockedAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
 	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsMulticast() ||
-		a.IsLinkLocalUnicast() || a.IsInterfaceLocalMulticast() {
+		a.IsLinkLocalUnicast() || a.IsInterfaceLocalMulticast() || !globalV6.Contains(a) {
 		return true
 	}
 	for _, p := range blockedV6 {
 		if p.Contains(a) {
 			return true
 		}
-	}
-	if nat64.Contains(a) {
-		b := a.As16()
-		return isBlockedAddr(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
 	}
 	return false
 }
@@ -139,17 +147,24 @@ func control(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// checkURL validates one request URL, for the first request and for every
-// redirect hop.
-func checkURL(u *url.URL) error {
+// checkURL validates one request URL, for the first request, every
+// discovered icon URL and every redirect hop. deny (WARDEND_ICON_DENY_REGEX,
+// may be nil) is matched against the normalised host of every one of them, so
+// a page or redirect on an allowed domain cannot send the server to a denied
+// host.
+func checkURL(u *url.URL, deny *regexp.Regexp) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("%w: scheme", errBlockedURL)
 	}
 	if u.User != nil {
 		return fmt.Errorf("%w: userinfo", errBlockedURL)
 	}
-	if _, err := ValidateDomain(u.Hostname()); err != nil {
+	host, err := ValidateDomain(u.Hostname())
+	if err != nil {
 		return fmt.Errorf("%w: host", errBlockedURL)
+	}
+	if deny != nil && deny.MatchString(host) {
+		return fmt.Errorf("%w: denied host", errBlockedURL)
 	}
 	if p := u.Port(); p != "" && p != "80" && p != "443" {
 		return fmt.Errorf("%w: port", errBlockedURL)
@@ -165,7 +180,7 @@ const userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, li
 // newSafeClient builds the only HTTP client the icon fetcher uses: no proxy
 // from the environment, no cookies, dial-time address validation, bounded
 // redirects with per-hop validation, bounded connections and timeouts.
-func newSafeClient(total time.Duration) *http.Client {
+func newSafeClient(total time.Duration, deny *regexp.Regexp) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, Control: control}
 	tr := &http.Transport{
 		Proxy: nil,
@@ -210,7 +225,7 @@ func newSafeClient(total time.Duration) *http.Client {
 			if len(via) > maxRedirects {
 				return fmt.Errorf("%w: too many redirects", errBlockedURL)
 			}
-			return checkURL(req.URL)
+			return checkURL(req.URL, deny)
 		},
 	}
 }

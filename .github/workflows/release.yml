@@ -42,6 +42,9 @@ env:
   TRIVY_VERSION: v0.77.0
   # renovate: datasource=github-releases depName=orhun/git-cliff
   GIT_CLIFF_VERSION: v2.14.2
+  CHART_REGISTRY: oci://ghcr.io/janwelker/charts
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.3
 
 jobs:
   plan:
@@ -315,11 +318,30 @@ jobs:
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null 2>&1; then
             echo "skip: ${IMAGE}@${DIGEST} is signed"
           else
-            cosign sign --yes "${IMAGE}@${DIGEST}"
+            # The public transparency log answers 500 now and then; a short
+            # failure must not cost a whole release run.
+            for attempt in 1 2 3 4 5; do
+              if cosign sign --yes "${IMAGE}@${DIGEST}"; then exit 0; fi
+              echo "::warning::cosign sign failed (attempt ${attempt} of 5)"
+              sleep $((attempt * 20))
+            done
+            exit 1
           fi
 
-      # SLSA provenance of the image, stored in the registry next to it.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      # SLSA provenance of the image, stored in the registry next to it. An
+      # action cannot loop, so a failed attempt (the transparency log again)
+      # is followed by one more after a pause.
+      - id: attest-image
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+      - if: steps.attest-image.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attest-image.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ needs.image.outputs.digest }}
@@ -374,7 +396,18 @@ jobs:
           sha256sum -- *.tar.gz *.spdx.json > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - id: attest-files
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
+            dist/SHA256SUMS
+      - if: steps.attest-files.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attest-files.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
@@ -429,3 +462,82 @@ jobs:
           done
           (cd verify && sha256sum -c --strict SHA256SUMS)
           echo "verified: ${VERSION}"
+
+  # The Helm chart of this release, as a cosign-signed OCI artifact next to
+  # the image. It runs only after publish succeeded, so the image tag, the
+  # signature and the release exist first; a failure here leaves the image
+  # release intact, and re-running the workflow finishes the chart (every step
+  # skips what exists). The chart's version and appVersion are the release
+  # version; the packaged copy pins the image of this release by digest, so
+  # the digest, not a tag, decides what the chart runs. Chart-only changes do
+  # not release by themselves (charts/ is not a shipped path above): they go
+  # out with the next release.
+  chart:
+    needs: [plan, image, publish]
+    if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # push the chart
+      id-token: write # keyless signing
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Package, push and sign the chart
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$REGISTRY_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          chart="${CHART_REGISTRY}/wardend"
+          if helm pull "$chart" --version "$VERSION" -d "$RUNNER_TEMP/pulled" > pull.txt 2>&1; then
+            echo "skip: ${chart} ${VERSION} exists"
+            chart_digest="$(awk '/^Digest:/ {print $2}' pull.txt)"
+          else
+            work="$RUNNER_TEMP/chart"
+            rm -rf "$work" && mkdir -p "$work" && cp -R charts/wardend "$work/"
+            yq -i '.image.digest = strenv(DIGEST)' "$work/wardend/values.yaml"
+            helm package "$work/wardend" --version "$VERSION" --app-version "$VERSION" -d dist
+            helm push "dist/wardend-${VERSION}.tgz" "$CHART_REGISTRY" 2>&1 | tee push.txt
+            chart_digest="$(awk '/^Digest:/ {print $2}' push.txt)"
+          fi
+          if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "no chart digest in the helm output" >&2
+            exit 1
+          fi
+          ref="${chart#oci://}@${chart_digest}"
+          if cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null 2>&1; then
+            echo "skip: ${ref} is signed"
+          else
+            # The public transparency log answers 500 now and then.
+            for attempt in 1 2 3 4 5; do
+              if cosign sign --yes "$ref"; then break; fi
+              echo "::warning::cosign sign failed (attempt ${attempt} of 5)"
+              if [ "$attempt" = 5 ]; then exit 1; fi
+              sleep $((attempt * 20))
+            done
+          fi
+          echo "CHART_REF=${ref}" >> "$GITHUB_ENV"
+      - name: Verify the published chart
+        run: |
+          cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$CHART_REF" >/dev/null
+          # By version, then compared with the digest that was signed.
+          helm pull "${CHART_REGISTRY}/wardend" --version "$VERSION" --untar -d "$RUNNER_TEMP/verify" | tee pulled.txt
+          test "$(awk '/^Digest:/ {print $2}' pulled.txt)" = "${CHART_REF#*@}"
+          test "$(yq '.image.digest' "$RUNNER_TEMP/verify/wardend/values.yaml")" = "$DIGEST"
+          test "$(yq '.version' "$RUNNER_TEMP/verify/wardend/Chart.yaml")" = "$VERSION"
+          test "$(yq '.appVersion' "$RUNNER_TEMP/verify/wardend/Chart.yaml")" = "$VERSION"
+          echo "verified: ${CHART_REF}"

@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -32,6 +33,9 @@ func fileData(raw json.RawMessage, fileID string, size int64, validated bool) (s
 	m = lowerFirstKeysMap(m)
 	if n, _ := m["fileName"].(string); n == "" {
 		return "", httpx.BadRequest("Send data not provided")
+	}
+	if err := checkEncField(m, "fileName", "Send file name is not valid."); err != nil {
+		return "", err
 	}
 	delete(m, "response")
 	m["id"] = fileID
@@ -89,6 +93,9 @@ func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
 		if err := fileSizeErr(length, limit); err != nil {
 			return err
 		}
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
 		return tx.CreateSend(ctx, s)
 	})
 	if err != nil {
@@ -96,6 +103,28 @@ func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
 	}
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
 	return httpx.JSON(w, uploadResponse(s, fileID))
+}
+
+// beforeStampCheck is a test seam (export_test.go): it runs inside the write
+// transaction right before the stamp check, to change the stamp "after
+// authentication".
+var beforeStampCheck atomic.Pointer[func(tx *store.Store, userID string)]
+
+// requireStamp fails with 401 when the user's security stamp changed since the
+// request authenticated (a key rotation finished in between): a Send written
+// now would carry a key wrapped with the old user key. It runs in the
+// transaction of the write.
+func requireStamp(ctx context.Context, tx *store.Store, u *model.User) error {
+	if f := beforeStampCheck.Load(); f != nil {
+		(*f)(tx, u.ID)
+	}
+	if err := tx.RequireStamp(ctx, u.ID, u.SecurityStamp); err != nil {
+		if errors.Is(err, store.ErrStaleStamp) {
+			return httpx.Unauthorized("The session is no longer valid, log in again.")
+		}
+		return err
+	}
+	return nil
 }
 
 func asHTTP(err error) error {
@@ -303,6 +332,9 @@ func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error
 			return err
 		}
 		if err := fileSizeErr(n, limit); err != nil {
+			return err
+		}
+		if err := requireStamp(ctx, tx, u); err != nil {
 			return err
 		}
 		return tx.CreateSend(ctx, s)

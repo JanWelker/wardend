@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -186,6 +188,9 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 		FileName     string               `json:"fileName"`
 		FileSize     httpx.NumberOrString `json:"fileSize"`
 		AdminRequest *bool                `json:"adminRequest"`
+		// LastKnownRevisionDate is the revision the client's copy of the
+		// cipher has; a newer stored revision refuses the announce.
+		LastKnownRevisionDate *string `json:"lastKnownRevisionDate"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
 		return err
@@ -197,11 +202,17 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 	if size > h.d.Config.MaxAttachmentSize {
 		return httpx.BadRequest("Max file size is " + displaySize(h.d.Config.MaxAttachmentSize) + ".")
 	}
-	if strings.TrimSpace(req.FileName) == "" || len(req.FileName) > maxAttachmentName {
+	if strings.TrimSpace(req.FileName) == "" {
 		return httpx.BadRequest("The FileName field is required.")
 	}
-	if strings.TrimSpace(req.Key) == "" || len(req.Key) > maxKeyFieldLen {
+	if !accounts.ValidEncString(req.FileName, maxAttachmentName) {
+		return httpx.BadRequest("The FileName field is not a valid encrypted string.")
+	}
+	if strings.TrimSpace(req.Key) == "" {
 		return httpx.BadRequest("The Key field is required.")
+	}
+	if !accounts.ValidEncString(req.Key, maxKeyFieldLen) {
+		return httpx.BadRequest("The Key field is not a valid encrypted string.")
 	}
 	sc := scopeUser
 	if req.AdminRequest != nil && *req.AdminRequest {
@@ -218,6 +229,9 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !acc.writable() {
 		return httpx.BadRequest("Cipher is not write accessible")
+	}
+	if err := checkStaleRevision(c, req.LastKnownRevisionDate, false); err != nil {
+		return err
 	}
 	key := req.Key
 	now := h.d.Now()
@@ -253,6 +267,28 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 		out["cipherMiniResponse"] = nil
 	}
 	return httpx.JSON(w, out)
+}
+
+// checkStaleRevision refuses a write from a client whose copy of the cipher is
+// older than the stored one, with the tolerance and the error of the cipher
+// update paths (preCheck). A client that sends no date is not checked, as
+// upstream. strict (multipart form fields) answers 400 for an unparseable date
+// like upstream; JSON dates are ignored when unparseable, as preCheck does.
+func checkStaleRevision(c *model.Cipher, last *string, strict bool) error {
+	if last == nil {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, *last)
+	if err != nil {
+		if strict {
+			return httpx.BadRequest("Invalid lastKnownRevisionDate format.")
+		}
+		return nil
+	}
+	if c.UpdatedAt.Sub(t) > time.Second {
+		return errStale
+	}
+	return nil
 }
 
 func parseSize(s string) (int64, error) {
@@ -302,10 +338,10 @@ func (h *handler) renewAttachment(w http.ResponseWriter, r *http.Request) error 
 // multipartUpload streams the "data" part of a multipart body into the
 // attachment file name and returns the size, the part's file name and the
 // "key" field. At most limit bytes are accepted.
-func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name string, limit int64) (written int64, partName, keyField string, err error) {
+func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name string, limit int64) (written int64, partName, keyField string, lastKnown *string, err error) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "multipart/form-data" {
-		return 0, "", "", httpx.BadRequest("Invalid content.")
+		return 0, "", "", nil, httpx.BadRequest("Invalid content.")
 	}
 	if limit < 0 {
 		limit = 0
@@ -313,7 +349,7 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 	r.Body = http.MaxBytesReader(w, r.Body, limit+maxMultipartOverhead)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return 0, "", "", httpx.BadRequest("Invalid content.").WithErr(err)
+		return 0, "", "", nil, httpx.BadRequest("Invalid content.").WithErr(err)
 	}
 	var size int64 = -1
 	var fileName, key string
@@ -324,20 +360,20 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 		}
 		if err != nil {
 			h.removeUpload(name, size)
-			return 0, "", "", uploadError(err)
+			return 0, "", "", nil, uploadError(err)
 		}
 		switch p.FormName() {
 		case "data":
 			if size >= 0 {
 				p.Close()
 				h.removeUpload(name, size)
-				return 0, "", "", httpx.BadRequest("Only one file may be uploaded.")
+				return 0, "", "", nil, httpx.BadRequest("Only one file may be uploaded.")
 			}
-			fileName = p.FileName()
+			fileName = rawPartFileName(p)
 			n, err := h.d.Files.Put(r.Context(), storage.Attachments, name, p, limit)
 			p.Close()
 			if err != nil {
-				return 0, "", "", uploadError(err)
+				return 0, "", "", nil, uploadError(err)
 			}
 			size = n
 		case "key":
@@ -345,22 +381,42 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 			p.Close()
 			if err != nil || len(b) > maxKeyFieldLen {
 				h.removeUpload(name, size)
-				return 0, "", "", httpx.BadRequest("Invalid attachment key.")
+				return 0, "", "", nil, httpx.BadRequest("Invalid attachment key.")
 			}
 			key = string(b)
+		case "lastKnownRevisionDate":
+			b, err := io.ReadAll(io.LimitReader(p, 64+1))
+			p.Close()
+			if err != nil || len(b) > 64 {
+				h.removeUpload(name, size)
+				return 0, "", "", nil, httpx.BadRequest("Invalid lastKnownRevisionDate format.")
+			}
+			v := string(b)
+			lastKnown = &v
 		default:
 			if _, err := io.Copy(io.Discard, io.LimitReader(p, maxMultipartOverhead)); err != nil {
 				p.Close()
 				h.removeUpload(name, size)
-				return 0, "", "", uploadError(err)
+				return 0, "", "", nil, uploadError(err)
 			}
 			p.Close()
 		}
 	}
 	if size < 0 {
-		return 0, "", "", httpx.BadRequest("No file was uploaded.")
+		return 0, "", "", nil, httpx.BadRequest("No file was uploaded.")
 	}
-	return size, fileName, key, nil
+	return size, fileName, key, lastKnown, nil
+}
+
+// rawPartFileName returns the filename parameter of the part as sent.
+// multipart.Part.FileName applies filepath.Base, which would cut an
+// encrypted name (base64 contains "/") at its last slash.
+func rawPartFileName(p *multipart.Part) string {
+	_, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+	if err != nil {
+		return p.FileName()
+	}
+	return params["filename"]
 }
 
 func (h *handler) removeUpload(name string, size int64) {
@@ -431,7 +487,7 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		// checked against. Clients announce the exact encrypted size.
 		limit = min(limit, att.FileSize)
 	}
-	size, _, _, err := h.multipartUpload(w, r, name, limit)
+	size, _, _, _, err := h.multipartUpload(w, r, name, limit)
 	if err != nil {
 		return err
 	}
@@ -519,17 +575,31 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 	// The new attachment id is fresh, so this write cannot replace a file.
 	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID}
 	name := attachmentPath(c.ID, att.ID)
-	size, fileName, key, err := h.multipartUpload(w, r, name, min(h.d.Config.MaxAttachmentSize, left))
+	size, fileName, key, lastKnown, err := h.multipartUpload(w, r, name, min(h.d.Config.MaxAttachmentSize, left))
 	if err != nil {
 		return err
 	}
-	if fileName == "" || len(fileName) > maxAttachmentName {
+	// Only a plain upload is checked: upstream does not check the share route.
+	if replace == nil {
+		if err := checkStaleRevision(c, lastKnown, true); err != nil {
+			h.removeUpload(name, size)
+			return err
+		}
+	}
+	// Both are stored and synced as given, so they must be encrypted strings
+	// (a plaintext name would mean a client leaked it). Rows that exist
+	// already are not re-validated.
+	if !accounts.ValidEncString(fileName, maxAttachmentName) {
 		h.removeUpload(name, size)
 		return httpx.BadRequest("No filename provided")
 	}
 	if key == "" {
 		h.removeUpload(name, size)
 		return httpx.BadRequest("No attachment key provided")
+	}
+	if !accounts.ValidEncString(key, maxKeyFieldLen) {
+		h.removeUpload(name, size)
+		return httpx.BadRequest("The attachment key is not a valid encrypted string.")
 	}
 	now := h.d.Now()
 	att.FileName, att.FileSize, att.AKey, att.CreatedAt, att.UploadedAt = fileName, size, &key, &now, &now

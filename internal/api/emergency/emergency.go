@@ -12,6 +12,31 @@
 // cannot both succeed and a stale row is never written back.
 // View, takeover, password and policies only work for the linked grantee,
 // in status 4, and only for the matching access type.
+//
+// Cooling-off (wardend addition). Official clients send no master password
+// on any of these routes (bitwarden/server and vaultwarden ask for none), so
+// a stolen access token alone could invite the thief as a Takeover contact,
+// confirm them, approve their request at once and let them reset the master
+// password, which also removes two-step login (Cure53 BWN-15-006). Requiring
+// the password would break the clients; instead:
+//   - A grant is "armed" when it is confirmed and again whenever it gains
+//     power (View becomes Takeover, or a shorter wait time). For
+//     WARDEND_EMERGENCY_ACCESS_MIN_DELAY (24h by default) after that, a
+//     request cannot be approved by hand, the timeout job does not approve
+//     it, and an approved grant cannot be used (view, takeover, password).
+//     The automatic approval comes at the later of the wait time and the end
+//     of the cooling-off, so a short wait time does not shorten it. The
+//     instant path (approve with the stolen token) is gone; what is left is
+//     the wait, during which the grantor is mailed and can react.
+//   - Every step toward access is mailed to the grantor on the priority lane,
+//     whoever took it (app.EmergencyNotice and the existing grantor mails).
+//   - The grantor's security stamp is recorded at each step forward. When the
+//     grantor rotates it (changes the password, deauthorizes sessions: the
+//     natural reaction to a stolen token), initiated and approved recoveries
+//     are cancelled and a grant still in its cooling-off loses its
+//     confirmation, so that reaction alone stops a pending takeover.
+//   - A confirm must carry an RSA-encrypted key the size of the grantee's
+//     public key (format only; the server cannot check more).
 package emergency
 
 import (
@@ -22,6 +47,11 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"strings"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
@@ -67,6 +97,93 @@ type handler struct {
 	d *app.Deps
 	// invites limits invitation mails per grantor (nil: unlimited).
 	invites *httpx.Limiter
+	// minDelay is the cooling-off after a grant is armed (see above).
+	minDelay time.Duration
+}
+
+// DefaultMinDelay is the default of WARDEND_EMERGENCY_ACCESS_MIN_DELAY.
+const DefaultMinDelay = 24 * time.Hour
+
+const maxMinDelay = 30 * 24 * time.Hour
+
+// minDelay reads WARDEND_EMERGENCY_ACCESS_MIN_DELAY (validated in Register).
+func minDelay(d *app.Deps) time.Duration {
+	return config.NewReader(d.Config.Lookup).Duration("WARDEND_EMERGENCY_ACCESS_MIN_DELAY", DefaultMinDelay, 0, maxMinDelay)
+}
+
+// cutoff: a grant armed at or before it is past its cooling-off.
+func cutoff(d *app.Deps, delay time.Duration) time.Time { return d.Now().Add(-delay) }
+
+// activeFrom is when the grant's cooling-off ends (zero without one).
+func activeFrom(e *model.EmergencyAccess, delay time.Duration) time.Time {
+	if e.ArmedAt == nil || delay == 0 {
+		return time.Time{}
+	}
+	return e.ArmedAt.Add(delay)
+}
+
+// coolingOff reports whether the grant is still in its cooling-off.
+func coolingOff(e *model.EmergencyAccess, delay time.Duration, now time.Time) bool {
+	t := activeFrom(e, delay)
+	return !t.IsZero() && t.After(now)
+}
+
+// notice mails the grantor about a step of the grant; failures are logged.
+func notice(ctx context.Context, d *app.Deps, grantorEmail string, n app.EmergencyNotice) {
+	if err := d.Mailer.SendEmergencyAccessNotice(ctx, grantorEmail, n); err != nil {
+		d.Log.Warn("emergency access: sending notice failed", "event", n.Event, "err", err)
+	}
+}
+
+// contactName names the grantee in mails to the grantor.
+func contactName(u *model.User) string {
+	if u.Name != "" {
+		return u.Name + " (" + u.Email + ")"
+	}
+	return u.Email
+}
+
+// validGranteeKey reports whether key looks like a key encrypted for the
+// grantee's RSA public key: an asymmetric EncString (types 3/4, or 5/6 with
+// a MAC part) whose ciphertext has exactly the modulus size. The server
+// cannot tell more; it keeps junk and plaintext out.
+func validGranteeKey(key string, publicKey *string) bool {
+	if !accounts.ValidEncString(key, accounts.MaxEncStringLen) || publicKey == nil {
+		return false
+	}
+	typ, body, _ := strings.Cut(key, ".")
+	switch typ {
+	case "3", "4":
+		if strings.Contains(body, "|") {
+			return false
+		}
+	case "5", "6":
+		var mac string
+		var ok bool
+		body, mac, ok = strings.Cut(body, "|")
+		if !ok || strings.Contains(mac, "|") {
+			return false
+		}
+		if m, err := base64.StdEncoding.DecodeString(mac); err != nil || len(m) != 32 {
+			return false
+		}
+	default:
+		return false
+	}
+	ct, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		return false
+	}
+	der, err := base64.StdEncoding.DecodeString(*publicKey)
+	if err != nil {
+		return false
+	}
+	pub, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return false
+	}
+	rk, ok := pub.(*rsa.PublicKey)
+	return ok && len(ct) == rk.Size()
 }
 
 // allowInvite takes one token from the calling user's invitation budget, so
@@ -86,6 +203,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	if n := cr.Int("WARDEND_INVITE_RATE_LIMIT_PER_HOUR", 20, 0, 100_000); n > 0 {
 		h.invites = httpx.NewLimiter(float64(n)/60, n, 0, d.Now)
 	}
+	h.minDelay = cr.Duration("WARDEND_EMERGENCY_ACCESS_MIN_DELAY", DefaultMinDelay, 0, maxMinDelay)
 	if err := cr.Err(); err != nil {
 		return err
 	}
@@ -112,9 +230,13 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("GET /api/emergency-access/{id}/{cipherId}/attachment/{attId}", h.attachment)
 
 	// An email with a pending emergency invitation may register even when
-	// open signups are closed (the invitation itself is the permission).
-	d.Hooks.OnRegistrationAllowed(func(ctx context.Context, email string) (bool, error) {
-		if !d.Config.EmergencyAccessAllowed {
+	// open signups are closed (the invitation itself is the permission), but,
+	// like an organization invitation, only with proof of the address: the
+	// invite token from the mail (handled by identity, which skips this hook)
+	// or a mailed verification token. Without mail nothing can prove it and
+	// the invitation alone is the permission.
+	d.Hooks.OnRegistrationAllowed(func(ctx context.Context, email string, emailVerified bool) (bool, error) {
+		if !d.Config.EmergencyAccessAllowed || (d.Config.MailEnabled() && !emailVerified) {
 			return false, nil
 		}
 		return d.Store.HasEmergencyInvite(ctx, email)
@@ -340,17 +462,50 @@ func (h *handler) update(w http.ResponseWriter, r *http.Request) error {
 	if req.KeyEncrypted != nil && !accounts.ValidEncString(*req.KeyEncrypted, accounts.MaxEncStringLen) {
 		return httpx.BadRequest("Invalid key.")
 	}
+	ctx := r.Context()
 	var key *string
-	if req.KeyEncrypted != nil && e.Status >= StatusConfirmed {
-		// Before confirmation there is no grantee key to protect yet.
+	if req.KeyEncrypted != nil && e.Status >= StatusConfirmed && (e.KeyEncrypted == nil || *req.KeyEncrypted != *e.KeyEncrypted) {
+		// Before confirmation there is no grantee key to protect yet. A new
+		// key must be one for the grantee, like at confirm.
+		if e.GranteeID == nil {
+			return httpx.BadRequest("Invalid key.")
+		}
+		grantee, err := h.d.Store.GetUser(ctx, *e.GranteeID)
+		if err != nil || !validGranteeKey(*req.KeyEncrypted, grantee.PublicKey) {
+			return httpx.BadRequest("Invalid key.")
+		}
 		key = req.KeyEncrypted
 	}
-	ctx := r.Context()
+	changed := e.Type != req.Type.v || e.WaitTimeDays != req.WaitTimeDays
 	e, err = h.d.Store.UpdateEmergencySettings(ctx, e.ID, e.GrantorID, e.Status, req.Type.v, req.WaitTimeDays, key, h.d.Now())
 	if e, err = h.applied(ctx, e, err); err != nil {
 		return err
 	}
+	if changed {
+		h.noticeFor(ctx, e, app.EmergencyNoticeChanged)
+	}
 	return httpx.JSON(w, eaJSON(e))
+}
+
+// noticeFor mails the grantor of e about event, naming the grantee (or the
+// invited address).
+func (h *handler) noticeFor(ctx context.Context, e *model.EmergencyAccess, event string) {
+	grantor, err := h.d.Store.GetUser(ctx, e.GrantorID)
+	if err != nil {
+		h.d.Log.Warn("emergency access: grantor missing for notice", "emergency", e.ID, "err", err)
+		return
+	}
+	contact := ""
+	switch {
+	case e.GranteeID != nil:
+		if g, err := h.d.Store.GetUser(ctx, *e.GranteeID); err == nil {
+			contact = contactName(g)
+		}
+	case e.Email != nil:
+		contact = *e.Email
+	}
+	notice(ctx, h.d, grantor.Email, app.EmergencyNotice{Event: event, Contact: contact, AccessType: typeName(e.Type),
+		WaitDays: e.WaitTimeDays, ActiveFrom: activeFrom(e, h.minDelay)})
 }
 
 func (h *handler) delete(w http.ResponseWriter, r *http.Request) error {
@@ -451,6 +606,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal(err)
 	}
 	h.touch(ctx, grantor.ID)
+	h.noticeFor(ctx, e, app.EmergencyNoticeInvited)
 
 	hasAccount := grantee != nil && grantee.HasMasterPassword()
 	if h.d.Config.MailEnabled() {
@@ -620,17 +776,18 @@ func (h *handler) confirm(w http.ResponseWriter, r *http.Request) error {
 	if e.Status != StatusAccepted || e.GranteeID == nil {
 		return httpx.BadRequest(errInvalid)
 	}
-	if !accounts.ValidEncString(req.Key, accounts.MaxEncStringLen) {
-		return httpx.BadRequest("Invalid key.")
-	}
 	grantee, err := h.d.Store.GetUser(ctx, *e.GranteeID)
 	if err != nil {
 		return httpx.BadRequest("Grantee user not found.")
+	}
+	if !validGranteeKey(req.Key, grantee.PublicKey) {
+		return httpx.BadRequest("Invalid key.")
 	}
 	e, err = h.d.Store.ConfirmEmergencyAccess(ctx, e.ID, e.GrantorID, grantee.ID, req.Key, h.d.Now())
 	if e, err = h.applied(ctx, e, err); err != nil {
 		return err
 	}
+	h.noticeFor(ctx, e, app.EmergencyNoticeConfirmed)
 	if err := h.d.Mailer.SendEmergencyInviteConfirmed(ctx, grantee.Email, auth.User(ctx).Name); err != nil {
 		h.d.Log.Warn("emergency access: sending confirmed mail failed", "err", err)
 	}
@@ -657,7 +814,8 @@ func (h *handler) initiate(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The mail and the answer describe the row as initiated (type and wait
 	// time as stored now), not the possibly stale copy loaded above.
-	e, err = h.d.Store.InitiateEmergencyRecovery(ctx, e.ID, auth.User(ctx).ID, MinWaitDays, MaxWaitDays, h.d.Now())
+	e, err = h.d.Store.InitiateEmergencyRecovery(ctx, e.ID, auth.User(ctx).ID, MinWaitDays, MaxWaitDays,
+		cutoff(h.d, h.minDelay), h.d.Now())
 	if e, err = h.applied(ctx, e, err); err != nil {
 		return err
 	}
@@ -683,10 +841,15 @@ func (h *handler) approve(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.BadRequest("Grantee user not found.")
 	}
-	e, err = h.d.Store.ApproveEmergencyRecovery(ctx, e.ID, e.GrantorID, h.d.Now())
+	if coolingOff(e, h.minDelay, h.d.Now()) {
+		return httpx.BadRequest("This emergency contact was confirmed or changed recently. The request can be approved from " +
+			store.FormatTime(activeFrom(e, h.minDelay)) + " on; otherwise it is approved when the wait time ends.")
+	}
+	e, err = h.d.Store.ApproveEmergencyRecovery(ctx, e.ID, e.GrantorID, cutoff(h.d, h.minDelay), h.d.Now())
 	if e, err = h.applied(ctx, e, err); err != nil {
 		return err
 	}
+	h.noticeFor(ctx, e, app.EmergencyNoticeApproved)
 	if err := h.d.Mailer.SendEmergencyRecoveryApproved(ctx, grantee.Email, auth.User(ctx).Name); err != nil {
 		h.d.Log.Warn("emergency access: sending approved mail failed", "err", err)
 	}
@@ -731,8 +894,15 @@ func (h *handler) granteeAction(r *http.Request, typ int) (*model.EmergencyAcces
 	if err != nil {
 		return nil, err
 	}
-	if e.Status != StatusRecoveryApproved || e.Type != typ {
+	// Approved, of this type, past the cooling-off and with the grantor's
+	// security stamp unchanged since the approval.
+	e, err = h.d.Store.GetEmergencyApprovedGrant(r.Context(), e.ID, auth.User(r.Context()).ID, StatusRecoveryApproved, typ,
+		cutoff(h.d, h.minDelay))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
 		return nil, httpx.BadRequest(errInvalid)
+	case err != nil:
+		return nil, httpx.Internal(err)
 	}
 	return e, nil
 }
@@ -758,6 +928,7 @@ func (h *handler) takeover(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.BadRequest("Grantor user not found.")
 	}
+	h.noticeFor(r.Context(), e, app.EmergencyNoticeTakeover)
 	return httpx.JSON(w, map[string]any{
 		"kdf": g.ClientKDFType, "kdfIterations": g.ClientKDFIter, "kdfMemory": g.ClientKDFMemory,
 		"kdfParallelism": g.ClientKDFParallelism, "keyEncrypted": e.KeyEncrypted, "salt": g.MasterPasswordSalt(),
@@ -831,7 +1002,8 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) error {
 	// memberships.
 	var saveErr error
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
-		if _, err := tx.GetEmergencyTakeoverGrant(ctx, e.ID, auth.User(ctx).ID, StatusRecoveryApproved, TypeTakeover); err != nil {
+		if _, err := tx.GetEmergencyApprovedGrant(ctx, e.ID, auth.User(ctx).ID, StatusRecoveryApproved, TypeTakeover,
+			cutoff(h.d, h.minDelay)); err != nil {
 			return err
 		}
 		// Rotates the stamp and revokes refresh tokens: every grantor session
@@ -840,6 +1012,11 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) error {
 		dtx.Store = tx
 		if err := accounts.SaveWithNewStamp(ctx, &dtx, g); err != nil {
 			saveErr = err
+			return err
+		}
+		// The grant stays approved, as upstream: it must not be cancelled as
+		// if the grantor had rotated the stamp.
+		if err := tx.SetEmergencyGrantorStamp(ctx, e.ID, g.SecurityStamp, StatusRecoveryApproved); err != nil {
 			return err
 		}
 		// Existing 2FA would lock the grantor out of the reset account, and
@@ -862,6 +1039,7 @@ func (h *handler) password(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal(fmt.Errorf("emergency takeover: %w", err))
 	}
 	h.d.Notifier.Logout(ctx, g.ID, "")
+	h.noticeFor(ctx, e, app.EmergencyNoticePasswordReset)
 	h.d.Log.Info("emergency takeover completed", "grantor", g.ID, "grantee", auth.User(ctx).ID, "emergency", e.ID)
 	return httpx.NoContent(w)
 }
@@ -904,11 +1082,50 @@ func (h *handler) policies(w http.ResponseWriter, r *http.Request) error {
 
 // ---- background jobs ----
 
-func deadline(e *model.EmergencyAccess) (time.Time, bool) {
+// deadline is when an initiated request is approved automatically: when the
+// wait time ends, but never before the cooling-off does.
+func deadline(e *model.EmergencyAccess, delay time.Duration) (time.Time, bool) {
 	if e.RecoveryInitiatedAt == nil || !validWait(e.WaitTimeDays) {
 		return time.Time{}, false
 	}
-	return e.RecoveryInitiatedAt.AddDate(0, 0, e.WaitTimeDays), true
+	dl := e.RecoveryInitiatedAt.AddDate(0, 0, e.WaitTimeDays)
+	if a := activeFrom(e, delay); a.After(dl) {
+		dl = a
+	}
+	return dl, true
+}
+
+// sweepStampChanges cancels recoveries and undoes fresh confirmations of
+// grantors who rotated their security stamp, and tells both sides.
+func sweepStampChanges(ctx context.Context, d *app.Deps, delay time.Duration) error {
+	cancelled, unconfirmed, err := d.Store.SweepEmergencyStampChanges(ctx, cutoff(d, delay), d.Now())
+	if err != nil {
+		return err
+	}
+	tell := func(list []*model.EmergencyAccess, event string) {
+		for _, e := range list {
+			grantor, err1 := d.Store.GetUser(ctx, e.GrantorID)
+			if err1 != nil || e.GranteeID == nil {
+				continue
+			}
+			grantee, err2 := d.Store.GetUser(ctx, *e.GranteeID)
+			if err2 != nil {
+				continue
+			}
+			_ = d.Store.TouchUsers(ctx, []string{grantor.ID, grantee.ID}, d.Now())
+			notice(ctx, d, grantor.Email, app.EmergencyNotice{Event: event, Contact: contactName(grantee),
+				AccessType: typeName(e.Type), WaitDays: e.WaitTimeDays})
+			if event == app.EmergencyNoticeCancelled {
+				if err := d.Mailer.SendEmergencyRecoveryRejected(ctx, grantee.Email, grantor.Name); err != nil {
+					d.Log.Error("emergency sweep: mail to grantee failed", "emergency", e.ID, "err", err)
+				}
+			}
+			d.Log.Info("emergency access reset after security stamp change", "emergency", e.ID, "event", event)
+		}
+	}
+	tell(unconfirmed, app.EmergencyNoticeUnconfirmed)
+	tell(cancelled, app.EmergencyNoticeCancelled)
+	return nil
 }
 
 // ApproveExpired approves every initiated recovery whose wait time is over
@@ -917,13 +1134,17 @@ func ApproveExpired(ctx context.Context, d *app.Deps) error {
 	if !d.Config.EmergencyAccessAllowed {
 		return nil
 	}
+	delay := minDelay(d)
+	if err := sweepStampChanges(ctx, d, delay); err != nil {
+		return err
+	}
 	list, err := d.Store.ListEmergencyRecoveriesInitiated(ctx)
 	if err != nil {
 		return err
 	}
 	now := d.Now()
 	for _, e := range list {
-		dl, ok := deadline(e)
+		dl, ok := deadline(e, delay)
 		if !ok || dl.After(now) || e.GranteeID == nil {
 			continue
 		}
@@ -936,7 +1157,7 @@ func ApproveExpired(ctx context.Context, d *app.Deps) error {
 		// The list above may be stale by now (mails for earlier rows take
 		// time): the store re-evaluates the deadline against the current row
 		// and only approves the type and wait time the decision was made for.
-		approved, err := d.Store.ApproveEmergencyTimedOut(ctx, e.ID, *e.GranteeID, e.Type, e.WaitTimeDays, d.Now())
+		approved, err := d.Store.ApproveEmergencyTimedOut(ctx, e.ID, *e.GranteeID, e.Type, e.WaitTimeDays, cutoff(d, delay), d.Now())
 		if errors.Is(err, store.ErrNotFound) {
 			continue // rejected, re-initiated, changed or approved meanwhile
 		}
@@ -967,8 +1188,9 @@ func SendReminders(ctx context.Context, d *app.Deps) error {
 		return err
 	}
 	now := d.Now()
+	delay := minDelay(d)
 	for _, e := range list {
-		dl, ok := deadline(e)
+		dl, ok := deadline(e, delay)
 		if !ok || e.GranteeID == nil {
 			continue
 		}

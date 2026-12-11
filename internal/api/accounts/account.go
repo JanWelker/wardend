@@ -131,9 +131,13 @@ func SaveError(err error) error {
 	return httpx.Internal(err)
 }
 
-// SaveWithNewStamp rotates the security stamp, saves the user and revokes
-// every refresh token, all in one transaction. Existing access tokens fail
-// the stamp check from then on.
+// SaveWithNewStamp rotates the security stamp, saves the user, revokes
+// every refresh token and forgets every 2FA remember-me token, all in one
+// transaction. Existing access tokens fail the stamp check from then on. The
+// remember tokens are cleared here, the one place every rotation goes through
+// (password, KDF, email, key rotation, deauthorize, admin deauthorize and
+// disable), so a device remembered before the rotation faces the second
+// factor again.
 func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 	u.SecurityStamp = crypto.NewUUID()
 	u.StampException = nil
@@ -142,7 +146,14 @@ func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 		if err := tx.UpdateUser(ctx, u); err != nil {
 			return err
 		}
-		return tx.RevokeRefreshTokens(ctx, u.ID)
+		if err := tx.RevokeRefreshTokens(ctx, u.ID); err != nil {
+			return err
+		}
+		if err := tx.ClearTwoFactorRemember(ctx, u.ID); err != nil {
+			return err
+		}
+		// Pending and approved login-with-device requests belong to the old stamp.
+		return tx.DeleteAuthRequestsForUser(ctx, u.ID)
 	})
 }
 
@@ -236,26 +247,25 @@ func ApplyKDF(u *model.User, k KDF) {
 
 // ---- input validation ----
 
-// ValidEncString reports whether s looks like an encrypted string
-// ("<type>.<data>") of at most limit bytes. The content stays opaque.
+// ValidEncString reports whether s is a well-formed encrypted string of at
+// most limit bytes (crypto.ValidEncString: a port of upstream's
+// EncryptedStringAttribute). The content stays opaque.
 func ValidEncString(s string, limit int) bool {
-	if s == "" || len(s) > limit {
-		return false
-	}
-	dot := strings.IndexByte(s, '.')
-	if dot < 1 || dot > 2 || dot == len(s)-1 {
-		return false
-	}
-	for _, c := range s[:dot] {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	return len(s) <= limit && crypto.ValidEncString(s)
 }
 
 // ValidEmail is a conservative syntax check: one "@", non-empty local part
 // and a dotted or single-label domain, no spaces or control characters.
+//
+// Only ASCII is accepted. Upstream (StrictEmailAddress) requires an ASCII
+// local part but lets the domain hold any Unicode letter; wardend is stricter
+// on the domain on purpose: an internationalised domain must be given in its
+// punycode form (xn--...), so no look-alike of an existing address (Cyrillic
+// "а" for "a") can be registered next to it, and the lowercase mapping that
+// derives the account salt is the same in every client. Call it where an
+// address enters the system (registration, email change, invites, send email
+// lists, admin invite), never on a stored address: existing accounts keep
+// working whatever they hold.
 func ValidEmail(e string) bool {
 	if len(e) < 3 || len(e) > MaxEmailLen {
 		return false
@@ -265,7 +275,7 @@ func ValidEmail(e string) bool {
 		return false
 	}
 	for _, c := range e {
-		if c <= ' ' || c == 0x7f || c == '<' || c == '>' || c == '"' || c == ',' || c == ';' || c == '\\' {
+		if c <= ' ' || c >= 0x7f || c == '<' || c == '>' || c == '"' || c == ',' || c == ';' || c == '\\' {
 			return false
 		}
 	}
@@ -536,6 +546,18 @@ func required(v, field string, limit int) (string, error) {
 	return v, nil
 }
 
+// requiredEnc is required for a value that must also be an encrypted string.
+func requiredEnc(v, field string, limit int) (string, error) {
+	v, err := required(v, field, limit)
+	if err != nil {
+		return "", err
+	}
+	if !ValidEncString(v, limit) {
+		return "", httpx.BadRequest("The field " + field + " is not a valid encrypted string.")
+	}
+	return v, nil
+}
+
 // ValidateAccountKeys accepts either accountKeys (preferred) or legacy keys.
 func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys, error) {
 	if ak != nil {
@@ -545,7 +567,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 			priv, pub, signedPub = kp.WrappedPrivateKey, kp.PublicKey, kp.SignedPublicKey
 		}
 		var err error
-		if priv, err = required(priv, "WrappedPrivateKey", MaxEncStringLen); err != nil {
+		if priv, err = requiredEnc(priv, "WrappedPrivateKey", MaxEncStringLen); err != nil {
 			return nil, err
 		}
 		if pub, err = required(pub, "PublicKey", MaxKeyLen); err != nil {
@@ -558,7 +580,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 			if v2.SignedPublicKey, err = required(*signedPub, "SignedPublicKey", MaxEncStringLen); err != nil {
 				return nil, err
 			}
-			if v2.SigningKey, err = required(ak.SignatureKeyPair.WrappedSigningKey, "WrappedSigningKey", MaxEncStringLen); err != nil {
+			if v2.SigningKey, err = requiredEnc(ak.SignatureKeyPair.WrappedSigningKey, "WrappedSigningKey", MaxEncStringLen); err != nil {
 				return nil, err
 			}
 			if v2.VerifyingKey, err = required(ak.SignatureKeyPair.VerifyingKey, "VerifyingKey", MaxKeyLen); err != nil {
@@ -582,7 +604,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 	if legacy == nil {
 		return nil, httpx.BadRequest("PublicKey and WrappedPrivateKey not found in RequestModel")
 	}
-	priv, err := required(legacy.EncryptedPrivateKey, "EncryptedPrivateKey", MaxEncStringLen)
+	priv, err := requiredEnc(legacy.EncryptedPrivateKey, "EncryptedPrivateKey", MaxEncStringLen)
 	if err != nil {
 		return nil, err
 	}

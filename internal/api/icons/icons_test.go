@@ -43,6 +43,34 @@ func TestBlockedAddr(t *testing.T) {
 	}
 }
 
+// TestBlockedAddrTable covers cloud metadata and platform addresses and the
+// IANA special-purpose ranges in each form an attacker can present them.
+func TestBlockedAddrTable(t *testing.T) {
+	blocked := map[string][]string{
+		"Azure WireServer, plain, mapped, NAT64, 6to4": {"168.63.129.16", "::ffff:168.63.129.16", "64:ff9b::a83f:8110", "2002:a83f:8110::1"},
+		"AWS IMDS and ECS":                        {"169.254.169.254", "169.254.170.2", "fd00:ec2::254", "::ffff:169.254.170.2", "64:ff9b::a9fe:aa02"},
+		"GCP, Azure IMDS, DO, OpenStack, Hetzner": {"169.254.169.254", "fd20:ce::254", "169.254.0.23"},
+		"Oracle":               {"192.0.0.192", "::ffff:192.0.0.192", "64:ff9b::c000:c0"},
+		"Alibaba":              {"100.100.100.200", "::ffff:100.100.100.200", "64:ff9b::6464:64c8"},
+		"IPv4 special purpose": {"0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "192.0.0.1", "192.0.2.1", "192.31.196.1", "192.52.193.1", "192.88.99.1", "192.168.0.1", "192.175.48.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1", "233.252.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255"},
+		"IPv6 special purpose": {"::", "::1", "::127.0.0.1", "::ffff:0:1.2.3.4", "64:ff9b:1::1", "100::1", "2001::1", "2001:2::1", "2001:3::1", "2001:4:112::1", "2001:10::1", "2001:20::1", "2001:db8::1", "2002::1", "2620:4f:8000::1", "3fff::1", "5f00::1", "fc00::1", "fd12::1", "fe80::1", "fec0::1", "ff02::1", "ff0e::1"},
+		"IPv6 reserved space":  {"4000::1", "8000::1", "c000::1", "e000::1", "1000::1", "0100::1"},
+		"embedded in NAT64":    {"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::c0a8:1"},
+	}
+	for name, addrs := range blocked {
+		for _, s := range addrs {
+			if !isBlockedAddr(netip.MustParseAddr(s)) {
+				t.Errorf("%s: %s should be blocked", name, s)
+			}
+		}
+	}
+	for _, s := range []string{"168.63.129.15", "168.63.129.17", "8.8.8.8", "2606:4700:4700::1111", "2a00:1450:4001::200e", "64:ff9b::808:808", "2001:4860:4860::8888", "2620:fe::fe"} {
+		if isBlockedAddr(netip.MustParseAddr(s)) {
+			t.Errorf("%s should be allowed", s)
+		}
+	}
+}
+
 func TestControlPorts(t *testing.T) {
 	for addr, wantErr := range map[string]bool{
 		"8.8.8.8:80": false, "8.8.8.8:443": false, "8.8.8.8:22": true, "8.8.8.8:8080": true,
@@ -232,7 +260,7 @@ func TestIconPriority(t *testing.T) {
 
 // ---- network tests: the fake internet ----
 
-var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
+var pngBytes = testPNG(8, 8)
 
 // fakeNet starts an httptest server standing in for every host name, with
 // DNS replaced by the test hooks. Names listed in private resolve to
@@ -264,7 +292,7 @@ func siteMux(hits *atomic.Int32) *http.ServeMux {
 	return mux
 }
 
-func newFetcher() *fetcher { return &fetcher{client: newSafeClient(5 * time.Second)} }
+func newFetcher() *fetcher { return &fetcher{client: newSafeClient(5*time.Second, nil)} }
 
 func TestDownloadDiscovers(t *testing.T) {
 	var hits atomic.Int32

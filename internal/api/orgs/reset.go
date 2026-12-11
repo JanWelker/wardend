@@ -70,15 +70,17 @@ func (h *handler) recoveryTarget(r *http.Request) (*model.Membership, *model.Use
 	if !h.mayRecover(oc.M, m) {
 		return nil, nil, httpx.BadRequest("No permission to reset this user's password")
 	}
-	// Recovering an account also opens the member's other organizations.
-	if oc.M.Type == model.MembershipCustom {
-		n, err := h.d.Store.CountOtherMemberships(ctx, m.UserID, oc.OrgID, true)
-		if err != nil {
-			return nil, nil, httpx.Internal(err)
-		}
-		if n > 0 {
-			return nil, nil, httpx.BadRequest("No permission to reset this user's password")
-		}
+	// Recovering an account also opens the member's other organizations. The
+	// Single organization policy that Account recovery requires keeps Users
+	// out of other organizations, but it exempts Owners and Admins, and older
+	// installations may hold recovery without it: so this is checked here, for
+	// every caller, whatever the policies say today.
+	n, err := h.d.Store.CountOtherMemberships(ctx, m.UserID, oc.OrgID, true)
+	if err != nil {
+		return nil, nil, httpx.Internal(err)
+	}
+	if n > 0 {
+		return nil, nil, httpx.BadRequest("No permission to reset this user's password")
 	}
 	u, err := h.d.Store.GetUser(ctx, m.UserID)
 	if err != nil {
@@ -225,11 +227,13 @@ func (h *handler) resetPasswordEnrollment(w http.ResponseWriter, r *http.Request
 			return err
 		}
 	}
+	// Only the recovery key is written, and only while the membership still
+	// has the status the guard admitted: a revoke during the password check
+	// must stay a revoke.
 	m := oc.M
-	m.ResetPasswordKey = key
-	m.V2UpgradeToken = nil
-	if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-		return httpx.Internal(err)
+	memberWriteHook("reset-password-enrollment", m.ID)
+	if err := guarded(h.d.Store.SetMembershipResetKey(ctx, m.ID, m.OrgID, m.Status, key)); err != nil {
+		return err
 	}
 	ev := evOrgUserResetPasswordEnroll
 	if key == nil {

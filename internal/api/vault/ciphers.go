@@ -60,6 +60,9 @@ type saveOpts struct {
 	// unassigned organization items.
 	importExport bool
 	isNew        bool
+	// scope is the access the caller was authorized with; it decides
+	// whether the caller is a hide-passwords editor (keepHidden).
+	scope scope
 }
 
 var errStale = httpx.BadRequest("The client copy of this cipher is out of date. Resync the client and try again.")
@@ -149,10 +152,34 @@ func (h *handler) saveCipher(ctx context.Context, tx *store.Store, ua *userAcces
 		uid := u.ID
 		c.UserID, c.OrgID = &uid, nil
 	}
+	// A member who may edit but not see passwords keeps none of the hidden
+	// values they send (hidden.go). Decided from the same access the
+	// response's viewPassword comes from.
+	var stored *model.Cipher
+	if !o.isNew && !transfer && c.OrgID != nil {
+		cols, err := cipherCols(ctx, tx, ua, c)
+		if err != nil {
+			return false, err
+		}
+		if acc := ua.access(c, cols, o.scope); !acc.ok() || acc.best().HidePasswords {
+			snapshot := *c
+			stored = &snapshot
+		}
+	}
 	if err := req.apply(c); err != nil {
 		return false, err
 	}
+	if stored != nil {
+		if err := keepHidden(stored, c); err != nil {
+			return false, err
+		}
+	}
 	c.UpdatedAt = h.d.Now()
+	if c.OrgID == nil {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return false, err
+		}
+	}
 	if o.isNew {
 		if err := tx.CreateCipher(ctx, c); err != nil {
 			return false, err
@@ -290,7 +317,7 @@ func (h *handler) updateCipher(sc scope) httpx.HandlerFunc {
 			if before, err = affectedUsers(ctx, tx, c); err != nil {
 				return err
 			}
-			if _, err := h.saveCipher(ctx, tx, ua, u, c, &req, saveOpts{enforcePolicy: true, checkStale: true}); err != nil {
+			if _, err := h.saveCipher(ctx, tx, ua, u, c, &req, saveOpts{enforcePolicy: true, checkStale: true, scope: sc}); err != nil {
 				return err
 			}
 			if after, err = affectedUsers(ctx, tx, c); err != nil {

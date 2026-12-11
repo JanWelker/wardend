@@ -62,6 +62,7 @@ the value does not show up in `docker inspect` or the process environment.
 | `WARDEND_PASSWORD_HINTS_ALLOWED` | `true` | Allow master password hints. |
 | `WARDEND_SHOW_PASSWORD_HINT` | `false` | Show the hint in the API response when mail is not configured. Off by default because it gives the hint to anyone who knows the email address. |
 | `WARDEND_EMERGENCY_ACCESS_ALLOWED` | `true` | Enable emergency access. |
+| `WARDEND_EMERGENCY_ACCESS_MIN_DELAY` | `24h` | Cooling-off after an emergency contact is confirmed, or changed to more access (View to Takeover, or a shorter wait time): during it a request cannot be approved by hand, is not approved automatically, and an approved grant cannot be used. Automatic approval comes at the later of the contact's wait time and the end of the cooling-off. Protects against a stolen access token setting up a takeover in seconds (official clients send no master password on these routes). `0` turns it off (upstream behaviour); at most `720h`. Independent of this setting, the grantor is mailed at every step toward access, and changing the master password or deauthorizing sessions cancels pending recoveries and undoes confirmations still in their cooling-off. |
 | `WARDEND_EMAIL_TOKEN_LIFETIME` | `24h` | Validity of email verification, account deletion and email change codes (5m to 168h). |
 | `WARDEND_REQUIRE_DEVICE_EMAIL` | `false` | Require an emailed code to log in from a new device. Needs SMTP. |
 | `WARDEND_CLIENT_KDF_ITERATIONS` | `600000` | PBKDF2 iterations for new accounts and the answer for unknown email addresses (100000 to 10000000). Clients may choose a higher value, never below 100000. |
@@ -154,7 +155,7 @@ device email, email two-factor, invitations by mail) are unavailable.
 | `WARDEND_SMTP_HELLO_NAME` | host of `WARDEND_DOMAIN` | Name sent in EHLO. |
 | `WARDEND_SMTP_TIMEOUT` | `15s` | Dial timeout (1s to 5m). A whole session may take twice as long. |
 | `WARDEND_SMTP_QUEUE_SIZE` | `256` | Mails that may wait for delivery before sending fails (1 to 100000). |
-| `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
+| `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts, emergency access notices to the grantor), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
 | `WARDEND_SMTP_WORKERS` | `2` | Concurrent SMTP sessions (1 to 32). |
 | `WARDEND_SMTP_DRAIN_TIMEOUT` | `10s` | Time allowed to flush the queue at shutdown (1s to 5m). |
 | `WARDEND_SMTP_RETRY_ATTEMPTS` | `4` | Delivery attempts per mail, the first one included (1 to 10; 1 turns retries off). Only transient failures are retried: 4xx replies and network errors. 5xx replies, certificate errors and refusals to send credentials without TLS are final. Bounces are not handled. A retried mail keeps its lane (security-critical or bulk). |
@@ -181,7 +182,7 @@ credentials are set.
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
 | `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
-| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Wrong second factors (after a correct password) that lock two-step login for a user (3 to 1000). A recovery code still works while locked. |
+| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Second-factor guesses (after a correct password) that lock two-step login for a user (3 to 1000). A guess is counted before it is compared, so parallel requests cannot exceed the threshold; a correct code resets the count. A recovery code is not counted and still works while locked. |
 | `WARDEND_TWO_FACTOR_LOCKOUT_BASE` | `15m` | Length of the first lockout; every further lockout without a successful two-step login in between doubles it (1m to 720h). |
 | `WARDEND_TWO_FACTOR_LOCKOUT_MAX` | `24h` | Upper bound for the doubled lockout (1m to 8760h). Must not be shorter than `WARDEND_TWO_FACTOR_LOCKOUT_BASE`. Invalid values stop the server at startup. |
 | `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
@@ -202,7 +203,7 @@ credentials are set.
 | `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |
 | `WARDEND_ICON_CACHE_MAX_BYTES` | `268435456` | Total size budget of the icon cache (minimum 1 MiB); oldest entries are evicted first. |
 | `WARDEND_ICON_CACHE_MAX_ENTRIES` | `20000` | Maximum number of cached icons. |
-| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; domains that match are never fetched. |
+| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; hosts that match are never contacted. It is checked against the requested domain, against every redirect hop and against every icon URL a page links to, at the same place as the private-address check, so an allowed domain cannot lead the server to a denied host. There is no allow list; a match anywhere ends that lookup with "no icon". |
 
 ## WebSocket notifications
 

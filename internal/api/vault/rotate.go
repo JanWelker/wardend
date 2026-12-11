@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
@@ -241,34 +242,11 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	s := h.d.Store
-	ciphers, err := s.ListOwnedCiphers(ctx, u.ID)
+	snap, err := loadRotationSnapshot(ctx, s, u.ID)
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	folders, err := s.ListFolders(ctx, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	sendIDs, err := s.VaultSendIDs(ctx, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	eas, err := s.VaultRotationEmergencies(ctx, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	orgs, err := s.VaultRotationOrgs(ctx, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	devs, err := s.ListDevices(ctx, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	pks, err := prfPasskeys(ctx, s, u.ID)
-	if err != nil {
-		return httpx.Internal(err)
-	}
+	ciphers, folders, sendIDs, eas, orgs, devs, pks := snap.ciphers, snap.folders, snap.sendIDs, snap.eas, snap.orgs, snap.devs, snap.pks
 
 	givenCiphers := map[string]*cipherRequest{}
 	for i := range ad.Ciphers {
@@ -330,7 +308,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return httpx.BadRequest("All existing reset password keys must be included in the rotation")
 		}
-		if key == nil || strings.TrimSpace(*key) == "" || len(*key) > accounts.MaxEncStringLen {
+		if key == nil || !accounts.ValidEncString(*key, accounts.MaxEncStringLen) {
 			return httpx.BadRequest("Account recovery keys cannot be null or empty during rotation.")
 		}
 	}
@@ -348,7 +326,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		if !ok {
 			return httpx.BadRequest("All existing trusted device keys must be included in the rotation")
 		}
-		if !accounts.ValidEncString(k.user, accounts.MaxEncStringLen) || strings.TrimSpace(k.pub) == "" || len(k.pub) > accounts.MaxEncStringLen {
+		if !accounts.ValidEncString(k.user, accounts.MaxEncStringLen) || !accounts.ValidEncString(k.pub, accounts.MaxEncStringLen) {
 			return httpx.BadRequest("Invalid trusted device keys.")
 		}
 		trusted = append(trusted, d)
@@ -380,8 +358,33 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// ---- write everything in one transaction ----
+	if f := afterRotationListing.Load(); f != nil {
+		(*f)(u.ID)
+	}
 	now := h.d.Now()
 	err = s.Tx(ctx, func(tx *store.Store) error {
+		// The listings above were read outside this transaction. Read them
+		// again under its write lock and refuse unless the user still has
+		// exactly the items the request carries: an item another session
+		// created or removed in between would otherwise stay under the old
+		// key (or be skipped), unrecoverably. Item writes check the security
+		// stamp in their own transaction, so none can land after this commit
+		// either (requireStamp).
+		cur, err := loadRotationSnapshot(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if cur.fingerprint() != snap.fingerprint() {
+			return httpx.Errorf(http.StatusConflict,
+				"The vault changed while the keys were rotated. Sync and try again.")
+		}
+		ciphers, folders, sendIDs, eas, orgs, pks = cur.ciphers, cur.folders, cur.sendIDs, cur.eas, cur.orgs, cur.pks
+		trusted = trusted[:0:0]
+		for _, d := range cur.devs {
+			if d.IsTrusted() {
+				trusted = append(trusted, d)
+			}
+		}
 		for _, f := range folders {
 			f.Name, f.UpdatedAt = givenFolders[f.ID], now
 			if err := tx.UpdateFolder(ctx, f); err != nil {
@@ -462,4 +465,76 @@ func prfPasskeys(ctx context.Context, s *store.Store, userID string) ([]*model.W
 		}
 	}
 	return out, nil
+}
+
+// rotationSnapshot is everything a key rotation re-encrypts, as it is stored.
+type rotationSnapshot struct {
+	ciphers []*model.Cipher
+	folders []*model.Folder
+	sendIDs []string
+	eas     []store.VaultRotationEmergency
+	orgs    []store.VaultRotationOrg
+	devs    []*model.Device
+	pks     []*model.WebAuthnCredential
+}
+
+func loadRotationSnapshot(ctx context.Context, s *store.Store, userID string) (*rotationSnapshot, error) {
+	var (
+		sn  rotationSnapshot
+		err error
+	)
+	if sn.ciphers, err = s.ListOwnedCiphers(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.folders, err = s.ListFolders(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.sendIDs, err = s.VaultSendIDs(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.eas, err = s.VaultRotationEmergencies(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.orgs, err = s.VaultRotationOrgs(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.devs, err = s.ListDevices(ctx, userID); err != nil {
+		return nil, err
+	}
+	if sn.pks, err = prfPasskeys(ctx, s, userID); err != nil {
+		return nil, err
+	}
+	return &sn, nil
+}
+
+// fingerprint identifies the set of items of the snapshot: two snapshots
+// with the same fingerprint hold the same ciphers, folders, Sends, emergency
+// grants, recovery keys, trusted devices and passkeys.
+func (sn *rotationSnapshot) fingerprint() string {
+	var ids []string
+	for _, c := range sn.ciphers {
+		ids = append(ids, "cipher:"+c.ID)
+	}
+	for _, f := range sn.folders {
+		ids = append(ids, "folder:"+f.ID)
+	}
+	for _, id := range sn.sendIDs {
+		ids = append(ids, "send:"+id)
+	}
+	for _, e := range sn.eas {
+		ids = append(ids, "emergency:"+e.ID)
+	}
+	for _, o := range sn.orgs {
+		ids = append(ids, "org:"+o.OrgID)
+	}
+	for _, d := range sn.devs {
+		if d.IsTrusted() {
+			ids = append(ids, "device:"+d.ID)
+		}
+	}
+	for _, p := range sn.pks {
+		ids = append(ids, "passkey:"+p.ID)
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\n")
 }

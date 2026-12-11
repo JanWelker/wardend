@@ -87,7 +87,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	email := store.NormalizeEmail(f.Get("username"))
 	ip, _ := httpx.ClientIP(ctx)
 	// Every attempt is charged per IP. Failures are charged per (account,
-	// IP) and to a much larger per-account backstop (app.Limiters.LoginBlocked),
+	// IP) and to a much larger per-account backstop (app.Limiters.LoginAttempt),
 	// so failures from other addresses never lock the owner out.
 	acctKey := "acct:" + email
 	if !d.Limits.Login.Allow(httpx.IPKey(ip)) {
@@ -97,11 +97,14 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
+	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	// Charged before the password is checked and refunded once it is correct:
+	// a "blocked?" read first would let parallel guesses all pass it.
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	fail := func(reason, msg string) error {
-		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("login failed", "reason", reason, "ip", ip.String())
 		return invalidGrant(msg)
 	}
@@ -128,6 +131,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	} else if !accounts.CheckPassword(u, password) {
 		return fail("password", msgBadCredentials)
 	}
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}
@@ -244,7 +248,7 @@ func validDeviceID(s string) bool {
 }
 
 // knownDevice reports whether id names an existing device of u. Such a login
-// is exempt from the per-account failure backstop (app.Limiters.LoginBlocked).
+// is exempt from the per-account failure backstop (app.Limiters.LoginAttempt).
 func knownDevice(ctx context.Context, d *app.Deps, u *model.User, id string) bool {
 	if u == nil || !validDeviceID(id) {
 		return false
@@ -296,9 +300,10 @@ type LoginParams struct {
 	IssueRefresh   bool   // false for API key logins, which re-login instead
 }
 
-// CompleteLogin stores a new device and the 2FA remember token hash, sends
-// the new-device mail, issues the tokens and writes the
-// token response. Grant handlers registered with Hooks.RegisterGrant call it
+// CompleteLogin sends the new-device mail, stores a new device and the 2FA
+// remember token hash (in that order, so a mail that could not be queued
+// under RequireDeviceEmail leaves no device behind), issues the tokens and
+// writes the token response. Grant handlers registered with Hooks.RegisterGrant call it
 // after authenticating the user themselves.
 func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginParams) error {
 	ctx := r.Context()
@@ -307,6 +312,19 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 	if p.TwoFactorToken != "" {
 		h := crypto.HashToken(p.TwoFactorToken)
 		dev.TwoFactorRemember = &h
+	}
+	// The mail goes out before the device row exists: under
+	// RequireDeviceEmail a device whose notification was not accepted must
+	// stay unknown, or the retry of a refused login would find it known and
+	// get tokens without the owner ever hearing of it.
+	if p.DeviceIsNew && d.Config.MailEnabled() {
+		err := d.Mailer.SendNewDeviceLoggedIn(ctx, u.Email, httpx.ClientIPString(ctx), now, dev.Name, dev.Type)
+		if err != nil {
+			d.Log.Error("sending new device email", "err", err)
+			if d.Config.RequireDeviceEmail {
+				return invalidGrant("Could not send login notification email. Please contact your administrator.")
+			}
+		}
 	}
 	if p.DeviceIsNew {
 		if err := d.Store.CreateDevice(ctx, dev); err != nil {
@@ -327,16 +345,6 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 			return httpx.Internal(err)
 		}
 	}
-	if p.DeviceIsNew && d.Config.MailEnabled() {
-		err := d.Mailer.SendNewDeviceLoggedIn(ctx, u.Email, httpx.ClientIPString(ctx), now, dev.Name, dev.Type)
-		if err != nil {
-			d.Log.Error("sending new device email", "err", err)
-			if d.Config.RequireDeviceEmail {
-				return invalidGrant("Could not send login notification email. Please contact your administrator.")
-			}
-		}
-	}
-
 	at, err := d.Auth.IssueAccessToken(u, dev, p.Method, p.ClientID, d.EmailVerified(u), d.Config.AccessTokenLifetime)
 	if err != nil {
 		return httpx.Internal(err)
@@ -559,19 +567,20 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
+	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	if err != nil {
-		d.Limits.LoginFailed(acctKey, ip)
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
 	// API keys are stored as SHA-256; compare hashes in constant time.
 	if u.APIKey == nil || !crypto.TokenMatchesHash(f.Get("client_secret"), *u.APIKey) {
-		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("api key login failed", "user", u.ID, "ip", httpx.ClientIPString(ctx))
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}

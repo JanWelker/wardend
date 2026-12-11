@@ -161,14 +161,15 @@ func (c *cipherRequest) validate() *validationError {
 	}
 	// bitwarden/server marks these [EncryptedString]; vaultwarden accepts
 	// any text. Rejecting plain text catches clients that would store a
-	// secret unencrypted.
+	// secret unencrypted. The cipher key is not annotated upstream, but it
+	// is wrapped key material, so it gets the same check here.
 	if c.Name != nil && !blob && !accounts.ValidEncString(*c.Name, maxNameLen) {
 		return &validationError{"Name", "The field Name is not a valid encrypted string."}
 	}
-	if c.Notes != nil && *c.Notes != "" && !accounts.ValidEncString(*c.Notes, maxNotesLen) && len(*c.Notes) <= maxNotesLen {
+	if c.Notes != nil && *c.Notes != "" && !accounts.ValidEncString(*c.Notes, maxNotesLen) {
 		return &validationError{"Notes", "The field Notes is not a valid encrypted string."}
 	}
-	if c.Key != nil && !accounts.ValidEncString(*c.Key, maxKeyLen) && len(*c.Key) <= maxKeyLen {
+	if c.Key != nil && *c.Key != "" && !accounts.ValidEncString(*c.Key, maxKeyLen) {
 		return &validationError{"Key", "The field Key is not a valid encrypted string."}
 	}
 	if c.Notes != nil && len(*c.Notes) > maxNotesLen {
@@ -192,6 +193,11 @@ func (c *cipherRequest) validate() *validationError {
 			return &validationError{"Type", "Invalid cipher data."}
 		}
 	}
+	if !blob {
+		if v := c.validateEncStrings(td); v != nil {
+			return v
+		}
+	}
 	if !isNull(c.Fields) && (len(c.Fields) > maxFieldsLen || !jsonIs(c.Fields, '[')) {
 		return &validationError{"Fields", "Invalid fields."}
 	}
@@ -213,6 +219,13 @@ func (c *cipherRequest) validate() *validationError {
 	for id, a := range c.Attachments2 {
 		if len(id) > 200 || len(a.FileName) > maxAttachmentName || len(a.Key) > maxKeyLen {
 			return &validationError{"Attachments2", "Invalid attachment data."}
+		}
+		// Re-keying (rotation, sharing) writes both; what is given must be an
+		// encrypted string. An empty value is accepted for compatibility with
+		// attachments that never had a key.
+		if (a.FileName != "" && !accounts.ValidEncString(a.FileName, maxAttachmentName)) ||
+			(a.Key != "" && !accounts.ValidEncString(a.Key, maxKeyLen)) {
+			return &validationError{"Attachments2", "The attachment file name or key is not a valid encrypted string."}
 		}
 	}
 	return nil

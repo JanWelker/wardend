@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -24,6 +25,7 @@ var errNoIcon = errors.New("no valid icon found")
 // fetcher downloads icons through the SSRF-safe client.
 type fetcher struct {
 	client *http.Client
+	deny   *regexp.Regexp // WARDEND_ICON_DENY_REGEX, applied to every host contacted
 }
 
 type page struct {
@@ -39,7 +41,7 @@ func (f *fetcher) get(ctx context.Context, rawURL, referer string, limit int64, 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkURL(u); err != nil {
+	if err := checkURL(u, f.deny); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), http.NoBody) //nolint:gosec // G704: u is user-influenced by design; checkURL above and the dial-time SSRF guard (ssrf.go) reject private targets
@@ -153,8 +155,9 @@ func (f *fetcher) download(ctx context.Context, domain string) (icon []byte, cty
 			}
 			data = p.body
 		}
-		if ct := detectImage(data); ct != "" {
-			return data, ct, nil
+		// Only the sanitised image leaves this function, never the remote bytes.
+		if clean, ct, ok := sanitizeIcon(data); ok {
+			return clean, ct, nil
 		}
 	}
 	return nil, "", lastErr

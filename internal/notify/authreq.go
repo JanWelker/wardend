@@ -312,7 +312,7 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 			return httpx.TooManyRequests()
 		}
 		// Atomic: only one answer can win.
-		ok, err := a.d.Store.ApproveAuthRequest(ctx, req.ID, u.ID, in.Key, in.MasterPasswordHash, dev.ID, now, a.cutoff())
+		ok, err := a.d.Store.ApproveAuthRequest(ctx, req.ID, u.ID, in.Key, in.MasterPasswordHash, dev.ID, u.SecurityStamp, now, a.cutoff())
 		if err != nil {
 			return httpx.Internal(err)
 		}
@@ -321,6 +321,7 @@ func (a *authRequestAPI) answer(w http.ResponseWriter, r *http.Request) error {
 		}
 		req.Approved, req.EncKey, req.MasterPasswordHash = ptr(true), &in.Key, in.MasterPasswordHash
 		req.ResponseDate, req.ResponseDeviceID = &now, &dev.ID
+		req.UserStamp = &u.SecurityStamp
 		a.d.Notifier.AuthResponse(ctx, u.ID, req.ID, dev.ID)
 		a.logEvent(ctx, eventApprovedAuthRequest, u.ID, dev.Type)
 	} else {
@@ -410,6 +411,20 @@ func (a *authRequestAPI) response(w http.ResponseWriter, r *http.Request) error 
 		req.DeviceType != deviceTypeHeader(r) || req.RequestIP != app.ClientIP(r) {
 		return notFound
 	}
+	// An approval does not survive a security-stamp rotation (it carries the
+	// user key encrypted for the requester).
+	if req.Approved != nil && *req.Approved {
+		u, err := a.d.Store.GetUser(ctx, req.UserID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return notFound
+			}
+			return httpx.Internal(err)
+		}
+		if !approvedUnderStamp(req, u.SecurityStamp) {
+			return notFound
+		}
+	}
 	return httpx.JSON(w, a.json(req))
 }
 
@@ -458,7 +473,19 @@ func (v loginVerifier) VerifyLogin(ctx context.Context, userID, id, accessCode, 
 	if v.live.deviceLive(u, dev) {
 		return app.ErrAuthRequestInvalid
 	}
+	// The approval ends when the security stamp rotates (password, KDF, email
+	// or key change): the owner may have changed credentials to end exactly
+	// this kind of session.
+	if !approvedUnderStamp(req, u.SecurityStamp) {
+		return app.ErrAuthRequestInvalid
+	}
 	return nil
+}
+
+// approvedUnderStamp reports whether req was approved while stamp was the
+// user's security stamp.
+func approvedUnderStamp(req *model.AuthRequest, stamp string) bool {
+	return req.UserStamp != nil && crypto.ConstantTimeEqual(*req.UserStamp, stamp)
 }
 
 // MarkUsed consumes the request; only the first call returns true. The

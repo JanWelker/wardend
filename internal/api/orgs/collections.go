@@ -43,6 +43,11 @@ func (h *handler) resolveAccess(ctx context.Context, orgID string, users, groups
 	}
 	ra := &resolvedAccess{}
 	seen := map[string]bool{}
+	for _, a := range append(append([]collectionAssignment{}, users...), groups...) {
+		if err := a.check(); err != nil {
+			return nil, err
+		}
+	}
 	for _, u := range users {
 		if !crypto.IsUUID(u.ID) {
 			return nil, httpx.BadRequest("Invalid member")

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -42,6 +43,113 @@ func adminExempt(t int) bool {
 		return false
 	}
 	return true
+}
+
+// Policy types the dependency table names that app does not declare.
+const (
+	policyMaximumVaultTimeout = int(app.PolicyMaximumVaultTimeout)
+	policyURIMatchDefaults    = 16
+	policyVaultBanner         = 20 // upstream OrganizationUserNotification
+	policyFillAssist          = 22
+)
+
+// policyRequires is upstream's policy dependency table (the
+// IEnforceDependentPoliciesEvent handlers): a policy can only be turned on
+// while the policies it lists are on, and a policy can only be turned off
+// while no policy that lists it is on. Only types this server stores appear;
+// Require SSO (4) and automatic user confirmation (18), which upstream also
+// ties to Single organization, are unsupported here.
+var policyRequires = map[int][]int{
+	policyResetPassword:       {policySingleOrg},
+	policyMaximumVaultTimeout: {policySingleOrg},
+	policyURIMatchDefaults:    {policySingleOrg},
+	policyVaultBanner:         {policySingleOrg},
+	policyFillAssist:          {policySingleOrg},
+}
+
+// policyNames are the display names upstream puts in the dependency errors
+// (PolicyTypeExtensions.GetName, without the VFO1 terminology).
+var policyNames = map[int]string{
+	policyTwoFactor:                           "Require two-step login",
+	policyMasterPwd:                           "Master password requirements",
+	int(app.PolicyPasswordGenerator):          "Password generator",
+	policySingleOrg:                           "Single organization",
+	int(app.PolicyPersonalOwnership):          "Centralize organization ownership",
+	int(app.PolicyDisableSend):                "Remove Send",
+	int(app.PolicySendOptions):                "Send options",
+	policyResetPassword:                       "Account recovery administration",
+	policyMaximumVaultTimeout:                 "Session timeout",
+	int(app.PolicyDisablePersonalVaultExport): "Remove export",
+	int(app.PolicyActivateAutofill):           "Enable autofill on page load",
+	int(app.PolicyAutomaticAppLogIn):          "Automatic login with SSO",
+	int(app.PolicyFreeFamiliesSponsorship):    "Remove sponsored Families plan",
+	int(app.PolicyRemoveUnlockWithPin):        "Remove Unlock with PIN",
+	int(app.PolicyRestrictedItemTypes):        "Remove card item type",
+	policyURIMatchDefaults:                    "Default URI match detection",
+	policyVaultBanner:                         "Vault banner",
+	policyFillAssist:                          "Activate fill assist",
+}
+
+func policyName(t int) string {
+	if n, ok := policyNames[t]; ok {
+		return n
+	}
+	return "policy " + strconv.Itoa(t)
+}
+
+// checkPolicyDependencies refuses a change of policy t (turning it on or off)
+// that would leave a policy on without one it requires, with upstream's
+// messages. Only the transition is checked, never the steady state, so an
+// organization that already holds an inconsistent combination (for example
+// Account recovery without Single organization, which older versions of this
+// server allowed) keeps working: it can still edit the data of its policies,
+// turn the dependent policy off or the required one on; it just cannot make
+// the inconsistency deeper or create a new one. Nothing is repaired at startup.
+func checkPolicyDependencies(ctx context.Context, st *store.Store, orgID string, t int, wasEnabled, enable bool) error {
+	enabled := func(pt int) (bool, error) {
+		p, err := st.GetPolicy(ctx, orgID, pt)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil && p.Enabled, err
+	}
+	switch {
+	case enable && !wasEnabled:
+		for _, req := range policyRequires[t] {
+			on, err := enabled(req)
+			if err != nil {
+				return httpx.Internal(err)
+			}
+			if !on {
+				return httpx.BadRequest(fmt.Sprintf("Turn on the %s policy because it is required for the %s policy.",
+					policyName(req), policyName(t)))
+			}
+		}
+	case !enable && wasEnabled:
+		var on []int
+		for dep, reqs := range policyRequires {
+			if !slices.Contains(reqs, t) {
+				continue
+			}
+			ok, err := enabled(dep)
+			if err != nil {
+				return httpx.Internal(err)
+			}
+			if ok {
+				on = append(on, dep)
+			}
+		}
+		slices.Sort(on)
+		switch len(on) {
+		case 0:
+		case 1:
+			return httpx.BadRequest(fmt.Sprintf("Turn off the %s policy because it requires the %s policy.",
+				policyName(on[0]), policyName(t)))
+		default:
+			return httpx.BadRequest(fmt.Sprintf("Turn off all of the policies that require the %s policy.", policyName(t)))
+		}
+	}
+	return nil
 }
 
 func (h *handler) policyType(r *http.Request) (int, error) {
@@ -208,6 +316,9 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	if err := checkPolicyDependencies(ctx, h.d.Store, orgID, t, p.Enabled, body.Enabled); err != nil {
+		return err
+	}
 	newlyEnabled := body.Enabled && !p.Enabled
 	if newlyEnabled {
 		switch t {
@@ -230,8 +341,24 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		data = compact.String()
 	}
 	p.Enabled, p.Data, p.RevisionDate = body.Enabled, data, h.d.Now()
-	if err := h.d.Store.UpsertPolicy(ctx, p); err != nil {
-		return httpx.Internal(err)
+	// Checked again next to the write: the transaction serialises two
+	// requests that would each pass the check above (turning Account
+	// recovery on while Single organization goes off).
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		cur, err := tx.GetPolicy(ctx, orgID, t)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return httpx.Internal(err)
+		}
+		if err := checkPolicyDependencies(ctx, tx, orgID, t, cur != nil && cur.Enabled, body.Enabled); err != nil {
+			return err
+		}
+		if err := tx.UpsertPolicy(ctx, p); err != nil {
+			return httpx.Internal(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	h.logEvent(r, app.Event{Type: evPolicyUpdated, PolicyID: p.ID})
 	h.touchOrg(ctx, orgID)
@@ -348,10 +475,27 @@ func (p policyHook) EnforceTwoFactorPolicy(ctx context.Context, userID, actingUs
 
 // checkUserAllowed enforces the two-step login and single organization
 // policies when a membership becomes active (join, confirm, restore) or
-// changes role (modify). Owners and Admins are exempt; invited and revoked
-// memberships are not checked.
+// changes role (modify). Invited and revoked memberships are not checked.
+//
+// The Owner/Admin exemption belongs to the organization whose policy it is:
+// joining as Owner or Admin exempts the user from the target organization's
+// own policies only. The single organization policies of the user's other
+// organizations are judged by the user's role in those organizations, as
+// upstream does (SingleOrganizationPolicyRequirement.CanJoinOrganization).
 func (h *handler) checkUserAllowed(ctx context.Context, st *store.Store, m *model.Membership, action string) error {
-	if rank(m.Type) >= rank(model.MembershipAdmin) || m.Status <= model.MembershipInvited {
+	if m.Status <= model.MembershipInvited {
+		return nil
+	}
+	others, err := st.ListUserPolicies(ctx, m.UserID, policySingleOrg, model.MembershipAccepted, model.MembershipConfirmed)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	for _, up := range others {
+		if up.Policy.OrgID != m.OrgID && rank(up.MemberType) < rank(model.MembershipAdmin) {
+			return httpx.BadRequest(fmt.Sprintf("Cannot %s because another organization policy forbids it (membership %s)", action, m.ID))
+		}
+	}
+	if rank(m.Type) >= rank(model.MembershipAdmin) {
 		return nil
 	}
 	if p, err := st.GetPolicy(ctx, m.OrgID, policyTwoFactor); err == nil && p.Enabled {
@@ -364,15 +508,6 @@ func (h *handler) checkUserAllowed(ctx context.Context, st *store.Store, m *mode
 		}
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
-	}
-	others, err := st.ListUserPolicies(ctx, m.UserID, policySingleOrg, model.MembershipAccepted, model.MembershipConfirmed)
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	for _, up := range others {
-		if up.Policy.OrgID != m.OrgID && rank(up.MemberType) < rank(model.MembershipAdmin) {
-			return httpx.BadRequest(fmt.Sprintf("Cannot %s because another organization policy forbids it (membership %s)", action, m.ID))
-		}
 	}
 	if p, err := st.GetPolicy(ctx, m.OrgID, policySingleOrg); err == nil && p.Enabled {
 		n, err := st.CountOtherMemberships(ctx, m.UserID, m.OrgID, action != "modify")

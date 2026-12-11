@@ -393,3 +393,76 @@ func TestCustomCannotReachCollectionsViaGroups(t *testing.T) {
 		t.Errorf("adding a member to a group of unmanaged collections: %d", st)
 	}
 }
+
+// Confirming hands the member the organization key, so it follows the role
+// hierarchy like every other member action: a Custom member with Manage users
+// confirms only Users and Custom members, an Admin everyone but Owners; on
+// the single and on the bulk route.
+func TestConfirmFollowsRoleHierarchy(t *testing.T) {
+	e := newEnv(t, customRoles)
+	owner, admin, custom := e.NewUser("owner@example.com"), e.NewUser("admin@example.com"), e.NewUser("custom@example.com")
+	o := e.newOrg(owner)
+	e.add(owner, o, admin, model.MembershipAdmin, nil)
+	e.add(owner, o, custom, model.MembershipCustom, map[string]any{"permissions": map[string]any{"manageUsers": true}})
+	// Accepted invitees (mail disabled: existing accounts are accepted at once).
+	invitee := func(email string, typ int) (*testutil.Client, string) {
+		t.Helper()
+		u := e.NewUser(email)
+		if st, msg := owner.ErrorMessage("POST", o.path("/users/invite"), map[string]any{
+			"emails": []string{u.Email}, "type": typ, "collections": []any{}, "groups": []any{}}); st != 200 {
+			t.Fatalf("invite %s: %d %s", email, st, msg)
+		}
+		return u, e.memberID(o, u.Email)
+	}
+	confirm := func(by, u *testutil.Client, id string) int {
+		t.Helper()
+		key, err := testutil.RSAEncrypt(u.PublicKey, o.Key.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status(by, "POST", o.path("/users/"+id+"/confirm"), map[string]any{"key": key})
+	}
+	newOwner, ownerID := invitee("newowner@example.com", model.MembershipOwner)
+	newAdmin, adminID := invitee("newadmin@example.com", model.MembershipAdmin)
+	newUser, userID := invitee("newuser@example.com", model.MembershipUser)
+
+	for _, tc := range []struct {
+		name   string
+		by, u  *testutil.Client
+		id     string
+		wantOK bool
+	}{
+		{"custom confirms owner", custom, newOwner, ownerID, false},
+		{"custom confirms admin", custom, newAdmin, adminID, false},
+		{"admin confirms owner", admin, newOwner, ownerID, false},
+		{"custom confirms user", custom, newUser, userID, true},
+		{"admin confirms admin", admin, newAdmin, adminID, true},
+	} {
+		if st := confirm(tc.by, tc.u, tc.id); (st == 200) != tc.wantOK {
+			t.Errorf("%s: %d", tc.name, st)
+		}
+	}
+	if m := e.membership(o, newOwner.Email); m.Status != model.MembershipAccepted || m.AKey != "" {
+		t.Fatalf("owner invitee confirmed by a lower role: status %d", m.Status)
+	}
+
+	// The bulk route answers per member and confirms nothing it may not.
+	key, err := testutil.RSAEncrypt(newOwner.PublicKey, o.Key.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if st := custom.PostJSON(o.path("/users/confirm"), map[string]any{"keys": []any{map[string]any{"id": ownerID, "key": key}}}, &out); st != 200 {
+		t.Fatalf("bulk confirm: %d", st)
+	}
+	if d, _ := out["data"].([]any); len(d) != 1 || d[0].(map[string]any)["error"] == "" {
+		t.Errorf("bulk confirm result: %v", out)
+	}
+	if m := e.membership(o, newOwner.Email); m.Status != model.MembershipAccepted {
+		t.Errorf("bulk confirm by a Custom member confirmed an Owner: status %d", m.Status)
+	}
+	// The Owner still can.
+	if st := confirm(owner, newOwner, ownerID); st != 200 {
+		t.Errorf("owner confirms owner: %d", st)
+	}
+}

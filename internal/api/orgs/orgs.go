@@ -155,6 +155,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		users.Handle(m+" "+o+"/users/{memberId}/restore", h.restore)
 	}
 	users.Handle("PUT "+o+"/users/{memberId}/restore/vnext", h.restore)
+	// A member declining the data ownership policy's migration revokes
+	// themselves; any confirmed member may call it, eligibility is checked inside.
+	confirmedM.Handle("PUT "+o+"/users/revoke-self", h.revokeSelf)
 	member.Handle("PUT "+o+"/users/{userId}/reset-password-enrollment", h.resetPasswordEnrollment)
 	recovery.Handle("GET "+o+"/users/{memberId}/reset-password-details", h.resetPasswordDetails)
 	recovery.Handle("PUT "+o+"/users/{memberId}/reset-password", h.adminResetPassword)

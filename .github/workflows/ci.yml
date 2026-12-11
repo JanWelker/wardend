@@ -1,8 +1,8 @@
 ---
 # Pull-request CI. Jobs run the Makefile targets where one exists, so
-# `make <target>` reproduces them locally. `ci-ok` aggregates every job: it is
-# the single required check of the main ruleset, so adding a job here needs no
-# ruleset change. No path filters: every job reports on every pull request.
+# `make <target>` reproduces them locally. The main ruleset requires every job
+# by name: a new job must be added to the ruleset in the same change, or it
+# blocks nothing. No path filters: every job reports on every pull request.
 name: CI
 
 "on":
@@ -455,35 +455,3 @@ jobs:
           echo "::group::proxy"
           docker logs proxy || true
           echo "::endgroup::"
-
-  # The single required check. Skipped jobs (dependency-review on pushes)
-  # count as passed; a failed or cancelled one fails this job.
-  ci-ok:
-    if: always()
-    needs:
-      - lint
-      - golangci-lint
-      - test
-      - fuzz
-      - govulncheck
-      - modules
-      - build
-      - hadolint
-      - actionlint
-      - zizmor
-      - dependency-review
-      - image
-      - e2e
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Check the needed jobs
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          bad="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
-          if [ -n "$bad" ]; then
-            echo "$bad" >&2
-            exit 1
-          fi
-          echo "all jobs passed or were skipped"

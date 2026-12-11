@@ -914,6 +914,14 @@ func (h *handler) confirmOne(r *http.Request, id, key string) error {
 	if err := notSelf(r, m, "You cannot confirm yourself"); err != nil {
 		return err
 	}
+	// Confirming hands the member the organization key, so it follows the
+	// same role hierarchy as every other member action: only Owners confirm
+	// Owners, and a Custom member with Manage users only Users and Custom
+	// members. bitwarden/server lets anyone who manages users confirm any
+	// role; vaultwarden restricts it (to Owners for every role but User).
+	if err := h.canManageRole(org(r).M, m.Type); err != nil {
+		return err
+	}
 	m.Status, m.AKey = model.MembershipConfirmed, key
 	if err := h.checkUserAllowed(ctx, h.d.Store, m, "confirm"); err != nil {
 		return err

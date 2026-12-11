@@ -132,7 +132,8 @@ func TestOTPBurstBounded(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if passed > 10 || issued > 1 {
+	// A correct guess is refunded, so each success may admit one more attempt.
+	if passed > 10+issued || issued > 1 {
 		t.Fatalf("%d of %d guesses got past the 10-attempt limit (%d keys issued)", passed, K, issued)
 	}
 }

@@ -523,6 +523,69 @@ func TestSignups(t *testing.T) {
 	})
 }
 
+// An unlinked account without keys is not a free placeholder: another
+// identity with the same address does not take it over (match by email
+// off), while its former identity may link again.
+func TestUnlinkedKeylessAccountNotClaimable(t *testing.T) {
+	s := newSSO(t)
+	s.Provider.SetUser(user("sub-1", "alice@example.com"))
+	alice := s.NewClient("alice@example.com")
+	alice.MustSSOLogin() // a new account, no keys yet
+	id := alice.UserID
+	if ok, err := s.Deps.Store.UnlinkSSOIdentity(context.Background(), id, s.Clock.Now()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	s.Provider.SetUser(user("sub-2", "alice@example.com"))
+	ssoFails(t, s.NewClient("alice@example.com"))
+	if _, err := s.Deps.Store.GetSSOIdentity(context.Background(), s.Provider.Issuer(), "sub-2"); err == nil {
+		t.Fatal("another subject was linked to the unlinked account")
+	}
+	s.Provider.SetUser(user("sub-1", "alice@example.com"))
+	again := s.NewClient("alice@example.com")
+	again.MustSSOLogin()
+	if again.UserID != id {
+		t.Fatalf("former identity got account %s, want %s", again.UserID, id)
+	}
+}
+
+// The address and email_verified come from one document: the ID token's
+// verification never vouches for userinfo's address, nor the other way.
+func TestEmailAndVerificationFromOneDocument(t *testing.T) {
+	t.Run("email in the id token, verified only in userinfo", func(t *testing.T) {
+		s := newSSO(t)
+		s.Provider.SetUser(user("sub-1", "alice@example.com")) // userinfo says verified
+		s.Provider.Mutate(func(_, c map[string]any) { delete(c, "email_verified") })
+		ssoFails(t, s.NewClient("alice@example.com"))
+	})
+	t.Run("email only in userinfo, verified only in the id token", func(t *testing.T) {
+		s := newSSO(t)
+		u := user("sub-1", "alice@example.com")
+		u.EmailOnlyInUserinfo, u.EmailVerified = true, nil
+		s.Provider.SetUser(u)
+		s.Provider.Mutate(func(_, c map[string]any) { c["email_verified"] = true })
+		ssoFails(t, s.NewClient("alice@example.com"))
+	})
+	t.Run("userinfo cannot replace the id token's address", func(t *testing.T) {
+		s := newSSO(t)
+		s.Provider.SetUser(user("sub-1", "alice@example.com"))
+		s.Provider.MutateUserinfo(func(c map[string]any) { c["email"] = "mallory@example.com" })
+		c := s.NewClient("alice@example.com")
+		c.MustSSOLogin()
+		var prof struct{ Email string }
+		c.MustGetJSON("/api/accounts/profile", &prof)
+		if prof.Email != "alice@example.com" {
+			t.Fatalf("account email %q", prof.Email)
+		}
+	})
+	t.Run("both in userinfo", func(t *testing.T) {
+		s := newSSO(t)
+		u := user("sub-1", "alice@example.com")
+		u.EmailOnlyInUserinfo = true
+		s.Provider.SetUser(u)
+		s.NewClient("alice@example.com").MustSSOLogin()
+	})
+}
+
 func TestSSOOnlyRefusesBypasses(t *testing.T) {
 	s := newSSO(t, func(c *config.Config) { c.SSO.Only = true })
 	pw := s.NewClient("old@example.com")
@@ -664,7 +727,7 @@ func TestSessionFollowsProvider(t *testing.T) {
 		s.Provider.SetUser(user("sub-1", "alice@example.com"))
 		c := s.NewClient("alice@example.com")
 		c.MustSSOLogin()
-		if ok, err := s.Deps.Store.UnlinkSSOIdentity(context.Background(), c.UserID); err != nil || !ok {
+		if ok, err := s.Deps.Store.UnlinkSSOIdentity(context.Background(), c.UserID, s.Clock.Now()); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if st, _ := c.Refresh(); st != http.StatusBadRequest {

@@ -422,11 +422,16 @@ func (h *handler) redeemProviderCode(ctx context.Context, p *pendingLogin, state
 		if sub, _ := info["sub"].(string); sub != c.Subject {
 			return fail("userinfo subject differs from the id token")
 		}
+		// The address and whether it is verified come from the same
+		// document: the ID token when it carries an email, else userinfo.
+		// Mixing them would let one document's verification vouch for the
+		// other's address.
 		if email == "" {
 			email, _ = info["email"].(string)
-		}
-		if v, has := info["email_verified"]; verified == nil && has {
-			verified = claimBool(v)
+			verified = nil
+			if v, has := info["email_verified"]; has {
+				verified = claimBool(v)
+			}
 		}
 		if name == "" {
 			name, _ = info["preferred_username"].(string)

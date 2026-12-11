@@ -10,6 +10,17 @@ CREATE TABLE sso_users (
     UNIQUE (issuer, subject)
 );
 
+-- The identity a user was linked to before an admin unlink. An account
+-- without keys otherwise looks like an invited placeholder, which any
+-- verified identity with its address may link; once it had an identity,
+-- only that identity may (or match by email, as for a real account).
+CREATE TABLE sso_former_users (
+    user_uuid   TEXT NOT NULL PRIMARY KEY REFERENCES users (uuid) ON DELETE CASCADE,
+    issuer      TEXT NOT NULL,
+    subject     TEXT NOT NULL,
+    unlinked_at TEXT NOT NULL
+);
+
 -- Logins the provider has completed, from wardend's callback to the token
 -- grant. Nothing is stored at /identity/connect/authorize (the pending
 -- login travels sealed in a browser cookie), so a row exists only after a

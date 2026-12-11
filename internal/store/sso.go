@@ -56,11 +56,18 @@ func (s *Store) LinkSSOIdentity(ctx context.Context, l *model.SSOIdentity) error
 }
 
 // UnlinkSSOIdentity removes the user's link and the provider sessions of
-// its devices; false when there was no link.
-func (s *Store) UnlinkSSOIdentity(ctx context.Context, userID string) (bool, error) {
+// its devices, and remembers the identity (sso_former_users); false when
+// there was no link.
+func (s *Store) UnlinkSSOIdentity(ctx context.Context, userID string, now time.Time) (bool, error) {
 	var n int64
 	err := s.Tx(ctx, func(tx *Store) error {
 		var err error
+		if _, err = tx.exec(ctx, `INSERT INTO sso_former_users (user_uuid, issuer, subject, unlinked_at)
+			SELECT user_uuid, issuer, subject, ? FROM sso_users WHERE user_uuid=?
+			ON CONFLICT (user_uuid) DO UPDATE SET issuer=excluded.issuer, subject=excluded.subject,
+			unlinked_at=excluded.unlinked_at`, tv(now), userID); err != nil {
+			return err
+		}
 		if n, err = tx.exec(ctx, `DELETE FROM sso_users WHERE user_uuid=?`, userID); err != nil {
 			return err
 		}
@@ -71,6 +78,25 @@ func (s *Store) UnlinkSSOIdentity(ctx context.Context, userID string) (bool, err
 		return false, fmt.Errorf("unlink sso identity: %w", err)
 	}
 	return n > 0, nil
+}
+
+// FormerSSOIdentity returns the identity the user was linked to before an
+// unlink; ErrNotFound when it never was or has been linked since.
+func (s *Store) FormerSSOIdentity(ctx context.Context, userID string) (*model.SSOIdentity, error) {
+	l := &model.SSOIdentity{UserID: userID}
+	err := s.q.QueryRowContext(ctx, `SELECT issuer, subject, unlinked_at FROM sso_former_users WHERE user_uuid=?`, userID).
+		Scan(&l.Issuer, &l.Subject, ts(&l.CreatedAt))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return l, nil
+}
+
+// ForgetFormerSSOIdentity drops the record of a former link (the user is
+// linked again).
+func (s *Store) ForgetFormerSSOIdentity(ctx context.Context, userID string) error {
+	_, err := s.exec(ctx, `DELETE FROM sso_former_users WHERE user_uuid=?`, userID)
+	return err
 }
 
 // ---- sso_auth: logins in flight ----

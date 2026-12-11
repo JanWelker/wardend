@@ -228,8 +228,10 @@ type resolution struct {
 //     invited it and nothing lets it sign up (SSO signups closed, mail off,
 //     no invitation row);
 //   - a real account with WARDEND_SSO_SIGNUPS_MATCH_EMAIL off: refused. The
-//     account keeps working with its password; the operator links it in
-//     the admin panel or the user is told to contact the administrator;
+//     account keeps working with its password. There is no admin action
+//     that links an identity: to move existing accounts to SSO the
+//     operator turns WARDEND_SSO_SIGNUPS_MATCH_EMAIL on for the migration;
+//     otherwise the user is told to contact the administrator;
 //   - else the provider must say email_verified=true (or say nothing, with
 //     WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION); then it is linked;
 //   - no account: created when SSO signups allow the address (or an admin
@@ -282,6 +284,16 @@ func (h *handler) resolve(ctx context.Context, id *identityInfo) (*resolution, e
 		return nil, err
 	}
 	placeholder := u.PrivateKey == nil && !u.HasMasterPassword()
+	if placeholder {
+		// An account that had an identity and was unlinked is not a free
+		// placeholder: only that identity may take it back; any other is
+		// judged as for a real account (match by email).
+		if formerOther, err := h.formerOther(ctx, d.Store, u.ID, id); err != nil {
+			return nil, err
+		} else if formerOther {
+			placeholder = false
+		}
+	}
 	if placeholder && !d.Config.SSOSignupAllowedFor(id.email) && !d.Config.MailEnabled() {
 		invited, err := d.Store.HasInvitation(ctx, id.email)
 		if err != nil {
@@ -298,6 +310,19 @@ func (h *handler) resolve(ctx context.Context, id *identityInfo) (*resolution, e
 		return &resolution{refused: why}, nil
 	}
 	return &resolution{user: u}, nil
+}
+
+// formerOther reports whether the account was unlinked from an identity
+// other than id.
+func (h *handler) formerOther(ctx context.Context, st *store.Store, userID string, id *identityInfo) (bool, error) {
+	f, err := st.FormerSSOIdentity(ctx, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return f.Issuer != id.issuer || f.Subject != id.subject, nil
 }
 
 // commit creates the account and the link a resolution asked for, in one
@@ -344,6 +369,15 @@ func (h *handler) commit(ctx context.Context, id *identityInfo, res *resolution)
 				return refused
 			}
 			u = cur
+			// A keyless account linked by placeholder rules must not have
+			// been unlinked from another identity meanwhile.
+			if u.PrivateKey == nil && !u.HasMasterPassword() && !d.Config.SSO.SignupsMatchEmail {
+				if other, err := h.formerOther(ctx, tx, u.ID, id); err != nil {
+					return err
+				} else if other {
+					return refused
+				}
+			}
 			if u.PrivateKey == nil && u.VerifiedAt == nil && id.verified != nil && *id.verified {
 				// An invited placeholder: the provider proved the address.
 				u.VerifiedAt, u.UpdatedAt = &now, now
@@ -358,7 +392,7 @@ func (h *handler) commit(ctx context.Context, id *identityInfo, res *resolution)
 			}
 			return err
 		}
-		return nil
+		return tx.ForgetFormerSSOIdentity(ctx, u.ID)
 	})
 	if err != nil {
 		return nil, err

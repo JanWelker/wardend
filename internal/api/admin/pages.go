@@ -173,7 +173,7 @@ func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) 
 	if err != nil {
 		return err
 	}
-	ok, err := h.d.Store.UnlinkSSOIdentity(r.Context(), u.ID)
+	ok, err := h.d.Store.UnlinkSSOIdentity(r.Context(), u.ID, h.d.Now())
 	if err != nil {
 		return httpx.Internal(err)
 	}

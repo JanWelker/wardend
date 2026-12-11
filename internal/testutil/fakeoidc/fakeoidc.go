@@ -93,6 +93,7 @@ type Provider struct {
 	rotateRefresh bool
 	refreshReject bool
 	userinfoCode  int
+	userinfoMut   func(map[string]any)
 	authPost      bool
 	sendISS       bool
 	badISS        bool
@@ -495,7 +496,17 @@ func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 	if u.Name != "" {
 		out["preferred_username"] = u.Name
 	}
+	if p.userinfoMut != nil {
+		p.userinfoMut(out)
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// MutateUserinfo edits every userinfo answer before it is sent (nil: none).
+func (p *Provider) MutateUserinfo(m func(claims map[string]any)) {
+	p.mu.Lock()
+	p.userinfoMut = m
+	p.mu.Unlock()
 }
 
 // ExpireAccessTokens makes every issued access token unknown (userinfo 401).

@@ -35,7 +35,7 @@ func newRecoveryEnv(t *testing.T) *recoveryEnv {
 	}
 	for _, c := range []*testutil.Client{r.u, r.owner} {
 		if st := status(c, "PUT", r.o.path("/users/"+c.UserID+"/reset-password-enrollment"),
-			map[string]any{"resetPasswordKey": "4.abc", "masterPasswordHash": c.PasswordHash()}); st != 200 {
+			map[string]any{"resetPasswordKey": testutil.EncRSA, "masterPasswordHash": c.PasswordHash()}); st != 200 {
 			t.Fatalf("enrol: %d", st)
 		}
 	}
@@ -131,11 +131,11 @@ func TestAdminRecoverResetsTwoFactor(t *testing.T) {
 	// Both at once.
 	r.give2FA(r.u)
 	if st := status(r.owner, "PUT", path, map[string]any{"resetMasterPassword": true, "resetTwoFactor": true,
-		"newMasterPasswordHash": "new-hash", "key": "2.a|b|c"}); st != http.StatusOK {
+		"newMasterPasswordHash": "new-hash", "key": testutil.EncSym}); st != http.StatusOK {
 		t.Fatalf("reset both: %d", st)
 	}
 	u2, _ := r.Deps.Store.GetUser(t.Context(), r.u.UserID)
-	if bytes.Equal(u2.PasswordHash, u1.PasswordHash) || u2.AKey != "2.a|b|c" {
+	if bytes.Equal(u2.PasswordHash, u1.PasswordHash) || u2.AKey != testutil.EncSym {
 		t.Error("password not reset")
 	}
 	if p, rec, _ := r.twoFactorState(r.u); p != 0 || rec != "" {
@@ -150,7 +150,7 @@ func TestAdminRecoverResetsTwoFactor(t *testing.T) {
 
 	// Legacy clients send only the password: 2FA is kept.
 	r.give2FA(r.u)
-	if st := status(r.owner, "PUT", path, map[string]any{"newMasterPasswordHash": "h2", "key": "2.a|b|c"}); st != http.StatusOK {
+	if st := status(r.owner, "PUT", path, map[string]any{"newMasterPasswordHash": "h2", "key": testutil.EncSym}); st != http.StatusOK {
 		t.Fatalf("legacy reset: %d", st)
 	}
 	if p, _, _ := r.twoFactorState(r.u); p != 1 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -111,6 +112,23 @@ func (h *handler) enforcePolicy(ctx context.Context, userID string, s *model.Sen
 	return nil
 }
 
+// validEnc reports whether s is a well-formed encrypted string within the
+// limit upstream sets on send fields ([EncryptedString], [EncryptedStringLength]).
+func validEnc(s string) bool { return accounts.ValidEncString(s, maxEncLen) }
+
+// checkEncField requires the optional string m[key] to be an encrypted
+// string. Key casing was normalised by lowerFirstKeysMap.
+func checkEncField(m map[string]any, key, msg string) error {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	if s, isStr := v.(string); !isStr || !validEnc(s) {
+		return httpx.BadRequest(msg)
+	}
+	return nil
+}
+
 // apply copies the request onto s and validates it. create is true for new
 // sends. File data of file sends is handled by the caller.
 func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
@@ -118,13 +136,13 @@ func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
 	if req.Type != s.Type {
 		return httpx.BadRequest("Sends can't change type")
 	}
-	if req.Key == "" || len(req.Key) > maxEncLen {
+	if !validEnc(req.Key) {
 		return httpx.BadRequest("Invalid send key.")
 	}
-	if req.Name == "" || len(req.Name) > maxEncLen {
+	if !validEnc(req.Name) {
 		return httpx.BadRequest("Invalid send name.")
 	}
-	if req.Notes != nil && len(*req.Notes) > maxEncLen {
+	if req.Notes != nil && *req.Notes != "" && !validEnc(*req.Notes) {
 		return httpx.BadRequest("Send notes are too long.")
 	}
 	if req.DeletionDate == nil {
@@ -166,6 +184,9 @@ func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
 			return httpx.BadRequest("Send data not provided")
 		}
 		m = lowerFirstKeysMap(m)
+		if err := checkEncField(m, "text", "Send data not valid."); err != nil {
+			return err
+		}
 		delete(m, "response")
 		b, _ := json.Marshal(m)
 		s.Data = string(b)

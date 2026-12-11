@@ -247,22 +247,11 @@ func ApplyKDF(u *model.User, k KDF) {
 
 // ---- input validation ----
 
-// ValidEncString reports whether s looks like an encrypted string
-// ("<type>.<data>") of at most limit bytes. The content stays opaque.
+// ValidEncString reports whether s is a well-formed encrypted string of at
+// most limit bytes (crypto.ValidEncString: a port of upstream's
+// EncryptedStringAttribute). The content stays opaque.
 func ValidEncString(s string, limit int) bool {
-	if s == "" || len(s) > limit {
-		return false
-	}
-	dot := strings.IndexByte(s, '.')
-	if dot < 1 || dot > 2 || dot == len(s)-1 {
-		return false
-	}
-	for _, c := range s[:dot] {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	return len(s) <= limit && crypto.ValidEncString(s)
 }
 
 // ValidEmail is a conservative syntax check: one "@", non-empty local part
@@ -547,6 +536,18 @@ func required(v, field string, limit int) (string, error) {
 	return v, nil
 }
 
+// requiredEnc is required for a value that must also be an encrypted string.
+func requiredEnc(v, field string, limit int) (string, error) {
+	v, err := required(v, field, limit)
+	if err != nil {
+		return "", err
+	}
+	if !ValidEncString(v, limit) {
+		return "", httpx.BadRequest("The field " + field + " is not a valid encrypted string.")
+	}
+	return v, nil
+}
+
 // ValidateAccountKeys accepts either accountKeys (preferred) or legacy keys.
 func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys, error) {
 	if ak != nil {
@@ -556,7 +557,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 			priv, pub, signedPub = kp.WrappedPrivateKey, kp.PublicKey, kp.SignedPublicKey
 		}
 		var err error
-		if priv, err = required(priv, "WrappedPrivateKey", MaxEncStringLen); err != nil {
+		if priv, err = requiredEnc(priv, "WrappedPrivateKey", MaxEncStringLen); err != nil {
 			return nil, err
 		}
 		if pub, err = required(pub, "PublicKey", MaxKeyLen); err != nil {
@@ -569,7 +570,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 			if v2.SignedPublicKey, err = required(*signedPub, "SignedPublicKey", MaxEncStringLen); err != nil {
 				return nil, err
 			}
-			if v2.SigningKey, err = required(ak.SignatureKeyPair.WrappedSigningKey, "WrappedSigningKey", MaxEncStringLen); err != nil {
+			if v2.SigningKey, err = requiredEnc(ak.SignatureKeyPair.WrappedSigningKey, "WrappedSigningKey", MaxEncStringLen); err != nil {
 				return nil, err
 			}
 			if v2.VerifyingKey, err = required(ak.SignatureKeyPair.VerifyingKey, "VerifyingKey", MaxKeyLen); err != nil {
@@ -593,7 +594,7 @@ func ValidateAccountKeys(ak *AccountKeysJSON, legacy *KeysJSON) (*ValidatedKeys,
 	if legacy == nil {
 		return nil, httpx.BadRequest("PublicKey and WrappedPrivateKey not found in RequestModel")
 	}
-	priv, err := required(legacy.EncryptedPrivateKey, "EncryptedPrivateKey", MaxEncStringLen)
+	priv, err := requiredEnc(legacy.EncryptedPrivateKey, "EncryptedPrivateKey", MaxEncStringLen)
 	if err != nil {
 		return nil, err
 	}

@@ -67,6 +67,15 @@ const (
 	PasswordIterations = 1000
 )
 
+// Well-formed encrypted strings for tests that only need a value the server
+// accepts: symmetric (type 2, 16-byte IV, 32-byte MAC) and RSA (type 4).
+const (
+	EncSym  = "2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	EncSym2 = "2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydB==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	EncRSA  = "4.QmFzZTY0UGFydA=="
+	EncRSA2 = "4.QmFzZTY0UGFydB=="
+)
+
 // Server is a running test server.
 type Server struct {
 	*httptest.Server

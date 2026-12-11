@@ -119,10 +119,10 @@ func TestValidPRFKey(t *testing.T) {
 		rsa bool
 		ok  bool
 	}{
-		{"4.abc", true, true},
-		{"2.a|b|c", true, false},
-		{"2.a|b|c", false, true},
-		{"4.abc", false, false},
+		{"4.QmFzZTY0UGFydA==", true, true},
+		{"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", true, false},
+		{"2.AAECAwQFBgcICQoLDA0ODw==|QmFzZTY0UGFydA==|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", false, true},
+		{"4.QmFzZTY0UGFydA==", false, false},
 		{"x.abc", false, false},
 		{"", false, false},
 		{"2." + strings.Repeat("a", 3000), false, false},

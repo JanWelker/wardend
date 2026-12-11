@@ -908,16 +908,16 @@ func TestImportOrganization(t *testing.T) {
 		}
 	}
 	path := "/api/ciphers/import-organization?organizationId=" + o.ID
-	if st := outsider.PostJSON(path, body(outsider, []any{map[string]any{"name": "2.a|b|c"}}), nil); is2xx(st) {
+	if st := outsider.PostJSON(path, body(outsider, []any{map[string]any{"name": testutil.EncSym}}), nil); is2xx(st) {
 		t.Fatalf("outsider import: %d", st)
 	}
-	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": "2.a|b|c"}}), nil); is2xx(st) {
+	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": testutil.EncSym}}), nil); is2xx(st) {
 		t.Fatalf("user created collection: %d", st)
 	}
-	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": "2.a|b|c", "id": ro}}), nil); is2xx(st) {
+	if st := user.PostJSON(path, body(user, []any{map[string]any{"name": testutil.EncSym, "id": ro}}), nil); is2xx(st) {
 		t.Fatalf("user imported into read-only collection: %d", st)
 	}
-	if st := owner.PostJSON(path, body(owner, []any{map[string]any{"name": "2.a|b|c"}}), nil); !is2xx(st) {
+	if st := owner.PostJSON(path, body(owner, []any{map[string]any{"name": testutil.EncSym}}), nil); !is2xx(st) {
 		t.Fatalf("owner import: %d", st)
 	}
 	var out struct{ Data []map[string]any }

@@ -38,8 +38,20 @@ func TestIsWrite(t *testing.T) {
 		{"  update t SET x=1 RETURNING x", true},
 		{"\n\tINSERT INTO t VALUES (1) RETURNING *", true},
 		{"DELETE FROM t WHERE x=1 RETURNING x", true},
-		{"WITH a AS (SELECT 1) SELECT * FROM a", false},
-		{"", false},
+		{"(SELECT 1)", false},
+		{"show lock_timeout", false},
+		{"VALUES (1)", false},
+		{"/* c */ -- d\n select 1", false},
+		// Fails closed: anything that is not plainly a read is a write.
+		{"WITH a AS (SELECT 1) SELECT * FROM a", true},
+		{"WITH a AS (DELETE FROM t RETURNING x) SELECT * FROM a", true},
+		{"/* c */ DELETE FROM t RETURNING x", true},
+		{"-- c\nUPDATE t SET x=1 RETURNING x", true},
+		{"EXPLAIN ANALYZE DELETE FROM t", true},
+		{"/* unterminated", true},
+		{"-- only a comment", true},
+		{"SELECTX 1", true},
+		{"", true},
 	}
 	for _, c := range cases {
 		if got := isWrite(c.q); got != c.want {

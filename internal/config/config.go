@@ -67,6 +67,9 @@ type Config struct {
 	// DatabaseStartupTimeout is how long startup waits for PostgreSQL to
 	// accept connections.
 	DatabaseStartupTimeout time.Duration
+	// DatabaseIgnoreSQLite lets PostgreSQL start empty although the data
+	// directory holds a SQLite database with accounts (see server.openDB).
+	DatabaseIgnoreSQLite bool
 
 	// Domain is the public base URL, e.g. https://vault.example.com or
 	// https://example.com/vault. DomainOrigin is scheme://host[:port] and
@@ -234,6 +237,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.DatabaseMaxIdleConns = r.Int("WARDEND_DATABASE_MAX_IDLE_CONNS", 5, 0, 1000)
 	c.DatabaseConnMaxLifetime = r.Duration("WARDEND_DATABASE_CONN_MAX_LIFETIME", 30*time.Minute, 0, 24*time.Hour)
 	c.DatabaseStartupTimeout = r.Duration("WARDEND_DATABASE_STARTUP_TIMEOUT", 2*time.Minute, 0, time.Hour)
+	c.DatabaseIgnoreSQLite = r.Bool("WARDEND_DATABASE_IGNORE_SQLITE", false)
 	c.Domain = r.String("WARDEND_DOMAIN", "")
 	c.LogLevel = r.Enum("WARDEND_LOG_LEVEL", "info", "debug", "info", "warn", "error")
 

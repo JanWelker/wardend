@@ -2,15 +2,20 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -66,8 +71,24 @@ func ParsePostgresURL(raw string) (*pgx.ConnConfig, error) {
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
 		return nil, fmt.Errorf("not a valid PostgreSQL URL (expected %s)", form)
 	}
-	if m := u.Query().Get("sslmode"); m != "" && !sslModes[m] {
+	q := u.Query()
+	if m := q.Get("sslmode"); m != "" && !sslModes[m] {
 		return nil, errors.New("sslmode must be one of disable, allow, prefer, require, verify-ca, verify-full")
+	}
+	if m := os.Getenv("PGSSLMODE"); m != "" && !sslModes[m] {
+		return nil, errors.New("PGSSLMODE must be one of disable, allow, prefer, require, verify-ca, verify-full")
+	}
+	if v, ok := q["default_transaction_isolation"]; ok && (len(v) != 1 || !strings.EqualFold(v[0], "read committed")) {
+		// The writer lock depends on READ COMMITTED (see BeginTx).
+		return nil, errors.New("default_transaction_isolation must be left unset (wardend uses READ COMMITTED)")
+	}
+	if _, mode := SSLMode(raw); mode == "" {
+		// Neither the URL nor PGSSLMODE chose: verify the server, never
+		// libpq's "prefer" (unverified, silently plaintext). Plaintext
+		// needs an explicit sslmode=disable.
+		q.Set("sslmode", "verify-full")
+		u.RawQuery = q.Encode()
+		raw = u.String()
 	}
 	cfg, err := pgx.ParseConfig(raw)
 	if err != nil {
@@ -77,14 +98,62 @@ func ParsePostgresURL(raw string) (*pgx.ConnConfig, error) {
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
 	}
-	if _, ok := cfg.RuntimeParams["application_name"]; !ok {
-		cfg.RuntimeParams["application_name"] = "wardend"
+	for k, v := range sessionDefaults {
+		if _, ok := cfg.RuntimeParams[k]; !ok {
+			cfg.RuntimeParams[k] = v
+		}
 	}
-	// The writer lock waits at most as long as SQLite's busy timeout.
-	if _, ok := cfg.RuntimeParams["lock_timeout"]; !ok {
-		cfg.RuntimeParams["lock_timeout"] = "10s"
-	}
+	// Belt and braces for BeginTx, which names the level on every BEGIN:
+	// a session default from ALTER ROLE/DATABASE or PGOPTIONS is replaced.
+	cfg.RuntimeParams["default_transaction_isolation"] = "read committed"
+	// The client side of the dead-peer detection: the server's keepalives
+	// (sessionDefaults) free the writer lock of a vanished client, these
+	// make a vanished server fail our statements instead of hanging.
+	dialer := &net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second,
+		Interval: 10 * time.Second, Count: 3}}
+	cfg.DialFunc = dialer.DialContext
 	return cfg, nil
+}
+
+// sessionDefaults are set on every connection unless the URL sets them.
+//
+//   - lock_timeout: the writer lock waits at most as long as SQLite's busy
+//     timeout.
+//   - idle_in_transaction_session_timeout: a transaction whose client went
+//     away (pod killed, network lost) holds the writer lock, and with it
+//     every write of the server, until it ends. No wardend transaction is
+//     idle for anywhere near a minute; the server closes such a session.
+//   - tcp_keepalives_* and tcp_user_timeout: the server notices a dead
+//     client connection within about a minute instead of the operating
+//     system's default of over two hours.
+//   - statement_timeout: no single statement of wardend runs for minutes;
+//     one that does is stopped instead of holding the lock (migrations lift
+//     it, see applyOne).
+var sessionDefaults = map[string]string{
+	"application_name":                    "wardend",
+	"lock_timeout":                        "10s",
+	"idle_in_transaction_session_timeout": "60s",
+	"statement_timeout":                   "5min",
+	"tcp_keepalives_idle":                 "30",
+	"tcp_keepalives_interval":             "10",
+	"tcp_keepalives_count":                "3",
+	"tcp_user_timeout":                    "60000",
+}
+
+// SSLMode returns the sslmode the URL or the PGSSLMODE variable sets ("" for
+// none) and whether it sends data unverified or in plaintext.
+func SSLMode(raw string) (insecure bool, mode string) {
+	mode = os.Getenv("PGSSLMODE")
+	if u, err := url.Parse(raw); err == nil {
+		if m := u.Query().Get("sslmode"); m != "" {
+			mode = m
+		}
+	}
+	switch mode {
+	case "disable", "allow", "prefer", "require":
+		return true, mode
+	}
+	return false, mode
 }
 
 // OpenPostgres connects to the PostgreSQL database at rawURL, waits up to
@@ -98,6 +167,10 @@ func OpenPostgres(ctx context.Context, rawURL string, o PostgresOptions) (*sql.D
 	log := o.Log
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if insecure, mode := SSLMode(rawURL); insecure && !loopback(cfg.Host) {
+		log.Warn("the database connection is not verified TLS: the database password and vault data can be read or changed on the network. Use sslmode=verify-full",
+			"sslmode", mode, "host", cfg.Host)
 	}
 	d := sql.OpenDB(&pgConnector{inner: stdlib.GetConnector(*cfg)})
 	if o.MaxOpenConns > 0 {
@@ -155,13 +228,43 @@ func waitForPostgres(ctx context.Context, d *sql.DB, timeout time.Duration, log 
 	}
 }
 
+// loopback reports whether host is this machine (a plaintext connection
+// to it does not cross a network).
+func loopback(host string) bool {
+	if host == "localhost" || strings.HasPrefix(host, "/") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// retryableConnectError reports whether a failed connection attempt may
+// succeed later without a configuration change (the server is starting or
+// unreachable). Authentication (class 28), an unknown database (3D000),
+// invalid parameters or settings (classes 22 and 42) and TLS certificate
+// errors end the wait at once.
 func retryableConnectError(err error) bool {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
-		// 28: invalid authorization (password, role, pg_hba); 3D000: unknown database.
-		return !strings.HasPrefix(pe.Code, "28") && pe.Code != "3D000"
+		for _, c := range []string{"28", "22", "42"} {
+			if strings.HasPrefix(pe.Code, c) {
+				return false
+			}
+		}
+		return pe.Code != "3D000"
 	}
-	return true
+	var (
+		unknownAuthority x509.UnknownAuthorityError
+		hostname         x509.HostnameError
+		invalid          x509.CertificateInvalidError
+		verify           *tls.CertificateVerificationError
+	)
+	if errors.As(err, &unknownAuthority) || errors.As(err, &hostname) || errors.As(err, &invalid) || errors.As(err, &verify) {
+		return false
+	}
+	// pgx reports a server that refuses TLS (sslmode=require or stronger
+	// against a server without TLS) as a plain error.
+	return !strings.Contains(err.Error(), "server refused TLS connection")
 }
 
 // IsUniqueViolation reports whether err is a PostgreSQL unique or primary
@@ -230,7 +333,22 @@ func (c *pgConn) Begin() (driver.Tx, error) {
 
 // BeginTx starts a transaction that holds the writer lock (unless it is
 // read-only), like SQLite's BEGIN IMMEDIATE.
+//
+// The isolation level is always READ COMMITTED, named on the BEGIN so no
+// session default (URL, ALTER ROLE/DATABASE, PGOPTIONS) can change it.
+// Under REPEATABLE READ or SERIALIZABLE the lock statement would fix the
+// transaction's snapshot before the lock is granted, and every read after
+// it would miss what the previous writer committed: quotas, owner counts
+// and stamp checks would decide on stale data. Under READ COMMITTED each
+// statement after the lock sees every earlier commit.
 func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	switch sql.IsolationLevel(opts.Isolation) {
+	case sql.LevelDefault, sql.LevelReadCommitted:
+		opts.Isolation = driver.IsolationLevel(sql.LevelReadCommitted)
+	default:
+		return nil, fmt.Errorf("db: isolation level %v is not supported on PostgreSQL (the writer lock needs READ COMMITTED)",
+			sql.IsolationLevel(opts.Isolation))
+	}
 	tx, err := c.inner.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -260,8 +378,26 @@ func (t *pgTx) Rollback() error {
 	return t.inner.Rollback()
 }
 
-// CheckNamedValue sends booleans as integers; pgx takes everything else as is.
+// ErrUnstorableText is returned for a string argument PostgreSQL text cannot
+// hold (a NUL character or invalid UTF-8). The HTTP layer refuses such
+// input first (httpx.DecodeJSON, DecodeForm); this is the backstop for
+// anything else (headers, multipart fields), and httpx.WriteError answers
+// it with 400 instead of 500.
+var ErrUnstorableText = errors.New("db: text with a NUL character or invalid UTF-8")
+
+// CheckNamedValue sends booleans as integers and refuses unstorable text;
+// pgx takes everything else as is.
 func (c *pgConn) CheckNamedValue(nv *driver.NamedValue) error {
+	switch s := nv.Value.(type) {
+	case string:
+		if !storable(s) {
+			return ErrUnstorableText
+		}
+	case *string:
+		if s != nil && !storable(*s) {
+			return ErrUnstorableText
+		}
+	}
 	v := nv.Value
 	if vr, ok := v.(driver.Valuer); ok {
 		if x, err := vr.Value(); err == nil {
@@ -282,6 +418,8 @@ func (c *pgConn) CheckNamedValue(nv *driver.NamedValue) error {
 	}
 	return nil
 }
+
+func storable(s string) bool { return strings.IndexByte(s, 0) < 0 && utf8.ValidString(s) }
 
 func boolInt(b bool) int64 {
 	if b {
@@ -339,18 +477,40 @@ func (c *pgConn) locked(ctx context.Context, fn func() error) error {
 	return tx.Commit()
 }
 
-// isWrite reports whether a statement changes data (its first keyword).
+// isWrite reports whether a statement may change data, judged by its first
+// keyword after comments. It fails closed: only SELECT, SHOW, VALUES and
+// TABLE count as reads, so a data-modifying WITH, an EXPLAIN ANALYZE or
+// anything unknown takes the writer lock.
 func isWrite(q string) bool {
-	q = strings.TrimLeft(q, " \t\r\n(")
-	end := strings.IndexAny(q, " \t\r\n(")
+	for {
+		q = strings.TrimLeft(q, " \t\r\n(")
+		switch {
+		case strings.HasPrefix(q, "--"):
+			i := strings.IndexByte(q, '\n')
+			if i < 0 {
+				return true // only a comment: let the server decide, under the lock
+			}
+			q = q[i+1:]
+			continue
+		case strings.HasPrefix(q, "/*"):
+			i := strings.Index(q, "*/")
+			if i < 0 {
+				return true
+			}
+			q = q[i+2:]
+			continue
+		}
+		break
+	}
+	end := strings.IndexAny(q, " \t\r\n(;")
 	if end < 0 {
 		end = len(q)
 	}
 	switch strings.ToUpper(q[:end]) {
-	case "INSERT", "UPDATE", "DELETE", "MERGE":
-		return true
+	case "SELECT", "SHOW", "VALUES", "TABLE":
+		return false
 	}
-	return false
+	return true
 }
 
 type bufferedRows struct {

@@ -17,6 +17,11 @@ import "github.com/JanWelker/wardend/internal/db"
 //     comparing and ordering them as text is comparing them as times on both
 //     (text columns use byte order on PostgreSQL, COLLATE "C"). Arithmetic on
 //     times goes through instant/instantPlusDays below.
+//   - No quota, limit or access decision reads client-supplied JSON in SQL:
+//     parsers differ between the databases (PostgreSQL's jsonb refuses
+//     \u0000, SQLite's json_valid accepts it), and a value that does not
+//     parse must not stop counting. Keep what a decision needs in a column
+//     the server writes (sends.file_size, attachments.file_size).
 //   - A failed statement aborts a PostgreSQL transaction: inside Tx, return
 //     the error. Expected duplicates use ON CONFLICT instead of catching the
 //     error and carrying on.

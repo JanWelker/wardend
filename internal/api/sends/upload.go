@@ -83,6 +83,7 @@ func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
 	if s.Data, err = fileData(req.File, fileID, length, false); err != nil {
 		return err
 	}
+	s.FileSize, s.FilePending = length, true
 	// Quota check and insert in one transaction, so parallel creations
 	// cannot both fit into the last bytes.
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
@@ -202,7 +203,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	if meta.ID == "" || meta.ID != fileID {
 		return httpx.BadRequest("Send file does not match send data.")
 	}
-	if _, err := h.d.Files.Size(storage.Sends, filePath(s.ID, meta.ID)); err == nil || meta.Validated {
+	if _, err := h.d.Files.Size(storage.Sends, filePath(s.ID, meta.ID)); err == nil || meta.Validated || !s.FilePending {
 		return httpx.BadRequest("File has already been uploaded.")
 	}
 
@@ -211,9 +212,9 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	// (no upward leeway), so announcing 1 byte and uploading 1 MiB cannot
 	// slip past it; without a quota upstream's +-1 MiB tolerance applies.
 	quota := h.d.Config.UserSendLimit > 0
-	maxSize := meta.Size + fileSizeLeeway
+	maxSize := s.FileSize + fileSizeLeeway
 	if quota {
-		maxSize = meta.Size
+		maxSize = s.FileSize
 	}
 	limit := min(maxSize, h.d.Config.MaxSendFileSize)
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
@@ -226,7 +227,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	n, err := h.streamPart(ctx, part, s.ID, meta.ID, limit)
-	if err == nil && (n < 1 || n < meta.Size-fileSizeLeeway || n > maxSize) {
+	if err == nil && (n < 1 || n < s.FileSize-fileSizeLeeway || n > maxSize) {
 		err = httpx.BadRequest("Send file size does not match.")
 	}
 	if err != nil {
@@ -250,11 +251,11 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			if used-meta.Size+n > q {
+			if used-s.FileSize+n > q {
 				return errQuotaExceeded
 			}
 		}
-		return tx.SetSendData(ctx, s.ID, s.UserID, data, h.d.Now())
+		return tx.SetSendFile(ctx, s.ID, s.UserID, data, n, false, h.d.Now())
 	})
 	if errors.Is(err, errQuotaExceeded) {
 		_ = h.removeSend(ctx, s, deviceID(ctx))
@@ -326,6 +327,7 @@ func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error
 		cleanup()
 		return err
 	}
+	s.FileSize, s.FilePending = n, false
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		limit, err := h.uploadLimit(ctx, tx, u.ID)
 		if err != nil {

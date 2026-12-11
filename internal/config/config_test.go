@@ -46,6 +46,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"sqlite by default", c.DatabaseURL == ""},
 		{"pool", c.DatabaseMaxOpenConns == 10 && c.DatabaseMaxIdleConns == 5 && c.DatabaseConnMaxLifetime == 30*time.Minute},
 		{"startup timeout", c.DatabaseStartupTimeout == 2*time.Minute},
+		{"ignore sqlite off", !c.DatabaseIgnoreSQLite},
 	}
 	for _, tc := range checks {
 		if !tc.ok {
@@ -173,6 +174,7 @@ func TestLoadAccepts(t *testing.T) {
 		{"postgres url", []string{"WARDEND_DATABASE_URL", "postgres://app:pw@db.example.com/app"}},
 		{"pool settings", []string{"WARDEND_DATABASE_MAX_OPEN_CONNS", "20", "WARDEND_DATABASE_MAX_IDLE_CONNS", "20",
 			"WARDEND_DATABASE_CONN_MAX_LIFETIME", "0s", "WARDEND_DATABASE_STARTUP_TIMEOUT", "0s"}},
+		{"ignore sqlite", []string{"WARDEND_DATABASE_IGNORE_SQLITE", "true"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

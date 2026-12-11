@@ -362,6 +362,10 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 		(*f)(u.ID)
 	}
 	now := h.d.Now()
+	// The server-side password hash (hundreds of thousands of PBKDF2
+	// rounds) is computed before the transaction: it holds the writer lock.
+	pw := &model.User{PasswordIterations: u.PasswordIterations}
+	accounts.SetPassword(h.d.Config, pw, mp.MasterKeyAuthenticationHash)
 	err = s.Tx(ctx, func(tx *store.Store) error {
 		// The listings above were read outside this transaction. Read them
 		// again under its write lock and refuse unless the user still has
@@ -424,7 +428,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		u.PasswordHint = hint
-		accounts.SetPassword(h.d.Config, u, mp.MasterKeyAuthenticationHash)
+		u.APIKey, u.Salt, u.PasswordIterations, u.PasswordHash = nil, pw.Salt, pw.PasswordIterations, pw.PasswordHash
 		u.AKey = mp.MasterKeyEncryptedUserKey
 		u.KeyID = req.NewUserKeyID
 		u.V2UpgradeToken = nil

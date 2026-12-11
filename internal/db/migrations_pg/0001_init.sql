@@ -348,45 +348,6 @@ CREATE INDEX idx_sends_user ON sends (user_uuid);
 
 CREATE INDEX idx_sends_deletion ON sends (deletion_date);
 
--- SQLite reads fields of a Send's data with json_valid/json_extract. These
--- functions give store.SendFileBytes and store.ListSendsToPurge the same
--- answers; data that is not valid JSON is skipped, as json_valid skips it.
-
--- send_data_field is field key of data, NULL when data is not valid JSON.
-CREATE FUNCTION send_data_field(data text, key text) RETURNS jsonb
-LANGUAGE plpgsql IMMUTABLE AS $$
-BEGIN
-    RETURN data::jsonb -> key;
-EXCEPTION WHEN others THEN
-    RETURN NULL;
-END
-$$;
-
--- send_file_size is CAST(json_extract(data,'$.size') AS INTEGER).
-CREATE FUNCTION send_file_size(data text) RETURNS bigint
-LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE
-    v jsonb := send_data_field(data, 'size');
-BEGIN
-    CASE jsonb_typeof(v)
-        WHEN 'number' THEN RETURN trunc(v::numeric)::bigint;
-        WHEN 'string' THEN RETURN COALESCE(substring(v #>> '{}' from '^\s*([+-]?[0-9]+)')::bigint, 0);
-        WHEN 'boolean' THEN RETURN CASE WHEN v::boolean THEN 1 ELSE 0 END;
-        ELSE RETURN NULL;
-    END CASE;
-END
-$$;
-
--- send_upload_pending is json_valid(data) AND json_extract(data,'$.validated')=0.
-CREATE FUNCTION send_upload_pending(data text) RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE AS $$
-DECLARE
-    v jsonb := send_data_field(data, 'validated');
-BEGIN
-    RETURN v = 'false'::jsonb OR (jsonb_typeof(v) = 'number' AND v::numeric = 0);
-END
-$$;
-
 CREATE TABLE sends_otp (
     send_uuid       TEXT COLLATE "C" NOT NULL REFERENCES sends (uuid) ON DELETE CASCADE,
     email           TEXT COLLATE nocase NOT NULL,

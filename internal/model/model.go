@@ -377,6 +377,11 @@ type Send struct {
 	DeletionDate   time.Time
 	Disabled       bool
 	HideEmail      *bool
+	// FileSize and FilePending describe a file Send's file (0 and false for
+	// a text Send). Only the server sets them; the quota and the purge job
+	// read them, never the client-influenced Data.
+	FileSize    int64
+	FilePending bool
 }
 
 // SendOTP is a row of sends_otp.

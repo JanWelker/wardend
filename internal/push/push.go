@@ -276,7 +276,8 @@ func date(t time.Time) string { return store.FormatTime(t) }
 func (p *Pusher) hasPushDevice(ctx context.Context, userID string) bool {
 	ok, err := p.st.UserHasPushDevice(ctx, userID)
 	if err != nil {
-		p.log.Debug("push: checking push devices", "err", err)
+		// Warn, not Debug: a failing query here once silently disabled all push.
+		p.log.Warn("push: checking push devices", "err", err)
 		return false
 	}
 	return ok

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -87,6 +88,37 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+// SQLiteAccounts returns the number of accounts in the SQLite database at
+// path, read-only: 0 when the file does not exist or has no users table yet.
+// It never creates or migrates anything.
+func SQLiteAccounts(ctx context.Context, path string) (int, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(10000)")
+	d, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
+	if err != nil {
+		return 0, err
+	}
+	defer d.Close()
+	var tables int
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='users'`).Scan(&tables); err != nil {
+		return 0, fmt.Errorf("read sqlite %s: %w", path, err)
+	}
+	if tables == 0 {
+		return 0, nil
+	}
+	var n int
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("read sqlite %s: %w", path, err)
+	}
+	return n, nil
 }
 
 // Migration is one embedded SQL file.
@@ -216,6 +248,13 @@ func applyOne(ctx context.Context, d *sql.DB, m Migration) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after a successful Commit
+	if DialectOf(d) == Postgres {
+		// A migration may rewrite a large table; statement_timeout
+		// (sessionDefaults) is for request work.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
+			return err
+		}
+	}
 	// Another process may have applied it since appliedVersions (several
 	// instances starting together); the transaction holds the write lock now.
 	var done int

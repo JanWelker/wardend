@@ -216,6 +216,29 @@ func (s *Store) ClearDeviceKeys(ctx context.Context, userID string, ids []string
 	return nil
 }
 
+// RemoveDevice deletes a device of the user together with the login-with-device
+// requests it made that were not consumed yet, in one transaction. Deleting the
+// row ends its sessions at once (access tokens are checked against it on every
+// request, the refresh token and remember token are stored in it). It returns
+// the push id the device was registered under at the relay, if any.
+func (s *Store) RemoveDevice(ctx context.Context, id, userID string) (pushID string, err error) {
+	err = s.Tx(ctx, func(tx *Store) error {
+		var push *string
+		if err := tx.q.QueryRowContext(ctx, `SELECT push_uuid FROM devices WHERE uuid=? AND user_uuid=?`, id, userID).Scan(&push); err != nil {
+			return notFound(err)
+		}
+		if push != nil {
+			pushID = *push
+		}
+		if _, err := tx.exec(ctx, `DELETE FROM auth_requests WHERE user_uuid=? AND request_device_identifier=? AND authentication_date IS NULL`,
+			userID, id); err != nil {
+			return fmt.Errorf("delete auth requests of device: %w", err)
+		}
+		return tx.DeleteDevice(ctx, id, userID)
+	})
+	return pushID, err
+}
+
 // DeleteDevice removes a device of the user.
 func (s *Store) DeleteDevice(ctx context.Context, id, userID string) error {
 	n, err := s.exec(ctx, `DELETE FROM devices WHERE uuid=? AND user_uuid=?`, id, userID)

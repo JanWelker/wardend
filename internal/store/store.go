@@ -7,6 +7,8 @@
 //   - methods taking ctx first, using s.q (works inside and outside a
 //     transaction), parameterised SQL only ("?" placeholders, never string
 //     concatenation of request data),
+//   - SQL that SQLite and PostgreSQL both run unchanged (see dialect.go for
+//     the few places where they differ),
 //   - Get* methods return ErrNotFound when no row matches,
 //   - timestamps written with tv/ntv and read with ts/nts.
 //
@@ -20,6 +22,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/JanWelker/wardend/internal/db"
 )
 
 // ErrNotFound is returned by Get methods when no row matches.
@@ -40,20 +44,27 @@ type querier interface {
 // Store wraps the database. A Store obtained inside Tx runs every query in
 // that transaction.
 type Store struct {
-	db   *sql.DB
-	q    querier
-	inTx bool
+	db      *sql.DB
+	q       querier
+	inTx    bool
+	dialect db.Dialect
 }
 
-// New returns a Store over db.
-func New(db *sql.DB) *Store { return &Store{db: db, q: db} }
+// New returns a Store over d, a database opened by db.Open or db.OpenPostgres.
+func New(d *sql.DB) *Store { return &Store{db: d, q: d, dialect: db.DialectOf(d)} }
+
+// Dialect returns the database the store runs on.
+func (s *Store) Dialect() db.Dialect { return s.dialect }
 
 // DB returns the underlying database handle.
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Tx runs fn in a transaction (BEGIN IMMEDIATE). The transaction commits when
-// fn returns nil and rolls back otherwise. Nested calls reuse the outer
-// transaction.
+// Tx runs fn in a transaction that holds the database's write lock from the
+// start (SQLite: BEGIN IMMEDIATE; PostgreSQL: the writer lock of
+// db.OpenPostgres), so what fn reads cannot change before it commits. The
+// transaction commits when fn returns nil and rolls back otherwise. Nested
+// calls reuse the outer transaction. On PostgreSQL a failed statement ends
+// the transaction: return its error, never carry on after it.
 func (s *Store) Tx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.inTx {
 		return fn(s)
@@ -63,7 +74,7 @@ func (s *Store) Tx(ctx context.Context, fn func(tx *Store) error) error {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit; the error of a rollback after a failure is not actionable
-	if err := fn(&Store{db: s.db, q: tx, inTx: true}); err != nil {
+	if err := fn(&Store{db: s.db, q: tx, inTx: true, dialect: s.dialect}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -86,6 +97,9 @@ func (s *Store) exec(ctx context.Context, query string, args ...any) (int64, err
 }
 
 func isUniqueViolation(err error) bool {
+	if db.IsUniqueViolation(err) {
+		return true
+	}
 	// modernc reports "constraint failed: UNIQUE constraint failed: ..." (code 2067)
 	// or a PRIMARY KEY violation (code 1555).
 	msg := err.Error()

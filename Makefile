@@ -53,7 +53,7 @@ lint: ## golangci-lint
 
 .PHONY: test
 test: ## Unit tests with race detector, shuffled, with coverage
-	go test -race -shuffle=on -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+	go test -race -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
 	go tool cover -func=coverage.out | tail -n 1
 
 .PHONY: fuzz

@@ -19,7 +19,9 @@ const emergencyStampSQL = `(SELECT u.security_stamp FROM users u WHERE u.uuid=em
 // emergencyArmedSQL holds when the cooling-off of the row ended before the
 // cutoff (now minus the minimum delay) bound as its one argument. Rows
 // without armed_at (never confirmed) are not held back by it.
-const emergencyArmedSQL = `(armed_at IS NULL OR julianday(armed_at) <= julianday(?))`
+func (s *Store) emergencyArmedSQL() string {
+	return `(armed_at IS NULL OR ` + s.instant("armed_at") + ` <= ` + s.instant("?") + `)`
+}
 
 // emergencyStampOKSQL holds when the grantor did not rotate the security
 // stamp since the row's last step forward.
@@ -104,7 +106,7 @@ func (s *Store) InitiateEmergencyRecovery(ctx context.Context, id, granteeID str
 	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=3, recovery_initiated_at=?,
 		last_notification_at=?, updated_at=?, grantor_stamp=`+emergencyStampSQL+`
 		WHERE uuid=? AND grantee_uuid=? AND status=2
-		AND wait_time_days BETWEEN ? AND ? AND (`+emergencyArmedSQL+` OR `+emergencyStampOKSQL+`)`,
+		AND wait_time_days BETWEEN ? AND ? AND (`+s.emergencyArmedSQL()+` OR `+emergencyStampOKSQL+`)`,
 		tv(now), tv(now), tv(now), id, granteeID, minWait, maxWait, tv(cutoff))
 }
 
@@ -112,7 +114,7 @@ func (s *Store) InitiateEmergencyRecovery(ctx context.Context, id, granteeID str
 // once the cooling-off ended (armed at or before cutoff).
 func (s *Store) ApproveEmergencyRecovery(ctx context.Context, id, grantorID string, cutoff, now time.Time) (*model.EmergencyAccess, error) {
 	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=4, updated_at=?, grantor_stamp=`+emergencyStampSQL+`
-		WHERE uuid=? AND grantor_uuid=? AND status=3 AND grantee_uuid IS NOT NULL AND `+emergencyArmedSQL,
+		WHERE uuid=? AND grantor_uuid=? AND status=3 AND grantee_uuid IS NOT NULL AND `+s.emergencyArmedSQL(),
 		tv(now), id, grantorID, tv(cutoff))
 }
 
@@ -128,15 +130,16 @@ func (s *Store) RejectEmergencyRecovery(ctx context.Context, id, grantorID strin
 // deadline is evaluated in SQL against the current row, and the access type,
 // wait time and grantee the job looked at must still match, so a request that
 // was rejected and initiated again, or downgraded meanwhile, is left alone.
-// Timestamps are fixed-width UTC text (TimeFormat), which julianday parses.
+// Timestamps are fixed-width UTC text (TimeFormat), which julianday (and
+// PostgreSQL's timestamptz) parses.
 // The cooling-off must have ended (armed at or before cutoff) and the grantor
 // must not have rotated the security stamp since the request was initiated.
 func (s *Store) ApproveEmergencyTimedOut(ctx context.Context, id, granteeID string, typ, waitDays int, cutoff, now time.Time) (*model.EmergencyAccess, error) {
 	return s.emergencyTransition(ctx, `UPDATE emergency_access SET status=4, updated_at=?
 		WHERE uuid=? AND status=3 AND grantee_uuid=? AND atype=? AND wait_time_days=?
-		AND julianday(recovery_initiated_at) IS NOT NULL
-		AND julianday(recovery_initiated_at) + wait_time_days <= julianday(?)
-		AND `+emergencyArmedSQL+` AND `+emergencyStampOKSQL,
+		AND `+s.instant("recovery_initiated_at")+` IS NOT NULL
+		AND `+s.instantPlusDays("recovery_initiated_at", "wait_time_days")+` <= `+s.instant("?")+`
+		AND `+s.emergencyArmedSQL()+` AND `+emergencyStampOKSQL,
 		tv(now), id, granteeID, typ, waitDays, tv(now), tv(cutoff))
 }
 
@@ -146,7 +149,7 @@ func (s *Store) ApproveEmergencyTimedOut(ctx context.Context, id, granteeID stri
 // or takeover and again inside the takeover transaction.
 func (s *Store) GetEmergencyApprovedGrant(ctx context.Context, id, granteeID string, approved, typ int, cutoff time.Time) (*model.EmergencyAccess, error) {
 	return scanEmergency(s.q.QueryRowContext(ctx, `SELECT `+emergencyCols+` FROM emergency_access
-		WHERE uuid=? AND grantee_uuid=? AND status=? AND atype=? AND `+emergencyArmedSQL+` AND `+emergencyStampOKSQL,
+		WHERE uuid=? AND grantee_uuid=? AND status=? AND atype=? AND `+s.emergencyArmedSQL()+` AND `+emergencyStampOKSQL,
 		id, granteeID, approved, typ, tv(cutoff)))
 }
 
@@ -172,7 +175,7 @@ func (s *Store) SweepEmergencyStampChanges(ctx context.Context, cutoff, now time
 	unconfirmed, err = collect(ctx, s, scanEmergency, `UPDATE emergency_access SET status=1, key_encrypted=NULL,
 		armed_at=NULL, grantor_stamp=NULL, recovery_initiated_at=NULL, last_notification_at=NULL, updated_at=?
 		WHERE status IN (2,3,4) AND grantor_stamp IS NOT NULL AND grantor_stamp <> `+emergencyStampSQL+`
-		AND armed_at IS NOT NULL AND julianday(armed_at) > julianday(?)
+		AND armed_at IS NOT NULL AND `+s.instant("armed_at")+` > `+s.instant("?")+`
 		RETURNING `+emergencyCols, tv(now), tv(cutoff))
 	if err != nil {
 		return nil, nil, fmt.Errorf("undo emergency confirmations: %w", err)

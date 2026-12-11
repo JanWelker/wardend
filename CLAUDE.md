@@ -1,7 +1,7 @@
 # wardend
 
-A Bitwarden-compatible server written in Go: one static binary, SQLite storage, runs in a
-`FROM scratch` container. It is a port of the API surface of
+A Bitwarden-compatible server written in Go: one static binary, SQLite (default) or PostgreSQL
+storage, runs in a `FROM scratch` container. It is a port of the API surface of
 [bitwarden/server](https://github.com/bitwarden/server), using
 [vaultwarden](https://github.com/dani-garcia/vaultwarden) (Rust) as the reference for which
 endpoints a self-hosted server needs and how official clients expect them to behave.
@@ -18,6 +18,7 @@ go build ./...                       # must stay CGO-free: CGO_ENABLED=0
 go vet ./...
 go test -race ./...                  # -race needs CGO; plain `go test ./...` otherwise
 go test -run TestName ./internal/api/vault/
+WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...  # same suite on PostgreSQL
 go test -fuzz FuzzName -fuzztime 20s ./internal/...
 go run ./cmd/wardend                 # config from WARDEND_* env vars
 make check                           # the PR gate without Docker: fmt vet lint test vuln
@@ -44,7 +45,8 @@ locally without `-race` and failed in CI.
   `oci://ghcr.io/janwelker/charts/wardend` signed with cosign; `Chart.yaml` keeps placeholder versions and
   the job sets version, appVersion and the image digest; `image.tag` in `values.yaml` stays empty (a pinned digest there renders an invalid image reference). `charts/` is not a shipped path, so a chart-only
   change releases with the next shipped change. Chart tools are pinned like the other CI tools
-  (`HELM_VERSION` and friends under `# renovate:` comments); the kind node image and kubectl stay on 1.29.
+  (`HELM_VERSION` and friends under `# renovate:` comments); the kind node image and kubectl stay on 1.29
+  (the CloudNativePG run of chart-e2e has its own pins, `KIND_NODE_IMAGE_CNPG`, on a minor the operator supports).
 - Pull requests that are each green can break `main` together (duplicate test helpers, tests that rely on behaviour another PR tightened). Update a branch from `main` before it merges.
 - `.github/bw-cli/` pins the official CLI the e2e job drives. `dependency-review` fails on
   advisories in its transitive dependencies; fix them with `overrides` in that `package.json`
@@ -57,8 +59,11 @@ cmd/wardend/            main: load config, run server + jobs, graceful shutdown;
 internal/config/        WARDEND_* env parsing (config.Reader, *_FILE secrets) and validation; fails closed
 internal/clock/         Clock interface; clock.Fake for tests
 internal/crypto/        CSPRNG tokens, PBKDF2 hashing of the client hash, SHA-256 token hashing, keyed HMAC for short codes, Argon2id PHC verify
-internal/db/            SQLite open (modernc.org/sqlite, WAL, foreign_keys=ON, BEGIN IMMEDIATE), embedded migrations
-internal/db/migrations/ NNNN_name.sql; 0001_init.sql holds the complete schema for every module
+internal/db/            open SQLite (modernc.org/sqlite, WAL, foreign_keys=ON, BEGIN IMMEDIATE) or PostgreSQL (pgx behind a
+                        driver wrapper: "?" rewrite, bools as 0/1, one writer at a time), embedded migrations per dialect
+internal/db/migrations/ SQLite NNNN_name.sql; 0001_init.sql holds the complete schema for every module
+internal/db/migrations_pg/ the PostgreSQL twin of every file, same version and name
+internal/db/dbtest/     test database of the dialect under test (temp SQLite, or a fresh PostgreSQL schema per test)
 internal/model/         plain structs for every table, device types, membership constants
 internal/store/         *store.Store and one file per entity (users.go, devices.go, org_api_key.go, ...)
 internal/auth/          RS256 JWTs (one Kind per purpose), access/refresh tokens, Require middleware, auth.User(ctx)
@@ -149,7 +154,9 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 - A module only edits its own package, its own `internal/store/<entity>.go` files and its own
   new migration files. Shared packages change only when the change is needed by everyone.
 - Every module has table-driven unit tests plus HTTP-level tests through `internal/testutil`
-  against a real SQLite database in a temp dir. No mocks of the store.
+  against a real database (SQLite in a temp dir; PostgreSQL with `WARDEND_TEST_DATABASE_URL`).
+  No mocks of the store. A test that opens a database directly uses `dbtest.Open`. CI runs the
+  suite on SQLite and on PostgreSQL (oldest and newest supported major).
 - Wrap errors with `%w` and context; handlers return errors to a central writer in `httpx`.
 - Comments explain why, and note where behaviour deliberately differs from upstream; a new
   difference also gets a row in `docs/differences.md`.
@@ -178,8 +185,24 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   `users.go`: column const, `scanX`, `s.q` for queries, `ts/nts` to scan and `tv/ntv` to write
   times, `ErrNotFound`/`ErrConflict`. Multi-statement changes go through `d.Store.Tx`. After
   changing a user's vault data call `Store.TouchUser` (the revision date clients poll).
+- **Portable SQL.** One query text for SQLite and PostgreSQL (rules in `internal/store/dialect.go`):
+  `?` placeholders, `ON CONFLICT`, `RETURNING`, RFC 3339 text times compared as text. Never
+  `INSERT OR`, `julianday`/`strftime`, `json_*`, `IS ?`, `rowid`, `PRAGMA`. Time arithmetic goes
+  through `s.instant`/`s.instantPlusDays`; genuinely different SQL branches on `s.dialect`.
+  Scan boolean expressions (`EXISTS`) into `bool`, not `int`. A quota, limit or access decision never
+  parses client-supplied JSON in SQL: keep the value in a column the server writes (`sends.file_size`). On PostgreSQL a failed statement
+  aborts the transaction: inside `Tx` return the error, never continue after it.
+- **Writer lock.** `Store.Tx` and every write outside a transaction hold the one write lock
+  (SQLite `BEGIN IMMEDIATE`; PostgreSQL an advisory lock taken by the driver wrapper in
+  `internal/db/postgres.go`). The read-then-write rules above depend on it; do not open
+  transactions or prepared statements around `Store`, and do not take row locks or change the
+  isolation level instead.
 - **Migrations.** All tables already exist in `0001_init.sql`. New files only, never edit merged
-  ones. Reserved ranges: core 0002-0099, vault 0100-0199, sends 0200-0299, orgs 0300-0399,
+  ones. Every migration exists twice with the same `NNNN_name.sql`: `migrations/` (SQLite) and
+  `migrations_pg/` (PostgreSQL: `TEXT COLLATE "C"`, `TEXT COLLATE nocase` for case-insensitive
+  emails, `BIGINT` for `INTEGER`, `BYTEA` for `BLOB`). `TestMigrationSetsMatch` and, with
+  PostgreSQL, `TestSchemasEquivalent` (tables, columns, nullability, unique keys, indexes,
+  foreign keys) fail when they drift. Reserved ranges: core 0002-0099, vault 0100-0199, sends 0200-0299, orgs 0300-0399,
   twofactor 0400-0499, emergency 0500-0599, admin 0600-0699, icons 0700-0799, web 0800-0899,
   notify 0900-0999, mail 1000-1099. Any missing version is applied, in order, at startup.
 - **Tokens.** `d.Auth.Sign(auth.KindX, claims, ttl)` / `d.Auth.Verify(auth.KindX, tok, claims)`

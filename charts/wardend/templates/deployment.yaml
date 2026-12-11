@@ -9,7 +9,9 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  # One pod on the database, always: SQLite in a ReadWriteOnce volume.
+  # One pod, always: the data directory is a ReadWriteOnce volume (SQLite and,
+  # with PostgreSQL, keys and files), and the websocket hub and rate limiters
+  # live in memory.
   replicas: 1
   revisionHistoryLimit: 2
   # Recreate: a rolling update would run two pods on one database.
@@ -86,6 +88,11 @@ spec:
               mountPath: {{ .Values.secrets.mountPath }}
               readOnly: true
             {{- end }}
+            {{- if include "wardend.pgMode" . }}
+            - name: database
+              mountPath: {{ include "wardend.databaseDir" . }}
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -115,6 +122,25 @@ spec:
               - key: {{ .key }}
                 path: {{ .key }}
               {{- end }}
+              {{- end }}
+        {{- end }}
+        {{- if include "wardend.pgMode" . }}
+        # The connection URI (and the CA) of the database, in one directory.
+        - name: database
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ if eq (include "wardend.pgMode" .) "external" }}{{ .Values.postgres.external.existingSecret }}{{ else }}{{ include "wardend.cnpgName" . }}-app{{ end }}
+                  items:
+                    - key: {{ if eq (include "wardend.pgMode" .) "external" }}{{ .Values.postgres.external.key }}{{ else }}uri{{ end }}
+                      path: uri
+              {{- with (include "wardend.databaseCA" . | default "{}" | fromJson) }}
+              - {{ .kind }}:
+                  name: {{ .name }}
+                  items:
+                    - key: {{ .key }}
+                      path: ca.crt
               {{- end }}
         {{- end }}
         {{- with .Values.extraVolumes }}

@@ -53,6 +53,25 @@ env:
   KUBECTL_VERSION: v1.29.15
   # renovate-kind-node: depName=kindest/node
   KIND_NODE_IMAGE: kindest/node:v1.29.14@sha256:8703bd94ee24e51b778d5556ae310c6c0fa67d761fae6379c8e0bb480e6fea29
+  # The CloudNativePG variant of chart-e2e. The operator supports only recent
+  # Kubernetes minors, so that variant runs on its own node image and kubectl;
+  # renovate.json keeps both on their minor.
+  # renovate-kind-node-cnpg: depName=kindest/node
+  KIND_NODE_IMAGE_CNPG: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+  # renovate: datasource=github-releases depName=kubernetes/kubernetes
+  KUBECTL_VERSION_CNPG: v1.35.8
+  # renovate: datasource=github-releases depName=cloudnative-pg/cloudnative-pg extractVersion=^v(?<version>.+)$
+  CNPG_VERSION: 1.30.3
+  # SHA-256 of that release's cnpg-<version>.yaml (scripts/chart/e2e.sh checks
+  # it). A version bump fails chart-e2e until this is updated with it.
+  CNPG_MANIFEST_SHA256: 31b9ff24a7e69de6d2742ffc7f3bfb0363da0a98f5f1495bc625a2ee48177251
+  # PostgreSQL for test-postgres and e2e-postgres: the newest major and the
+  # oldest supported one (docs/configuration.md). Debian images (built with
+  # ICU, which the schema needs). renovate.json keeps the oldest on its major.
+  # renovate-postgres: depName=postgres
+  POSTGRES_NEWEST_IMAGE: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+  # renovate-postgres: depName=postgres
+  POSTGRES_OLDEST_IMAGE: postgres:15.20@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
 
 jobs:
   # gofmt and go vet.
@@ -108,6 +127,49 @@ jobs:
           name: coverage
           path: coverage.out
           retention-days: 14
+
+  # The same suite (race detector, shuffled) against PostgreSQL, newest and
+  # oldest supported major. Every test gets its own schema in one database
+  # (internal/db/dbtest). fsync is off: the database is thrown away.
+  test-postgres:
+    name: test-postgres (${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [newest, oldest]
+    env:
+      PG_WHICH: ${{ matrix.postgres }}
+      # A throwaway database in the job: not a secret.
+      WARDEND_TEST_DATABASE_URL: postgres://wardend:test-only-not-a-secret@127.0.0.1:5432/wardend?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start PostgreSQL
+        run: |
+          image="$POSTGRES_NEWEST_IMAGE"
+          [ "$PG_WHICH" = newest ] || image="$POSTGRES_OLDEST_IMAGE"
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=wardend -e POSTGRES_PASSWORD=test-only-not-a-secret -e POSTGRES_DB=wardend \
+            "$image" -c max_connections=400 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          for _ in $(seq 1 60); do
+            if docker exec postgres pg_isready -U wardend -d wardend -h 127.0.0.1 >/dev/null 2>&1; then
+              docker exec postgres psql -U wardend -d wardend -tAc 'select version()'
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs postgres >&2
+          exit 1
+      - run: make test
+      - name: PostgreSQL logs
+        if: failure()
+        run: docker logs postgres 2>&1 | tail -n 200
 
   # Short smoke run of every Fuzz* function; long fuzzing is not a PR gate.
   fuzz:
@@ -312,13 +374,20 @@ jobs:
   # Drives the built container with the official Bitwarden CLI. bw refuses
   # plain-http servers, so a Caddy container terminates TLS in front of
   # wardend with a throwaway CA generated in the job. Both containers share a
-  # docker network; only Caddy publishes a port (on loopback).
+  # docker network; only Caddy publishes a port (on loopback). e2e-postgres
+  # runs the same against a PostgreSQL container (newest major) on that network.
   e2e:
+    name: ${{ matrix.db == 'sqlite' && 'e2e' || 'e2e-postgres' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
     env:
       # A throwaway test account on a throwaway container: not a secret.
       BW_PASSWORD: e2e-Passw0rd-not-a-secret
+      E2E_DB: ${{ matrix.db }}
       E2E_EMAIL: e2e@example.invalid
       E2E_URL: https://localhost:8443
     steps:
@@ -388,13 +457,29 @@ jobs:
         run: |
           docker network create wardend-e2e
           docker volume create wardend-e2e-data
+          db_args=()
+          if [ "$E2E_DB" = postgres ]; then
+            # Started after wardend's first connection attempt would be due:
+            # wardend waits for it (WARDEND_DATABASE_STARTUP_TIMEOUT). The
+            # URL comes from a file, as from a Kubernetes Secret.
+            printf '%s' 'postgresql://wardend:e2e-only-not-a-secret@postgres:5432/wardend?sslmode=disable' > "$RUNNER_TEMP/db-uri"
+            chmod 0644 "$RUNNER_TEMP/db-uri"
+            db_args=(-v "$RUNNER_TEMP/db-uri:/run/secrets/db-uri:ro" -e WARDEND_DATABASE_URL_FILE=/run/secrets/db-uri)
+          fi
           docker run -d --name wardend --network wardend-e2e \
             --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --tmpfs /tmp:rw,noexec,nosuid,size=16m \
             -v wardend-e2e-data:/data \
             -e "WARDEND_DOMAIN=${E2E_URL}" \
             -e WARDEND_SIGNUPS_ALLOWED=true \
+            "${db_args[@]}" \
             wardend:e2e
+          if [ "$E2E_DB" = postgres ]; then
+            sleep 3
+            docker run -d --name postgres --network wardend-e2e \
+              -e POSTGRES_USER=wardend -e POSTGRES_PASSWORD=e2e-only-not-a-secret -e POSTGRES_DB=wardend \
+              "$POSTGRES_NEWEST_IMAGE"
+          fi
           # The image HEALTHCHECK runs `wardend healthcheck`; waiting for it
           # to turn healthy tests that subcommand too.
           healthy=false
@@ -467,6 +552,18 @@ jobs:
           bw sync
           test "$(bw get password "$id")" = s3cret
           bw logout
+      - name: Data is in PostgreSQL
+        if: matrix.db == 'postgres'
+        run: |
+          set -euo pipefail
+          n="$(docker exec postgres psql -U wardend -d wardend -tAc "select count(*) from ciphers")"
+          test "$n" -ge 1
+          docker cp wardend:/data "$RUNNER_TEMP/data-copy"
+          ls -la "$RUNNER_TEMP/data-copy"
+          if [ -e "$RUNNER_TEMP/data-copy/db.sqlite3" ]; then
+            echo "a SQLite database was created next to PostgreSQL" >&2
+            exit 1
+          fi
       - name: Container logs
         if: failure()
         run: |
@@ -475,6 +572,9 @@ jobs:
           echo "::endgroup::"
           echo "::group::proxy"
           docker logs proxy || true
+          echo "::endgroup::"
+          echo "::group::postgres"
+          docker logs postgres || true
           echo "::endgroup::"
 
   # The Helm chart: lint, schema, render every ci/*-values.yaml and validate
@@ -521,9 +621,11 @@ jobs:
   # restricted Pod Security Standard, then runs `helm test`, replaces the pod
   # on its volume and enables the admin panel from a Secret.
   # scripts/chart/e2e.sh has the steps.
+  # A second run installs the CloudNativePG operator and the chart with
+  # postgres.cnpg.enabled on its own kind cluster (E2E_VARIANT=cnpg).
   chart-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -560,3 +662,14 @@ jobs:
           kind version
           kubectl version --client
       - run: scripts/chart/e2e.sh wardend:chart-e2e
+      - name: Install kubectl for the CloudNativePG variant
+        run: |
+          bin="$RUNNER_TEMP/bin-cnpg" && mkdir -p "$bin"
+          url="https://dl.k8s.io/release/${KUBECTL_VERSION_CNPG}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubectl-cnpg" "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl-cnpg" | sha256sum -c --strict -
+          install -m 0755 "$RUNNER_TEMP/kubectl-cnpg" "$bin/kubectl"
+      - name: Chart e2e with CloudNativePG
+        run: |
+          PATH="$RUNNER_TEMP/bin-cnpg:$PATH" E2E_VARIANT=cnpg CLUSTER=wardend-e2e-cnpg \
+            KIND_NODE_IMAGE="$KIND_NODE_IMAGE_CNPG" scripts/chart/e2e.sh wardend:chart-e2e

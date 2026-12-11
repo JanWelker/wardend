@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+
+	"github.com/JanWelker/wardend/internal/db"
 )
 
 // Error is an error with a client-facing message and HTTP status. Handlers
@@ -123,6 +125,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 	var he *Error
 	if !errors.As(err, &he) {
 		he = Internal(err)
+	}
+	if he.Status >= 500 && errors.Is(err, db.ErrUnstorableText) {
+		// Client text PostgreSQL cannot hold that got past the decoders
+		// (a header, a multipart field): the client's fault, not ours.
+		he = errUnstorable().WithErr(err)
 	}
 	if log != nil {
 		lvl := slog.LevelDebug

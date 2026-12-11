@@ -114,7 +114,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
-	sqlDB, err := db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
+	sqlDB, err := openDB(ctx, cfg, log)
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +200,69 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		httpx.CORS(httpx.CORSOptions{DomainOrigin: cfg.DomainOrigin}),
 	)
 	return s, nil
+}
+
+// openDB opens PostgreSQL when WARDEND_DATABASE_URL is set and SQLite in the
+// data directory otherwise. The data directory is needed either way: it
+// holds the signing keys, attachments, Sends and icons.
+func openDB(ctx context.Context, cfg *config.Config, log *slog.Logger) (*sql.DB, error) {
+	if cfg.DatabaseURL == "" {
+		return db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
+	}
+	d, err := db.OpenPostgres(ctx, cfg.DatabaseURL, db.PostgresOptions{
+		MaxOpenConns:    cfg.DatabaseMaxOpenConns,
+		MaxIdleConns:    cfg.DatabaseMaxIdleConns,
+		ConnMaxLifetime: cfg.DatabaseConnMaxLifetime,
+		StartupTimeout:  cfg.DatabaseStartupTimeout,
+		Log:             log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAbandonedSQLite(ctx, cfg, d, log); err != nil {
+		d.Close()
+		return nil, err
+	}
+	log.Info("database", "dialect", db.Postgres.String())
+	return d, nil
+}
+
+// checkAbandonedSQLite refuses to start on an empty PostgreSQL database
+// while the data directory still holds a SQLite database with accounts: an
+// install switched to PostgreSQL would otherwise come up as an empty vault,
+// and users who sign up again would start a second, diverging data set.
+// Nothing moves data between the databases.
+func checkAbandonedSQLite(ctx context.Context, cfg *config.Config, d *sql.DB, log *slog.Logger) error {
+	path := filepath.Join(cfg.DataDir, DBFile)
+	n, err := db.SQLiteAccounts(ctx, path)
+	if err != nil {
+		if cfg.DatabaseIgnoreSQLite {
+			return nil
+		}
+		return fmt.Errorf("WARDEND_DATABASE_URL is set, and %s cannot be read to check that it holds no accounts (%w); "+
+			"set WARDEND_DATABASE_IGNORE_SQLITE=true to start with PostgreSQL anyway", DBFile, err)
+	}
+	if n == 0 {
+		return nil
+	}
+	var pg int
+	if err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&pg); err != nil {
+		return fmt.Errorf("count PostgreSQL accounts: %w", err)
+	}
+	switch {
+	case pg > 0:
+		log.Warn("the data directory holds a SQLite database that is not used: wardend runs on PostgreSQL",
+			"file", DBFile, "sqlite_accounts", n)
+	case cfg.DatabaseIgnoreSQLite:
+		log.Warn("starting with an empty PostgreSQL database; the SQLite database in the data directory is not used (WARDEND_DATABASE_IGNORE_SQLITE)",
+			"file", DBFile, "sqlite_accounts", n)
+	default:
+		return fmt.Errorf("WARDEND_DATABASE_URL selects PostgreSQL, which has no accounts, but %s in the data directory has %d: "+
+			"wardend does not move data between databases, and would start as an empty vault. "+
+			"Unset WARDEND_DATABASE_URL to keep using SQLite, or set WARDEND_DATABASE_IGNORE_SQLITE=true to start with the empty PostgreSQL database",
+			DBFile, n)
+	}
+	return nil
 }
 
 // HTTPServer returns an http.Server with the configured limits and timeouts.

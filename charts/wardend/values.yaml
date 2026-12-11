@@ -47,6 +47,9 @@ secrets:
     duoSecretKey: ""
     # -- Key of `WARDEND_YUBICO_SECRET_KEY`.
     yubicoSecretKey: ""
+    # -- Key of `WARDEND_DATABASE_URL` (a `postgres://` URL). Prefer `postgres.external`
+    # or `postgres.cnpg`, which also set the TLS defaults; the three cannot be combined.
+    databaseUrl: ""
     # -- Key of `WARDEND_SSO_CLIENT_SECRET`; required when `sso.enabled`, unless the secret comes from `extraEnv`.
     ssoClientSecret: ""
 
@@ -135,6 +138,121 @@ persistence:
   # -- Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`).
   annotations: {}
 
+# PostgreSQL instead of the SQLite file. The data directory (`persistence`)
+# stays in every mode: it holds the signing keys, attachments, Send files and
+# the icon cache. Use at most one of `external` and `cnpg`; with neither, wardend
+# keeps its SQLite database in the data directory. The pod count stays one.
+postgres:
+  # Pool and start-up settings (`WARDEND_DATABASE_*`); empty keeps the server default.
+  pool:
+    # -- Open connections at most (server default 10).
+    maxOpenConns: ""
+    # -- Idle connections kept (server default 5).
+    maxIdleConns: ""
+    # -- Longest age of a connection, a Go duration (server default `30m`).
+    connMaxLifetime: ""
+    # -- How long start-up retries the connection, a Go duration (server default `2m`).
+    # Authentication errors and an unknown database fail at once.
+    startupTimeout: ""
+  external:
+    # -- Name of an existing Secret that holds the database URL
+    # (`postgres://user:password@host:5432/db`). Setting it selects this mode; the
+    # URL never goes into values. The key is mounted and passed as `WARDEND_DATABASE_URL_FILE`.
+    existingSecret: ""
+    # -- Key of the URL in that Secret.
+    key: uri
+    # -- `PGSSLMODE` for what the URL does not set (`disable`, `allow`, `prefer`,
+    # `require`, `verify-ca`, `verify-full`). `verify-full` checks the server's
+    # certificate and name; a weaker mode sends the database password and vault
+    # data unverified or in plaintext (wardend logs a warning). Empty leaves
+    # wardend's default, which is also `verify-full`.
+    sslMode: verify-full
+    tls:
+      # -- Secret holding the CA certificate that signed the server certificate
+      # (mounted, `PGSSLROOTCERT` set). Not together with `configMapName`.
+      secretName: ""
+      # -- ConfigMap holding that CA certificate instead.
+      configMapName: ""
+      # -- Key of the CA certificate in the Secret or ConfigMap.
+      key: ca.crt
+  # CloudNativePG: renders a `postgresql.cnpg.io/v1` Cluster. The operator and
+  # its CRDs must be installed first; this chart does not depend on them.
+  cnpg:
+    # -- Render a CloudNativePG `Cluster` and connect wardend to it (URI from
+    # the operator's `<cluster>-app` Secret, server verified with `<cluster>-ca`).
+    enabled: false
+    # -- Cluster name; empty uses `<release full name>-db`.
+    name: ""
+    # -- Number of PostgreSQL instances.
+    instances: 1
+    # -- PostgreSQL image; empty uses the operator's default.
+    imageName: ""
+    # -- Create the PodDisruptionBudget; empty leaves the operator default.
+    enablePDB: null
+    # -- `PGSSLMODE` wardend uses. `verify-full` checks the server certificate
+    # against the cluster CA.
+    sslMode: verify-full
+    # -- Name of the database.
+    database: wardend
+    # -- Owner of the database (the application user).
+    owner: wardend
+    storage:
+      # -- Size of each instance's volume.
+      size: 5Gi
+      # -- Storage class; empty uses the cluster default.
+      storageClass: ""
+    # -- Resources of the PostgreSQL pods (requests and limits).
+    resources: {}
+    # -- `postgresql.parameters` (for example `max_connections: "100"`).
+    parameters: {}
+    # -- `spec.affinity` of the Cluster.
+    affinity: {}
+    # -- `spec.backup` of the Cluster (barman object store, retention, volume snapshots).
+    backup: {}
+    # -- `spec.plugins` of the Cluster (for example the `barman-cloud.cloudnative-pg.io` plugin).
+    plugins: []
+    # -- Anything else of `spec`, merged over what the chart renders (for example
+    # `externalClusters`, `inheritedMetadata`, `walStorage`). Keys set here win.
+    extraSpec: {}
+    # -- Annotations of the Cluster (for example Argo CD `argocd.argoproj.io/sync-wave`
+    # and `sync-options`). `helm.sh/resource-policy: keep` is always added.
+    annotations: {}
+    # -- Extra labels of the Cluster.
+    labels: {}
+    podMonitor:
+      # -- Render a `monitoring.coreos.com/v1` PodMonitor for the database pods
+      # (needs the Prometheus operator).
+      enabled: false
+      # -- Scrape interval; empty uses the Prometheus default.
+      interval: ""
+      # -- Extra labels of the PodMonitor (for example the `release` label your Prometheus selects on).
+      labels: {}
+    scheduledBackup:
+      # -- Render a `ScheduledBackup` (needs `backup` or `plugins` configured).
+      enabled: false
+      # -- Schedule, six fields with seconds (CloudNativePG cron).
+      schedule: "0 0 2 * * *"
+      # -- Backup method (`barmanObjectStore`, `volumeSnapshot`, `plugin`); empty uses the operator default.
+      method: ""
+      # -- `pluginConfiguration` for `method: plugin` (for example `name: barman-cloud.cloudnative-pg.io`).
+      pluginConfiguration: {}
+      # -- Take a backup right away.
+      immediate: true
+      # -- Annotations of the ScheduledBackup.
+      annotations: {}
+    networkPolicy:
+      # -- With `networkPolicy.type` other than `none`: also render a policy for the
+      # database pods (admits wardend, the cluster's own pods, the operator and,
+      # with the PodMonitor, Prometheus). Their egress is not restricted.
+      enabled: true
+      # -- Namespace of the CloudNativePG operator.
+      operatorNamespace: cnpg-system
+      prometheus:
+        # -- Namespace of Prometheus, which scrapes port 9187.
+        namespace: monitoring
+        # -- Labels its pods must carry; empty admits every pod of the namespace.
+        podLabels: {}
+
 service:
   # -- Service type.
   type: ClusterIP
@@ -200,6 +318,18 @@ networkPolicy:
     # -- Address ranges the pod may reach. Entries: `cidr`, optional `except`
     # list, and `ports` (default `[443]`).
     cidrs: []
+    # The external PostgreSQL server (`postgres.external`); with `postgres.cnpg`
+    # the chart allows the database pods itself.
+    database:
+      # -- Database port.
+      port: 5432
+      # -- Address ranges of the database server (strings such as `10.20.0.0/24`).
+      cidrs: []
+      # -- `cilium` type: host names of the database server.
+      fqdns: []
+      # -- Pods of the database in the cluster: entries `namespace` (default: the
+      # release namespace) and `labels` (a pod label map).
+      pods: []
 
 serviceAccount:
   # -- Create a dedicated ServiceAccount.

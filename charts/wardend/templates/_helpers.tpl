@@ -88,12 +88,13 @@ hibpApiKey: WARDEND_HIBP_API_KEY
 pushInstallationKey: WARDEND_PUSH_INSTALLATION_KEY
 duoSecretKey: WARDEND_DUO_SKEY
 yubicoSecretKey: WARDEND_YUBICO_SECRET_KEY
+databaseUrl: WARDEND_DATABASE_URL
 ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 {{- end -}}
 
 {{/* Variables the chart sets itself; `config` may not carry them. */}}
 {{- define "wardend.reservedVars" -}}
-{{- $r := list "WARDEND_DOMAIN" "WARDEND_DATA_DIR" "WARDEND_LISTEN_ADDR" -}}
+{{- $r := list "WARDEND_DOMAIN" "WARDEND_DATA_DIR" "WARDEND_LISTEN_ADDR" "WARDEND_DATABASE_MAX_OPEN_CONNS" "WARDEND_DATABASE_MAX_IDLE_CONNS" "WARDEND_DATABASE_CONN_MAX_LIFETIME" "WARDEND_DATABASE_STARTUP_TIMEOUT" -}}
 {{- if .Values.sso.enabled -}}
 {{- $r = concat $r (list "WARDEND_SSO_ENABLED" "WARDEND_SSO_ONLY" "WARDEND_SSO_SIGNUPS_ALLOWED" "WARDEND_SSO_SIGNUPS_MATCH_EMAIL" "WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION" "WARDEND_SSO_AUTHORITY" "WARDEND_SSO_CLIENT_ID" "WARDEND_SSO_SCOPES" "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS" "WARDEND_SSO_PKCE" "WARDEND_SSO_AUDIENCE_TRUSTED" "WARDEND_SSO_MASTER_PASSWORD_POLICY" "WARDEND_SSO_AUTH_ONLY_NOT_SESSION" "WARDEND_SSO_CLIENT_CACHE_EXPIRATION" "WARDEND_SSO_ID_TOKEN_HMAC") -}}
 {{- end -}}
@@ -192,7 +193,7 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 {{- $reserved := include "wardend.reservedVars" . | fromJsonArray }}
 {{- range $k, $v := .Values.config }}
 {{- if has $k $reserved }}
-{{- fail (printf "config.%s is managed by the chart (domain, secrets.keys); remove it from config" $k) }}
+{{- fail (printf "config.%s is managed by the chart (domain, secrets.keys, postgres); remove it from config" $k) }}
 {{- end }}
 - name: {{ $k }}
   value: {{ $v | toString | quote }}
@@ -202,7 +203,86 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 - name: {{ $i.env }}_FILE
   value: {{ printf "%s/%s" $.Values.secrets.mountPath $i.key | quote }}
 {{- end }}
+{{- include "wardend.databaseEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
+{{- end -}}
+
+{{/*
+PostgreSQL. The mode is "" (SQLite, or a URL from secrets.keys.databaseUrl),
+"external" (postgres.external.existingSecret) or "cnpg" (postgres.cnpg.enabled).
+Combining them fails the render: a pod has one database.
+*/}}
+{{- define "wardend.pgMode" -}}
+{{- $ext := .Values.postgres.external.existingSecret -}}
+{{- if and $ext .Values.postgres.cnpg.enabled -}}
+{{- fail "postgres.cnpg.enabled and postgres.external.existingSecret are mutually exclusive: wardend uses one database; unset one of them" -}}
+{{- end -}}
+{{- if and .Values.secrets.keys.databaseUrl (or $ext .Values.postgres.cnpg.enabled) -}}
+{{- fail "secrets.keys.databaseUrl cannot be combined with postgres.external or postgres.cnpg: use one way to set the database URL" -}}
+{{- end -}}
+{{- if $ext -}}external{{- else if .Values.postgres.cnpg.enabled -}}cnpg{{- end -}}
+{{- end -}}
+
+{{/* Name of the CloudNativePG Cluster. */}}
+{{- define "wardend.cnpgName" -}}
+{{- if .Values.postgres.cnpg.name -}}
+{{- .Values.postgres.cnpg.name -}}
+{{- else -}}
+{{- printf "%s-db" (include "wardend.fullname" . | trunc 50 | trimSuffix "-") -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Where the projected `database` volume is mounted. */}}
+{{- define "wardend.databaseDir" -}}/run/secrets/database{{- end -}}
+
+{{/* Variables of the database connection (empty without postgres.external or postgres.cnpg). */}}
+{{- define "wardend.databaseEnv" -}}
+{{- $mode := include "wardend.pgMode" . -}}
+{{- $pg := .Values.postgres -}}
+{{- $sslMode := "" -}}
+{{- if eq $mode "external" -}}{{- $sslMode = $pg.external.sslMode -}}
+{{- else if eq $mode "cnpg" -}}{{- $sslMode = $pg.cnpg.sslMode -}}{{- end }}
+{{- if $mode }}
+- name: WARDEND_DATABASE_URL_FILE
+  value: {{ printf "%s/uri" (include "wardend.databaseDir" .) | quote }}
+{{- if $sslMode }}
+- name: PGSSLMODE
+  value: {{ $sslMode | quote }}
+{{- end }}
+{{- if include "wardend.databaseCA" . }}
+- name: PGSSLROOTCERT
+  value: {{ printf "%s/ca.crt" (include "wardend.databaseDir" .) | quote }}
+{{- end }}
+{{- end }}
+{{- range $env, $v := dict "WARDEND_DATABASE_MAX_OPEN_CONNS" $pg.pool.maxOpenConns "WARDEND_DATABASE_MAX_IDLE_CONNS" $pg.pool.maxIdleConns "WARDEND_DATABASE_CONN_MAX_LIFETIME" $pg.pool.connMaxLifetime "WARDEND_DATABASE_STARTUP_TIMEOUT" $pg.pool.startupTimeout }}
+{{- if ne (toString $v) "" }}
+- name: {{ $env }}
+  value: {{ $v | toString | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* The CA source as JSON ({kind, name, key}), or empty when no CA is mounted. */}}
+{{- define "wardend.databaseCA" -}}
+{{- $mode := include "wardend.pgMode" . -}}
+{{- if eq $mode "cnpg" -}}
+{{- toJson (dict "kind" "secret" "name" (printf "%s-ca" (include "wardend.cnpgName" .)) "key" "ca.crt") -}}
+{{- else if eq $mode "external" -}}
+{{- $t := .Values.postgres.external.tls -}}
+{{- if and $t.secretName $t.configMapName -}}
+{{- fail "postgres.external.tls: set secretName or configMapName, not both" -}}
+{{- end -}}
+{{- if $t.secretName -}}
+{{- toJson (dict "kind" "secret" "name" $t.secretName "key" $t.key) -}}
+{{- else if $t.configMapName -}}
+{{- toJson (dict "kind" "configMap" "name" $t.configMapName "key" $t.key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Selector of the CloudNativePG pods. */}}
+{{- define "wardend.cnpgSelector" -}}
+cnpg.io/cluster: {{ include "wardend.cnpgName" . }}
 {{- end -}}

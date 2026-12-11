@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/db"
 	"github.com/JanWelker/wardend/internal/httpx"
 )
 
@@ -22,6 +23,8 @@ type diagPage struct {
 	common
 	Info   []kv
 	Config []kv
+	// SQLiteBackup offers the backup button (SQLite only).
+	SQLiteBackup bool
 }
 
 // dbFile mirrors server.DBFile (importing internal/server would be a cycle).
@@ -47,9 +50,16 @@ func (h *handler) diagnostics(w http.ResponseWriter, r *http.Request, s *session
 	}
 
 	var dbSize int64
-	for _, suffix := range []string{"", "-wal"} {
-		if fi, err := os.Stat(filepath.Join(cfg.DataDir, dbFile+suffix)); err == nil {
-			dbSize += fi.Size()
+	dbName := d.Store.Dialect().String()
+	if d.Store.Dialect() == db.Postgres {
+		var version string
+		dbSize, version, _ = d.Store.AdminPostgresInfo(r.Context())
+		dbName += " " + version
+	} else {
+		for _, suffix := range []string{"", "-wal"} {
+			if fi, err := os.Stat(filepath.Join(cfg.DataDir, dbFile+suffix)); err == nil {
+				dbSize += fi.Size()
+			}
 		}
 	}
 	users, _ := d.Store.CountUsers(r.Context())
@@ -78,6 +88,7 @@ func (h *handler) diagnostics(w http.ResponseWriter, r *http.Request, s *session
 		{"Web vault version", h.webVaultVersion()},
 		{"Server time (UTC)", now.UTC().Format(time.RFC3339)},
 		{"Uptime", now.Sub(h.start).Round(time.Second).String()},
+		{"Database", dbName},
 		{"Database size", humanSize(dbSize)},
 		{"Users", fmt.Sprint(users)},
 		{"Trusted proxies", proxies},
@@ -85,7 +96,8 @@ func (h *handler) diagnostics(w http.ResponseWriter, r *http.Request, s *session
 		{"Client IP seen for this request", httpxClientIP(r)},
 		{"Public URL is https", yesNo(cfg.IsHTTPS())},
 	}
-	return h.render(w, http.StatusOK, "diag.html", diagPage{common: h.common(s, "Diagnostics", "diag"), Info: info, Config: h.configSummary()})
+	return h.render(w, http.StatusOK, "diag.html", diagPage{common: h.common(s, "Diagnostics", "diag"), Info: info, Config: h.configSummary(),
+		SQLiteBackup: d.Store.Dialect() == db.SQLite})
 }
 
 func httpxClientIP(r *http.Request) string {

@@ -74,7 +74,7 @@ func TestMigrationNaming(t *testing.T) {
 			for k, v := range c.files {
 				fsys[k] = &fstest.MapFile{Data: []byte(v)}
 			}
-			_, err := loadMigrations(fsys)
+			_, err := loadMigrations(fsys, "migrations")
 			if (err == nil) != c.ok {
 				t.Fatalf("err = %v, want ok=%v", err, c.ok)
 			}

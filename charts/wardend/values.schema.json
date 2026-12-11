@@ -41,6 +41,7 @@
             "pushInstallationKey": { "type": "string" },
             "duoSecretKey": { "type": "string" },
             "yubicoSecretKey": { "type": "string" },
+            "databaseUrl": { "type": "string" },
             "ssoClientSecret": { "type": "string" }
           }
         }
@@ -118,6 +119,107 @@
         "annotations": { "type": "object" }
       }
     },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxOpenConns": { "type": ["string", "integer"], "pattern": "^[0-9]*$" },
+            "maxIdleConns": { "type": ["string", "integer"], "pattern": "^[0-9]*$" },
+            "connMaxLifetime": { "type": "string" },
+            "startupTimeout": { "type": "string" }
+          }
+        },
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 },
+            "sslMode": { "enum": ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"] },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": { "type": "string" },
+                "configMapName": { "type": "string" },
+                "key": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "cnpg": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "name": { "type": "string", "maxLength": 50 },
+            "instances": { "type": "integer", "minimum": 1 },
+            "imageName": { "type": "string" },
+            "enablePDB": { "type": ["boolean", "null"] },
+            "sslMode": { "enum": ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"] },
+            "database": { "type": "string", "minLength": 1 },
+            "owner": { "type": "string", "minLength": 1 },
+            "storage": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?([KMGTPE]i?)?$" },
+                "storageClass": { "type": "string" }
+              }
+            },
+            "resources": { "type": "object" },
+            "parameters": { "type": "object" },
+            "affinity": { "type": "object" },
+            "backup": { "type": "object" },
+            "plugins": { "type": "array", "items": { "type": "object" } },
+            "extraSpec": { "type": "object" },
+            "annotations": { "type": "object" },
+            "labels": { "type": "object" },
+            "podMonitor": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "interval": { "type": "string" },
+                "labels": { "type": "object" }
+              }
+            },
+            "scheduledBackup": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "schedule": { "type": "string", "minLength": 1 },
+                "method": { "type": "string" },
+                "pluginConfiguration": { "type": "object" },
+                "immediate": { "type": "boolean" },
+                "annotations": { "type": "object" }
+              }
+            },
+            "networkPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "operatorNamespace": { "type": "string", "minLength": 1 },
+                "prometheus": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": { "type": "string", "minLength": 1 },
+                    "podLabels": { "type": "object" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -187,6 +289,26 @@
                   "name": { "type": "string" },
                   "pattern": { "type": "string" },
                   "ports": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+                }
+              }
+            },
+            "database": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "cidrs": { "type": "array", "items": { "type": "string" } },
+                "fqdns": { "type": "array", "items": { "type": "string" } },
+                "pods": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "namespace": { "type": "string" },
+                      "labels": { "type": "object" }
+                    }
+                  }
                 }
               }
             },

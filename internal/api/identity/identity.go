@@ -278,6 +278,9 @@ func (h *handler) verificationEmailClicked(w http.ResponseWriter, r *http.Reques
 	if err == nil && (u.HasMasterPassword() || u.PrivateKey != nil) {
 		return expired
 	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return httpx.Internal(err) // not "the link is fine" on a database error
+	}
 	return httpx.NoContent(w)
 }
 

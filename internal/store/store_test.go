@@ -3,24 +3,18 @@ package store_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/crypto"
-	"github.com/JanWelker/wardend/internal/db"
+	"github.com/JanWelker/wardend/internal/db/dbtest"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/store"
 )
 
 func newStore(t *testing.T) *store.Store {
 	t.Helper()
-	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "s.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
-	return store.New(d)
+	return store.New(dbtest.Open(t))
 }
 
 var now = time.Date(2026, 3, 4, 5, 6, 7, 891011000, time.UTC)

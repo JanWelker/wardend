@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/JanWelker/wardend/internal/db"
+	"github.com/JanWelker/wardend/internal/db/dbtest"
 	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/store"
 )
@@ -13,7 +15,7 @@ import (
 func staleGrantFixture(t *testing.T) (s *store.Store, a, b *model.User) {
 	t.Helper()
 	s, a, b = vaultFixture(t)
-	db := s.DB()
+	sqlDB := s.DB()
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -27,7 +29,7 @@ func staleGrantFixture(t *testing.T) (s *store.Store, a, b *model.User) {
 		{`INSERT INTO groups (uuid, organizations_uuid, name, access_all, creation_date, revision_date) VALUES ('g1','o1','g',0,'2026-01-01T00:00:00.000000Z','2026-01-01T00:00:00.000000Z')`, nil},
 		{`INSERT INTO groups_users (groups_uuid, users_organizations_uuid) VALUES ('g1','m1')`, nil},
 	} {
-		if _, err := db.Exec(q.sql, q.args...); err != nil {
+		if _, err := sqlDB.Exec(q.sql, q.args...); err != nil {
 			t.Fatal(q.sql, err)
 		}
 	}
@@ -89,13 +91,15 @@ func TestCreateMembershipDropsStaleGrants(t *testing.T) {
 		t.Errorf("stale grant revived: %+v", f)
 	}
 	// A failing duplicate insert inside a transaction must not drop the
-	// grants of the existing member.
+	// grants of the existing member. SQLite carries on after the failed
+	// statement and commits; PostgreSQL aborts the transaction, so the
+	// commit fails and nothing is written.
 	err = s.Tx(ctx, func(tx *store.Store) error {
 		_ = tx.CreateMembership(ctx, &model.Membership{ID: "dup", UserID: b.ID, OrgID: "o1", Status: model.MembershipConfirmed, Type: model.MembershipUser})
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if (err != nil) != (dbtest.Dialect() == db.Postgres) {
+		t.Fatalf("commit after a failed insert: err = %v on %s", err, dbtest.Dialect())
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM users_collections WHERE user_uuid=?`, b.ID); n != 1 {
 		t.Errorf("existing member's grants = %d, want 1", n)

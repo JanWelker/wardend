@@ -43,6 +43,10 @@ func TestLoadDefaults(t *testing.T) {
 		{"login rl", c.LoginRateLimit.Burst == 10 && c.LoginRateLimit.PerMinute == 10},
 		{"access lifetime", c.AccessTokenLifetime == 2*time.Hour},
 		{"admin token empty", c.AdminToken == ""},
+		{"sqlite by default", c.DatabaseURL == ""},
+		{"pool", c.DatabaseMaxOpenConns == 10 && c.DatabaseMaxIdleConns == 5 && c.DatabaseConnMaxLifetime == 30*time.Minute},
+		{"startup timeout", c.DatabaseStartupTimeout == 2*time.Minute},
+		{"ignore sqlite off", !c.DatabaseIgnoreSQLite},
 	}
 	for _, tc := range checks {
 		if !tc.ok {
@@ -166,6 +170,11 @@ func TestLoadAccepts(t *testing.T) {
 		{"csp sources", []string{"WARDEND_ALLOWED_IFRAME_ANCESTORS", "https://a.example https://b.example"}},
 		{"cf header", []string{"WARDEND_CLIENT_IP_HEADER", "cf-connecting-ip"}},
 		{"bool 1/0", []string{"WARDEND_SIGNUPS_ALLOWED", "1", "WARDEND_SENDS_ALLOWED", "0"}},
+		{"postgresql url", []string{"WARDEND_DATABASE_URL", "postgresql://app:pw@db.example.com:5432/app?sslmode=verify-full"}},
+		{"postgres url", []string{"WARDEND_DATABASE_URL", "postgres://app:pw@db.example.com/app"}},
+		{"pool settings", []string{"WARDEND_DATABASE_MAX_OPEN_CONNS", "20", "WARDEND_DATABASE_MAX_IDLE_CONNS", "20",
+			"WARDEND_DATABASE_CONN_MAX_LIFETIME", "0s", "WARDEND_DATABASE_STARTUP_TIMEOUT", "0s"}},
+		{"ignore sqlite", []string{"WARDEND_DATABASE_IGNORE_SQLITE", "true"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,6 +182,47 @@ func TestLoadAccepts(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A database URL that is not PostgreSQL is refused, and the error never
+// repeats it: it carries the password.
+func TestDatabaseURLRejected(t *testing.T) {
+	const pw = "hunter2-db-password"
+	tests := []struct{ name, url, want string }{
+		{"mysql", "mysql://app:" + pw + "@db.example.com/app", "MySQL and MariaDB are not supported"},
+		{"sqlite path", "file:/data/" + pw + ".db", "only postgres:// and postgresql://"},
+		{"keyword form", "host=db.example.com password=" + pw, "only postgres:// and postgresql://"},
+		{"no host", "postgres://app:" + pw + "@/app", "not a valid URL"},
+		{"bad port", "postgres://app:" + pw + "@db.example.com:port/app", "not a valid URL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(env("WARDEND_DATABASE_URL", tt.url))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), pw) || strings.Contains(err.Error(), "db.example.com") {
+				t.Fatalf("error leaks the URL: %v", err)
+			}
+		})
+	}
+	if _, err := Load(env("WARDEND_DATABASE_MAX_OPEN_CONNS", "4", "WARDEND_DATABASE_MAX_IDLE_CONNS", "5")); err == nil {
+		t.Error("more idle than open connections accepted")
+	}
+}
+
+func TestDatabaseURLFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "uri")
+	if err := os.WriteFile(p, []byte("postgresql://app:pw@db.example.com:5432/app\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(env("WARDEND_DATABASE_URL_FILE", p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DatabaseURL != "postgresql://app:pw@db.example.com:5432/app" {
+		t.Fatalf("DatabaseURL = %q", c.DatabaseURL)
 	}
 }
 

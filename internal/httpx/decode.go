@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // DefaultMaxBody is used when a limit of 0 is passed.
@@ -118,6 +119,9 @@ func DecodeJSONBytes(body []byte, v any) error {
 	if depth(body) > maxJSONDepth {
 		return BadRequest("Request body is nested too deeply.")
 	}
+	if err := storableJSON(body); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(v); err != nil {
 		return BadRequest("Invalid JSON in request body.").WithErr(err)
@@ -129,6 +133,47 @@ func DecodeJSONBytes(body []byte, v any) error {
 		return BadRequest("Invalid JSON in request body.")
 	}
 	return nil
+}
+
+// errUnstorable is the answer to text no database column can hold.
+func errUnstorable() *Error {
+	return BadRequest("Text must be valid UTF-8 without NUL characters.")
+}
+
+// storableJSON refuses a body that is not UTF-8 or that has a NUL character
+// (\u0000) in any string, including keys and fields the server ignores or
+// keeps as raw JSON. PostgreSQL text cannot hold either, and its JSON
+// parser refuses \u0000 where SQLite's accepts it: refusing both here, on
+// both databases, means nothing a client sent can fail to store, or be
+// parsed differently later. Official clients never send them.
+func storableJSON(b []byte) error {
+	if !utf8.Valid(b) {
+		return errUnstorable()
+	}
+	inStr := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if !inStr {
+			inStr = c == '"'
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = false
+		case '\\':
+			if i+5 < len(b) && b[i+1] == 'u' && string(b[i+2:i+6]) == "0000" {
+				return errUnstorable()
+			}
+			i++ // skip the escaped character
+		}
+	}
+	return nil
+}
+
+// StorableText reports whether s can be stored in a text column of either
+// database: valid UTF-8 without NUL.
+func StorableText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
 // depth returns the maximum nesting of objects/arrays, ignoring brackets in strings.
@@ -220,6 +265,9 @@ func DecodeForm(w http.ResponseWriter, r *http.Request, limit int64) (Form, erro
 		v, err := url.QueryUnescape(rv)
 		if err != nil {
 			return nil, BadRequest("Invalid form body.").WithErr(err)
+		}
+		if !StorableText(k) || !StorableText(v) {
+			return nil, errUnstorable()
 		}
 		nk := normalizeFormKey(k)
 		if _, dup := f[nk]; !dup {

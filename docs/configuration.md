@@ -25,7 +25,7 @@ An empty variable counts as unset, so the default applies.
 ### Secrets and `_FILE`
 
 `WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD`, `WARDEND_HIBP_API_KEY`,
-`WARDEND_SSO_CLIENT_SECRET` and `WARDEND_PUSH_INSTALLATION_KEY` also accept a
+`WARDEND_SSO_CLIENT_SECRET`, `WARDEND_PUSH_INSTALLATION_KEY` and `WARDEND_DATABASE_URL` also accept a
 `_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
 holding the value; trailing newlines are removed. Setting both the plain variable and
 its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
@@ -39,7 +39,7 @@ the `_FILE` variables (see the chart README).
 | --- | --- | --- |
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
-| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, attachments and send files. The container image sets `/data`. Must be writable by the server user. |
+| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys, attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
 | `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
@@ -49,6 +49,82 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |
 | `WARDEND_FILL_ASSIST_RULES_URL` | `https://fillassist.bitwarden.com` | Autofill rules URL advertised to clients. Must be an `https` URL. |
 | `WARDEND_HIBP_API_KEY` (and `_FILE`) | empty | API key for the "Have I Been Pwned" breach report in the web vault. The server then calls haveibeenpwned.com on behalf of the client. |
+
+## Database
+
+SQLite in the data directory is the default and needs no setting. A PostgreSQL URL in
+`WARDEND_DATABASE_URL` selects PostgreSQL instead; the migrations run at startup either way.
+PostgreSQL 15 or newer is supported, built with ICU (the official images, distribution packages
+and CloudNativePG images are): the schema uses a case-insensitive ICU collation for email
+addresses. The database user needs to create tables, indexes and a collation in its schema (the
+owner of the database, as CloudNativePG's `app` user is, has all of that).
+
+There is no tool to move an existing SQLite database to PostgreSQL. So that switching an existing
+install does not silently come up as an empty vault, wardend refuses to start on PostgreSQL when
+the data directory holds a SQLite database (`db.sqlite3`) with accounts and the PostgreSQL database
+has none; the message says what to do.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_DATABASE_URL` (and `_FILE`) | empty (SQLite) | `postgres://` or `postgresql://` URL, for example `postgresql://wardend:password@db.example.com:5432/wardend`. Any other scheme (including MySQL) is refused at startup. Secret: never logged, and error messages do not repeat it. Other query parameters are passed to the server as session settings (for example `search_path=wardend` to use a schema other than `public`, or a different `lock_timeout`); `default_transaction_isolation` is refused (see below). |
+| `WARDEND_DATABASE_MAX_OPEN_CONNS` | `10` | Maximum open PostgreSQL connections (2 to 1000). SQLite keeps its own fixed pool. |
+| `WARDEND_DATABASE_MAX_IDLE_CONNS` | `5` | Idle PostgreSQL connections kept open (0 to 1000, at most `MAX_OPEN_CONNS`). |
+| `WARDEND_DATABASE_CONN_MAX_LIFETIME` | `30m` | A PostgreSQL connection is closed and replaced after this long (`0s` keeps it). Lets connections move after a failover. |
+| `WARDEND_DATABASE_STARTUP_TIMEOUT` | `2m` | How long startup waits for PostgreSQL to accept connections (a database that starts together with wardend, as on Kubernetes). Each failed attempt is logged with host, database and the reason, never the password, and retried with backoff up to 10s. Errors only a configuration change fixes end the wait at once: a wrong password or role, an unknown database, an invalid setting, a TLS certificate the server does not pass. `0s` tries once. |
+| `WARDEND_DATABASE_IGNORE_SQLITE` | `false` | Start on an empty PostgreSQL database although the data directory holds a SQLite database with accounts (which then stays unused). Only for a deliberate fresh start. |
+
+**TLS** follows `sslmode`, as in libpq, with a safer default: when neither the URL nor
+`PGSSLMODE` sets one, wardend uses `verify-full` (TLS, the certificate must be signed by a trusted
+CA and name the host in the URL), never libpq's `prefer`, which accepts any certificate and falls
+back to plaintext. The weaker modes need to be named: `verify-ca` (trusted CA, any host name),
+`require` (TLS, certificate not verified), `prefer`, `allow` and `disable` (no TLS). With any of
+the last four wardend logs a warning at startup that names every host reached that way (with
+several hosts in the URL, each one is checked), except hosts on the local machine. The check reads
+the TLS settings the driver actually built, so a mode from `PGSSLMODE` or a service file counts
+as well. A URL that gives a parameter twice (`?sslmode=verify-full&sslmode=disable`), or uses
+the `ssl=true` alias, is refused: the driver would read it differently than it looks. The trusted
+CAs are the system's, or the one `sslrootcert` (or `PGSSLROOTCERT`) names; `sslcert` and
+`sslkey` (or `PGSSLCERT`, `PGSSLKEY`) give a client certificate. The Helm chart sets these for
+CloudNativePG and for `postgres.external.tls`.
+
+The driver also reads libpq's other environment variables and files when the URL leaves a value
+out: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGOPTIONS`, `PGSERVICE`,
+`~/.pgpass` and service files. Keep them out of wardend's environment unless you mean them.
+
+Connect to PostgreSQL directly, or through a pooler in session mode. A pooler in transaction mode
+(PgBouncer's default for many setups) breaks the session settings below and the per-connection
+statement cache.
+
+Session settings wardend sets on every connection, unless the URL sets them:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `lock_timeout` | `10s` | A write waits at most this long for the writer lock (below), as SQLite's busy timeout. |
+| `idle_in_transaction_session_timeout` | `60s` | A transaction whose client went away (a killed pod, a lost network) holds the writer lock, and with it every write. No wardend transaction is idle that long; the server ends such a session. |
+| `statement_timeout` | `5min` | No request runs a statement that long; migrations lift it. |
+| `tcp_keepalives_idle`, `_interval`, `_count`, `tcp_user_timeout` | `30`, `10`, `3`, `60s` | The server notices a vanished client within about a minute, not the operating system's two hours. wardend's own connections send keepalives on the same schedule. |
+| `default_transaction_isolation` | `read committed` | Always; see below. |
+
+Differences an operator notices on PostgreSQL:
+
+- The admin panel cannot write a backup (it uses SQLite's `VACUUM INTO`); back up with `pg_dump`
+  or your operator's backups, and back up the data directory too.
+- One write transaction at a time, as with SQLite: every write takes a transaction-scoped
+  advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most `lock_timeout`.
+  Transactions always run at READ COMMITTED, whatever the database, role or `PGOPTIONS` default
+  is: under REPEATABLE READ or SERIALIZABLE the lock would not make a transaction see the writes
+  committed before it got the lock. Reads do not wait for the lock, but a request waiting for it
+  holds a pool connection meanwhile, so with all `MAX_OPEN_CONNS` connections waiting, reads queue
+  too (SQLite behaves the same way).
+- Long transactions (a large import or key rotation) issue one statement per item while they hold
+  the lock, so each round trip to the server adds to the time other writes wait: keep the database
+  close to wardend (on the order of a millisecond or less).
+- Still a single instance: rate limits and the websocket hub live in
+  process memory, so a second replica would split them. PostgreSQL does not change that, and
+  nothing stops a second instance from connecting.
+- Text the database cannot hold (a NUL character, invalid UTF-8) is refused with 400 in any
+  JSON or form body, on SQLite too. In a header, path or query value it is refused with 400 on
+  PostgreSQL only; SQLite stores it or finds nothing.
 
 ## Accounts and signups
 
@@ -133,7 +209,8 @@ the proxy and shares one bucket.
 The panel at `/admin` exists only when an admin token is set; otherwise every `/admin`
 route answers 404. The panel lists and manages users (invite, disable, deauthorize, remove two-factor, delete)
 and organizations, lists each organization's pending invitations with their links, shows
-diagnostics, sends a test mail and downloads a database backup. It does not edit configuration.
+diagnostics, sends a test mail and, on SQLite, writes a database backup into the data
+directory. It does not edit configuration.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

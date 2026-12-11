@@ -16,6 +16,7 @@ secrets:
     pushInstallationKey: push-installation-key
     duoSecretKey: duo-skey
     yubicoSecretKey: yubico-secret-key
+    databaseUrl: database-url
 extraEnv:
   - name: TZ
     value: UTC

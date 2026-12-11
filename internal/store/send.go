@@ -10,13 +10,13 @@ import (
 
 const sendCols = `uuid, user_uuid, name, notes, atype, auth_type, data, akey, password_hash, password_salt,
 	password_iter, max_access_count, access_count, emails, creation_date, revision_date, expiration_date,
-	deletion_date, disabled, hide_email`
+	deletion_date, disabled, hide_email, file_size, file_pending`
 
 func scanSend(r rowScanner) (*model.Send, error) {
 	s := &model.Send{}
 	err := r.Scan(&s.ID, &s.UserID, &s.Name, &s.Notes, &s.Type, &s.AuthType, &s.Data, &s.AKey, &s.PasswordHash,
 		&s.PasswordSalt, &s.PasswordIter, &s.MaxAccessCount, &s.AccessCount, &s.Emails, ts(&s.CreationDate),
-		ts(&s.RevisionDate), nts(&s.ExpirationDate), ts(&s.DeletionDate), &s.Disabled, &s.HideEmail)
+		ts(&s.RevisionDate), nts(&s.ExpirationDate), ts(&s.DeletionDate), &s.Disabled, &s.HideEmail, &s.FileSize, &s.FilePending)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -26,12 +26,12 @@ func scanSend(r rowScanner) (*model.Send, error) {
 func sendArgs(s *model.Send) []any {
 	return []any{s.ID, s.UserID, s.Name, s.Notes, s.Type, s.AuthType, s.Data, s.AKey, s.PasswordHash, s.PasswordSalt,
 		s.PasswordIter, s.MaxAccessCount, s.AccessCount, s.Emails, tv(s.CreationDate), tv(s.RevisionDate),
-		ntv(s.ExpirationDate), tv(s.DeletionDate), s.Disabled, s.HideEmail}
+		ntv(s.ExpirationDate), tv(s.DeletionDate), s.Disabled, s.HideEmail, s.FileSize, s.FilePending}
 }
 
 // CreateSend inserts s.
 func (s *Store) CreateSend(ctx context.Context, send *model.Send) error {
-	_, err := s.exec(ctx, `INSERT INTO sends (`+sendCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(ctx, `INSERT INTO sends (`+sendCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sendArgs(send)...)
 	if err != nil {
 		return fmt.Errorf("create send: %w", err)
@@ -42,7 +42,7 @@ func (s *Store) CreateSend(ctx context.Context, send *model.Send) error {
 // UpdateSend writes the owner-editable columns of send (not the access
 // count, which only RegisterSendAccess changes, so an edit never rolls back
 // concurrent accesses). The data of a file send (file id, size, validated)
-// is not owner-editable and only SetSendData writes it, so an edit based on
+// is not owner-editable and only CompleteSendFile writes it, so an edit based on
 // a stale read cannot undo a completed upload. The row must belong to
 // send.UserID.
 func (s *Store) UpdateSend(ctx context.Context, send *model.Send) error {
@@ -115,12 +115,14 @@ func (s *Store) RegisterSendAccess(ctx context.Context, id string, now time.Time
 	return n == 1, nil
 }
 
-// SendFileBytes returns the total size of the file sends of a user, taken
-// from the size recorded in each send's data.
+// SendFileBytes returns the total size of the file sends of a user: the
+// announced size until the upload finished, then the stored size. It reads
+// the server-written file_size column, never the data column (which also
+// holds client-chosen fields that a JSON parser may refuse).
 func (s *Store) SendFileBytes(ctx context.Context, userID string) (int64, error) {
 	var total int64
-	err := s.q.QueryRowContext(ctx, `SELECT COALESCE(SUM(CAST(json_extract(data,'$.size') AS INTEGER)),0)
-		FROM sends WHERE user_uuid=? AND atype=1 AND json_valid(data)`, userID).Scan(&total)
+	err := s.q.QueryRowContext(ctx, `SELECT COALESCE(SUM(file_size),0) FROM sends WHERE user_uuid=? AND atype=1`,
+		userID).Scan(&total)
 	if err != nil {
 		return 0, fmt.Errorf("send file bytes: %w", err)
 	}
@@ -128,11 +130,11 @@ func (s *Store) SendFileBytes(ctx context.Context, userID string) (int64, error)
 }
 
 // ListSendsToPurge returns sends past their deletion date plus file sends
-// whose upload never completed (data.validated=false) and that were created
-// before staleBefore.
+// whose upload never completed (file_pending) and that were created before
+// staleBefore.
 func (s *Store) ListSendsToPurge(ctx context.Context, now, staleBefore time.Time) ([]*model.Send, error) {
 	return collect(ctx, s, scanSend, `SELECT `+sendCols+` FROM sends WHERE deletion_date < ?
-		OR (atype=1 AND creation_date < ? AND json_valid(data) AND json_extract(data,'$.validated')=0)`,
+		OR (atype=1 AND creation_date < ? AND file_pending=1)`,
 		tv(now), tv(staleBefore))
 }
 
@@ -195,16 +197,19 @@ func (s *Store) DeleteExpiredSendOTPs(ctx context.Context, now time.Time) error 
 	return err
 }
 
-// SetSendData replaces only the data column of a send owned by userID (used
-// when an upload completes, so a concurrent edit of other columns is not
-// overwritten).
-func (s *Store) SetSendData(ctx context.Context, id, userID, data string, now time.Time) error {
-	n, err := s.exec(ctx, `UPDATE sends SET data=?, revision_date=? WHERE uuid=? AND user_uuid=?`, data, tv(now), id, userID)
+// CompleteSendFile records the upload of a file send owned by userID: it
+// replaces only the file columns (data, file_size, file_pending), so a
+// concurrent edit of other columns is not overwritten, and only while the
+// upload is still pending. ErrConflict means the send was completed (or
+// removed) in the meantime; its stored file then belongs to that upload.
+func (s *Store) CompleteSendFile(ctx context.Context, id, userID, data string, size int64, now time.Time) error {
+	n, err := s.exec(ctx, `UPDATE sends SET data=?, file_size=?, file_pending=0, revision_date=?
+		WHERE uuid=? AND user_uuid=? AND atype=1 AND file_pending=1`, data, size, tv(now), id, userID)
 	if err != nil {
-		return fmt.Errorf("set send data: %w", err)
+		return fmt.Errorf("complete send file: %w", err)
 	}
 	if n == 0 {
-		return ErrNotFound
+		return ErrConflict
 	}
 	return nil
 }

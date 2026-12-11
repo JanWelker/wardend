@@ -1,0 +1,21 @@
+{{- if and (eq (include "wardend.pgMode" .) "cnpg") .Values.postgres.cnpg.podMonitor.enabled }}
+{{- $pm := .Values.postgres.cnpg.podMonitor }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "wardend.cnpgName" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+    {{- with $pm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "wardend.cnpgSelector" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      {{- with $pm.interval }}
+      interval: {{ . | quote }}
+      {{- end }}
+{{- end }}

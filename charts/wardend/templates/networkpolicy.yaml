@@ -58,6 +58,40 @@ spec:
           protocol: TCP
         {{- end }}
     {{- end }}
+    {{- $pgMode := include "wardend.pgMode" . }}
+    {{- $db := .Values.networkPolicy.egress.database }}
+    {{- if eq $pgMode "cnpg" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "wardend.cnpgSelector" . | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    {{- else if eq $pgMode "external" }}
+    {{- if $db.fqdns }}
+    {{- fail "networkPolicy.egress.database.fqdns needs networkPolicy.type cilium: a NetworkPolicy cannot match host names; use database.cidrs or database.pods" }}
+    {{- end }}
+    {{- if not (or $db.cidrs $db.pods) }}
+    {{- fail "networkPolicy.egress.enabled with postgres.external needs networkPolicy.egress.database.cidrs or .pods: the database would be unreachable" }}
+    {{- end }}
+    - to:
+        {{- range $db.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- range $db.pods }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | default $.Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .labels | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ $db.port }}
+          protocol: TCP
+    {{- end }}
     {{- if .Values.sso.enabled }}
     {{- if .Values.sso.egress.fqdns }}
     {{- fail "sso.egress.fqdns needs networkPolicy.type cilium: a NetworkPolicy cannot match host names; use sso.egress.cidrs" }}
@@ -153,6 +187,54 @@ spec:
             - port: {{ . | quote }}
               protocol: TCP
             {{- end }}
+    {{- end }}
+    {{- $pgMode := include "wardend.pgMode" . }}
+    {{- $db := .Values.networkPolicy.egress.database }}
+    {{- if eq $pgMode "cnpg" }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            {{- include "wardend.cnpgSelector" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    {{- else if eq $pgMode "external" }}
+    {{- if not (or $db.cidrs $db.fqdns $db.pods) }}
+    {{- fail "networkPolicy.egress.enabled with postgres.external needs networkPolicy.egress.database.cidrs, .fqdns or .pods: the database would be unreachable" }}
+    {{- end }}
+    {{- if $db.fqdns }}
+    - toFQDNs:
+        {{- range $db.fqdns }}
+        - matchName: {{ . | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $db.port | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if $db.cidrs }}
+    - toCIDRSet:
+        {{- range $db.cidrs }}
+        - cidr: {{ . }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $db.port | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if $db.pods }}
+    - toEndpoints:
+        {{- range $db.pods }}
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .namespace | default $.Release.Namespace }}
+            {{- toYaml .labels | nindent 12 }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $db.port | quote }}
+              protocol: TCP
+    {{- end }}
     {{- end }}
     {{- if .Values.sso.enabled }}
     {{- $u := urlParse (required "sso.authority is required when sso.enabled" .Values.sso.authority) }}

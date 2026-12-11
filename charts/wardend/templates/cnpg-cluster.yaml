@@ -1,0 +1,31 @@
+{{- if eq (include "wardend.pgMode" .) "cnpg" }}
+{{- $c := .Values.postgres.cnpg }}
+{{- $spec := dict "instances" $c.instances "bootstrap" (dict "initdb" (dict "database" $c.database "owner" $c.owner)) "storage" (dict "size" $c.storage.size) }}
+{{- if $c.storage.storageClass }}{{- $_ := set $spec.storage "storageClass" $c.storage.storageClass }}{{- end }}
+{{- if $c.imageName }}{{- $_ := set $spec "imageName" $c.imageName }}{{- end }}
+{{- if not (kindIs "invalid" $c.enablePDB) }}{{- $_ := set $spec "enablePDB" $c.enablePDB }}{{- end }}
+{{- if $c.resources }}{{- $_ := set $spec "resources" $c.resources }}{{- end }}
+{{- if $c.parameters }}{{- $_ := set $spec "postgresql" (dict "parameters" $c.parameters) }}{{- end }}
+{{- if $c.affinity }}{{- $_ := set $spec "affinity" $c.affinity }}{{- end }}
+{{- if $c.backup }}{{- $_ := set $spec "backup" $c.backup }}{{- end }}
+{{- if $c.plugins }}{{- $_ := set $spec "plugins" $c.plugins }}{{- end }}
+{{- $spec = mergeOverwrite $spec (deepCopy $c.extraSpec) }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "wardend.cnpgName" . }}
+  labels:
+    {{- include "wardend.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+    {{- with $c.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  annotations:
+    # Deleting the release must not delete the vault's database; see the README.
+    helm.sh/resource-policy: keep
+    {{- with $c.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}

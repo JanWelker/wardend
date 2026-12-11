@@ -1,0 +1,294 @@
+suite: PostgreSQL
+templates:
+  - deployment.yaml
+  - cnpg-cluster.yaml
+  - cnpg-podmonitor.yaml
+  - cnpg-scheduledbackup.yaml
+  - networkpolicy.yaml
+  - networkpolicy-cnpg.yaml
+tests:
+  - it: SQLite by default renders no database wiring and no CloudNativePG objects
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_URL_FILE, value: /run/secrets/database/uri}
+        template: deployment.yaml
+      - hasDocuments: {count: 0}
+        template: cnpg-cluster.yaml
+      - hasDocuments: {count: 0}
+        template: cnpg-podmonitor.yaml
+      - hasDocuments: {count: 0}
+        template: cnpg-scheduledbackup.yaml
+      - hasDocuments: {count: 0}
+        template: networkpolicy-cnpg.yaml
+  - it: secrets.keys.databaseUrl passes WARDEND_DATABASE_URL_FILE
+    template: deployment.yaml
+    set:
+      secrets.existingSecret: wardend-config
+      secrets.keys.databaseUrl: database-url
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_URL_FILE, value: /run/secrets/wardend/database-url}
+  - it: external mode verifies the server by default
+    template: deployment.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLMODE, value: verify-full}
+  - it: external mode mounts the URL and the CA and sets the pool
+    template: deployment.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      postgres.external.sslMode: verify-full
+      postgres.external.tls.configMapName: database-ca
+      postgres.pool.maxOpenConns: 20
+      postgres.pool.startupTimeout: 5m
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_URL_FILE, value: /run/secrets/database/uri}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLMODE, value: verify-full}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLROOTCERT, value: /run/secrets/database/ca.crt}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_MAX_OPEN_CONNS, value: "20"}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_STARTUP_TIMEOUT, value: 5m}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: database, mountPath: /run/secrets/database, readOnly: true}
+      - equal:
+          path: "spec.template.spec.volumes[2].projected.sources[0].secret.name"
+          value: wardend-database
+      - equal:
+          path: "spec.template.spec.volumes[2].projected.sources[0].secret.items[0].key"
+          value: uri
+      - equal:
+          path: "spec.template.spec.volumes[2].projected.sources[1].configMap.name"
+          value: database-ca
+      - contains:
+          path: "spec.template.spec.volumes"
+          content: {name: data, persistentVolumeClaim: {claimName: RELEASE-NAME-wardend}}
+  - it: external mode without a CA sets no PGSSLROOTCERT
+    template: deployment.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLROOTCERT, value: /run/secrets/database/ca.crt}
+      - lengthEqual: {path: "spec.template.spec.volumes[2].projected.sources", count: 1}
+  - it: external mode rejects a CA in both a Secret and a ConfigMap
+    template: deployment.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      postgres.external.tls.secretName: a
+      postgres.external.tls.configMapName: b
+    asserts:
+      - failedTemplate:
+          errorPattern: secretName or configMapName
+  - it: cnpg and the external Secret are mutually exclusive
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.external.existingSecret: wardend-database
+    asserts:
+      - failedTemplate:
+          errorPattern: mutually exclusive
+  - it: secrets.keys.databaseUrl cannot be combined with cnpg
+    template: networkpolicy-cnpg.yaml
+    set:
+      secrets.existingSecret: wardend-config
+      secrets.keys.databaseUrl: database-url
+      postgres.cnpg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: cannot be combined
+  - it: config may not carry the pool variables
+    template: deployment.yaml
+    set:
+      config:
+        WARDEND_DATABASE_MAX_OPEN_CONNS: 5
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: cnpg mode reads the operator's Secrets and verifies the server
+    template: deployment.yaml
+    set:
+      postgres.cnpg.enabled: true
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DATABASE_URL_FILE, value: /run/secrets/database/uri}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLMODE, value: verify-full}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLROOTCERT, value: /run/secrets/database/ca.crt}
+      - equal:
+          path: "spec.template.spec.volumes[2].projected.sources[0].secret.name"
+          value: RELEASE-NAME-wardend-db-app
+      - equal:
+          path: "spec.template.spec.volumes[2].projected.sources[1].secret.name"
+          value: RELEASE-NAME-wardend-db-ca
+      - equal: {path: spec.replicas, value: 1}
+      - equal: {path: spec.strategy.type, value: Recreate}
+  - it: the cnpg Cluster defaults
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+    asserts:
+      - equal: {path: apiVersion, value: postgresql.cnpg.io/v1}
+      - equal: {path: kind, value: Cluster}
+      - equal: {path: metadata.name, value: RELEASE-NAME-wardend-db}
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+      - equal: {path: spec.instances, value: 1}
+      - equal: {path: spec.bootstrap.initdb, value: {database: wardend, owner: wardend}}
+      - equal: {path: spec.storage, value: {size: 5Gi}}
+      - notExists: {path: spec.imageName}
+      - notExists: {path: spec.enablePDB}
+      - notExists: {path: spec.postgresql}
+  - it: the cnpg Cluster carries the modelled and pass-through fields
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.name: vault-db
+      postgres.cnpg.instances: 3
+      postgres.cnpg.imageName: registry.example.com/postgresql:17
+      postgres.cnpg.enablePDB: false
+      postgres.cnpg.storage.size: 10Gi
+      postgres.cnpg.storage.storageClass: fast
+      postgres.cnpg.parameters.max_connections: "50"
+      postgres.cnpg.plugins:
+        - name: barman-cloud.cloudnative-pg.io
+      postgres.cnpg.extraSpec.walStorage.size: 2Gi
+      postgres.cnpg.annotations:
+        argocd.argoproj.io/sync-wave: "-1"
+    asserts:
+      - equal: {path: metadata.name, value: vault-db}
+      - equal: {path: 'metadata.annotations["argocd.argoproj.io/sync-wave"]', value: "-1"}
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+      - equal: {path: spec.instances, value: 3}
+      - equal: {path: spec.imageName, value: registry.example.com/postgresql:17}
+      - equal: {path: spec.enablePDB, value: false}
+      - equal: {path: spec.storage, value: {size: 10Gi, storageClass: fast}}
+      - equal: {path: spec.postgresql.parameters.max_connections, value: "50"}
+      - equal: {path: "spec.plugins[0].name", value: barman-cloud.cloudnative-pg.io}
+      - equal: {path: spec.walStorage.size, value: 2Gi}
+  - it: PodMonitor and ScheduledBackup render only when asked
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.podMonitor.enabled: true
+      postgres.cnpg.scheduledBackup.enabled: true
+      postgres.cnpg.scheduledBackup.method: plugin
+    asserts:
+      - equal: {path: spec.selector.matchLabels, value: {cnpg.io/cluster: RELEASE-NAME-wardend-db}}
+        template: cnpg-podmonitor.yaml
+      - equal: {path: spec.cluster.name, value: RELEASE-NAME-wardend-db}
+        template: cnpg-scheduledbackup.yaml
+      - equal: {path: spec.method, value: plugin}
+        template: cnpg-scheduledbackup.yaml
+  - it: the database policy admits wardend, the operator and Prometheus
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.podMonitor.enabled: true
+      networkPolicy.type: kubernetes
+    asserts:
+      - equal: {path: kind, value: NetworkPolicy}
+      - equal: {path: "spec.ingress[1].from[0].namespaceSelector.matchLabels", value: {kubernetes.io/metadata.name: cnpg-system}}
+      - equal: {path: "spec.ingress[1].ports[1].port", value: 8000}
+      - equal: {path: "spec.ingress[2].ports[0].port", value: 9187}
+  - it: the database policy is a CiliumNetworkPolicy for type cilium
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      networkPolicy.type: cilium
+    asserts:
+      - equal: {path: kind, value: CiliumNetworkPolicy}
+      - lengthEqual: {path: spec.ingress, count: 3}
+  - it: no database policy when it is turned off
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.networkPolicy.enabled: false
+      networkPolicy.type: kubernetes
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: wardend egress reaches the cnpg pods on 5432
+    template: networkpolicy.yaml
+    set:
+      postgres.cnpg.enabled: true
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels: {cnpg.io/cluster: RELEASE-NAME-wardend-db}
+            ports:
+              - port: 5432
+                protocol: TCP
+  - it: wardend egress reaches an external database by CIDR
+    template: networkpolicy.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.database.cidrs: [10.20.0.0/24]
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock: {cidr: 10.20.0.0/24}
+            ports:
+              - port: 5432
+                protocol: TCP
+  - it: egress with an external database needs a destination
+    template: networkpolicy.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: unreachable
+  - it: database fqdns need cilium
+    template: networkpolicy.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.database.fqdns: [db.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: needs networkPolicy.type cilium
+  - it: cilium egress reaches an external database by name
+    template: networkpolicy.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.database.fqdns: [db.example.com]
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            toFQDNs:
+              - matchName: db.example.com
+            toPorts:
+              - ports:
+                  - port: "5432"
+                    protocol: TCP

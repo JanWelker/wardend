@@ -119,6 +119,9 @@ func (h *handler) importPersonal(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
 		folders, err := h.importFolders(ctx, tx, u.ID, req.Folders, req.FolderRelationships)
 		if err != nil {
 			return err

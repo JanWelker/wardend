@@ -285,8 +285,14 @@ func (h *handler) createText(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enforcePolicy(ctx, u.ID, s); err != nil {
 		return err
 	}
-	if err := h.d.Store.CreateSend(ctx, s); err != nil {
-		return httpx.Internal(err)
+	err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
+		return tx.CreateSend(ctx, s)
+	})
+	if err != nil {
+		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))
@@ -316,11 +322,17 @@ func (h *handler) update(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enforcePolicy(ctx, s.UserID, s); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateSend(ctx, s); err != nil {
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, auth.User(ctx)); err != nil {
+			return err
+		}
+		return tx.UpdateSend(ctx, s)
+	})
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errNotFound
 		}
-		return httpx.Internal(err)
+		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendUpdate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))

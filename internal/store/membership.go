@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/JanWelker/wardend/internal/model"
@@ -206,6 +207,31 @@ func (s *Store) DeleteMembership(ctx context.Context, id, orgID string) error {
 	})
 }
 
+// DeleteMembershipFrom is DeleteMembership provided the row still has
+// fromStatus and fromType, the values the decision to remove was based on.
+// False (and nothing deleted) when it has changed or is gone.
+func (s *Store) DeleteMembershipFrom(ctx context.Context, id, orgID string, fromStatus, fromType int) (bool, error) {
+	var ok bool
+	err := s.Tx(ctx, func(tx *Store) error {
+		m, err := tx.GetMembership(ctx, id, orgID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if m.Status != fromStatus || m.Type != fromType {
+			return nil
+		}
+		if err := tx.DeleteMembership(ctx, id, orgID); err != nil {
+			return err
+		}
+		ok = true
+		return nil
+	})
+	return ok, err
+}
+
 // CountConfirmedOwners returns the number of confirmed owners of orgID.
 func (s *Store) CountConfirmedOwners(ctx context.Context, orgID string) (int, error) {
 	return queryInt(ctx, s, `SELECT COUNT(*) FROM users_organizations WHERE org_uuid=? AND atype=? AND status=?`,
@@ -223,11 +249,15 @@ func (s *Store) CountOtherMemberships(ctx context.Context, userID, excludeOrg st
 	return queryInt(ctx, s, q+`)`, userID, excludeOrg)
 }
 
-// RevokeMembership sets the status to revoked, remembering the previous one.
-// False when it was already revoked.
-func (s *Store) RevokeMembership(ctx context.Context, id, orgID string) (bool, error) {
+// RevokeMembership sets the status to revoked, remembering the previous one,
+// provided the row still has fromStatus and fromType, the values the decision
+// to revoke was based on. False when it was already revoked or has changed.
+func (s *Store) RevokeMembership(ctx context.Context, id, orgID string, fromStatus, fromType int) (bool, error) {
+	if fromStatus == model.MembershipRevoked {
+		return false, nil
+	}
 	n, err := s.exec(ctx, `UPDATE users_organizations SET status_before_revoke=status, status=-1
-		WHERE uuid=? AND org_uuid=? AND status<>-1`, id, orgID)
+		WHERE uuid=? AND org_uuid=? AND status=? AND atype=?`, id, orgID, fromStatus, fromType)
 	return n == 1, err
 }
 

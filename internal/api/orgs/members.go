@@ -1053,8 +1053,12 @@ func (h *handler) deleteOne(r *http.Request, id string) error {
 	if err := h.ensureNotLastOwner(r, m, "Can't delete the last owner"); err != nil {
 		return err
 	}
+	// The checks above used the status and role as loaded; the delete is
+	// guarded by both (an Admin may not remove an Owner who was promoted in
+	// between), and the last-Owner count runs in the same transaction.
+	memberWriteHook("remove", m.ID)
 	if err := h.keepingOwner(ctx, m.OrgID, "Can't delete the last owner", func(tx *store.Store) error {
-		return tx.DeleteMembership(ctx, m.ID, m.OrgID)
+		return guarded(tx.DeleteMembershipFrom(ctx, m.ID, m.OrgID, m.Status, m.Type))
 	}); err != nil {
 		return err
 	}
@@ -1130,9 +1134,11 @@ func (h *handler) revokeOne(r *http.Request, id string) error {
 	if err := h.ensureNotLastOwner(r, m, "Organization must have at least one confirmed owner"); err != nil {
 		return err
 	}
+	// Guarded like remove: by the status and role the checks above saw, with
+	// the last-Owner count in the same transaction.
+	memberWriteHook("revoke", m.ID)
 	if err := h.keepingOwner(ctx, m.OrgID, "Organization must have at least one confirmed owner", func(tx *store.Store) error {
-		_, err := tx.RevokeMembership(ctx, m.ID, m.OrgID)
-		return err
+		return guarded(tx.RevokeMembership(ctx, m.ID, m.OrgID, m.Status, m.Type))
 	}); err != nil {
 		return err
 	}
@@ -1174,7 +1180,7 @@ func (h *handler) revokeSelf(w http.ResponseWriter, r *http.Request) error {
 	if !confirmed(m) || !p.Enabled || (adminExempt(p.Type) && rank(m.Type) >= rank(model.MembershipAdmin)) {
 		return httpx.BadRequest("User is not eligible for self-revocation. The organization data ownership policy must be enabled and the user must be a confirmed member.")
 	}
-	revoked, err := h.d.Store.RevokeMembership(ctx, m.ID, m.OrgID)
+	revoked, err := h.d.Store.RevokeMembership(ctx, m.ID, m.OrgID, m.Status, m.Type)
 	if err != nil {
 		return httpx.Internal(err)
 	}

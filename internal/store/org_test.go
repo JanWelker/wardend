@@ -33,7 +33,7 @@ func TestMembershipsScopedToOrg(t *testing.T) {
 	if _, err := s.GetMembership(ctx, m.ID, a.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetMembership via other org: %v", err)
 	}
-	if ok, _ := s.RevokeMembership(ctx, m.ID, a.ID); ok {
+	if ok, _ := s.RevokeMembership(ctx, m.ID, a.ID, model.MembershipConfirmed, model.MembershipUser); ok {
 		t.Error("revoked via other org")
 	}
 	if err := s.DeleteMembership(ctx, m.ID, a.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -54,7 +54,7 @@ func TestMembershipsScopedToOrg(t *testing.T) {
 		t.Errorf("cross-org group member added: %v", ids)
 	}
 	// Revoke keeps the previous status for restore.
-	if ok, err := s.RevokeMembership(ctx, m.ID, b.ID); !ok || err != nil {
+	if ok, err := s.RevokeMembership(ctx, m.ID, b.ID, model.MembershipConfirmed, model.MembershipUser); !ok || err != nil {
 		t.Fatalf("revoke: %v %v", ok, err)
 	}
 	if st, err := s.RestoredStatus(ctx, m.ID, b.ID); err != nil || st != model.MembershipConfirmed {

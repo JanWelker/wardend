@@ -1,0 +1,5 @@
+# No persistence (tests) and no ServiceAccount of its own.
+persistence:
+  enabled: false
+serviceAccount:
+  create: false

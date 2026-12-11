@@ -1,0 +1,16 @@
+# A plain NetworkPolicy and an existing claim.
+persistence:
+  existingClaim: wardend-data
+networkPolicy:
+  type: kubernetes
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    enabled: true
+    cidrs:
+      - cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports: [443, 587]

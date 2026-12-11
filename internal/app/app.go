@@ -118,6 +118,30 @@ func (l *Limiters) LoginBlocked(acct string, ip netip.Addr, knownDevice bool) bo
 	return !knownDevice && l.LoginAccountFailures.Blocked(acct)
 }
 
+// LoginAttempt is LoginBlocked and LoginFailed for endpoints that verify a
+// first-factor secret: it charges the attempt BEFORE the secret is checked, so
+// parallel guesses cannot all pass a "blocked?" test ahead of the first
+// failure. It reports false (charging nothing) when the attempt must be
+// refused. The caller calls refund when the secret turned out correct, so only
+// failures stay charged.
+func (l *Limiters) LoginAttempt(acct string, ip netip.Addr, knownDevice bool) (refund func(), ok bool) {
+	pair := pairKey(acct, ip)
+	if !l.LoginFailures.Allow(pair) {
+		return nil, false
+	}
+	chargedAcct := l.LoginAccountFailures.Allow(acct)
+	if !chargedAcct && !knownDevice {
+		l.LoginFailures.Refund(pair)
+		return nil, false
+	}
+	return func() {
+		l.LoginFailures.Refund(pair)
+		if chargedAcct {
+			l.LoginAccountFailures.Refund(acct)
+		}
+	}, true
+}
+
 // LoginFailed charges one failed first-factor attempt to the pair and to the
 // account backstop.
 func (l *Limiters) LoginFailed(acct string, ip netip.Addr) {

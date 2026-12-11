@@ -1,0 +1,208 @@
+# -- Public base URL clients use (`WARDEND_DOMAIN`): an absolute `https://` URL
+# without credentials, query or fragment (`http` only for localhost). A path
+# prefix is supported (`https://example.com/vault`) and is used for the probes
+# and the default route path. Replace the placeholder.
+domain: https://vault.example.com
+
+image:
+  # -- Image repository.
+  repository: ghcr.io/janwelker/wardend
+  # -- Image tag; empty uses the chart's `appVersion`. Ignored when `image.digest` is set.
+  tag: ""
+  # -- Image digest (`sha256:...`). Wins over `image.tag`; the release sets it
+  # in the packaged chart.
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Secrets for pulling the image from a private registry.
+imagePullSecrets: []
+# -- Overrides the chart name in resource names.
+nameOverride: ""
+# -- Overrides the full resource name.
+fullnameOverride: ""
+
+# -- `WARDEND_*` settings, keyed by variable name (see docs/configuration.md in
+# the repository). Values may be strings, numbers or booleans. Not allowed here:
+# `WARDEND_DOMAIN`, `WARDEND_DATA_DIR`, `WARDEND_LISTEN_ADDR` (the chart owns
+# them) and the secret settings of `secrets.keys`.
+config: {}
+
+secrets:
+  # -- Name of an existing Secret holding the secret settings. Empty mounts no
+  # secrets. The chart never creates a Secret.
+  existingSecret: ""
+  # -- Directory the Secret keys are mounted at (read-only).
+  mountPath: /run/secrets/wardend
+  keys:
+    # -- Key of `WARDEND_ADMIN_TOKEN` (an Argon2id PHC string); empty leaves the admin panel off.
+    adminToken: ""
+    # -- Key of `WARDEND_SMTP_PASSWORD`.
+    smtpPassword: ""
+    # -- Key of `WARDEND_HIBP_API_KEY`.
+    hibpApiKey: ""
+    # -- Key of `WARDEND_PUSH_INSTALLATION_KEY`.
+    pushInstallationKey: ""
+    # -- Key of `WARDEND_DUO_SKEY`.
+    duoSecretKey: ""
+    # -- Key of `WARDEND_YUBICO_SECRET_KEY`.
+    yubicoSecretKey: ""
+
+# -- Extra environment variables for the container (a list of `name`/`value`
+# or `valueFrom` entries). Prefer `config` and `secrets`.
+extraEnv: []
+# -- Extra `envFrom` sources (ConfigMaps or Secrets) for the container.
+extraEnvFrom: []
+# -- Extra volumes for the pod.
+extraVolumes: []
+# -- Extra volume mounts for the container.
+extraVolumeMounts: []
+
+persistence:
+  # -- Keep `/data` on a PersistentVolumeClaim. With `false` it is an
+  # `emptyDir` and the vault is lost when the pod restarts: tests only.
+  enabled: true
+  # -- Use this existing PersistentVolumeClaim; the chart then creates none.
+  existingClaim: ""
+  # -- Storage class of the created claim; empty uses the cluster default.
+  storageClass: ""
+  # -- Access modes of the created claim. Keep `ReadWriteOnce`: one pod owns the database.
+  accessModes:
+    - ReadWriteOnce
+  # -- Size of the created claim.
+  size: 5Gi
+  # -- Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`).
+  annotations: {}
+
+service:
+  # -- Service type.
+  type: ClusterIP
+  # -- Service port; it forwards to the container's port 8080.
+  port: 80
+  # -- Service annotations.
+  annotations: {}
+
+httpRoute:
+  # -- Render a Gateway API HTTPRoute.
+  enabled: false
+  # -- Route annotations.
+  annotations: {}
+  # -- Gateways the route attaches to (required when enabled). `group` and
+  # `kind` default to `gateway.networking.k8s.io` and `Gateway`.
+  parentRefs: []
+  # -- Route hostnames; empty uses the host of `domain`.
+  hostnames: []
+  # -- Path prefix to match; empty uses the path of `domain`, or `/`.
+  pathPrefix: ""
+  # -- Rule filters, for example a `ResponseHeaderModifier` for security headers.
+  filters: []
+  # -- Rule timeouts (Gateway API 1.2+), for example `request: 0s` to keep
+  # WebSocket connections from being cut by a request timeout.
+  timeouts: {}
+
+ingress:
+  # -- Render an Ingress.
+  enabled: false
+  # -- Ingress class name.
+  className: ""
+  # -- Ingress annotations (timeouts for WebSocket, body size for attachments).
+  annotations: {}
+  # -- Ingress hosts; empty uses the host of `domain`.
+  hosts: []
+  # -- Path prefix to match; empty uses the path of `domain`, or `/`.
+  pathPrefix: ""
+  # -- Ingress TLS entries (`secretName`, `hosts`).
+  tls: []
+
+networkPolicy:
+  # -- `none`, `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy).
+  type: none
+  ingress:
+    # -- `kubernetes` type: peers (NetworkPolicyPeer) allowed to reach the HTTP
+    # port. Empty allows every source.
+    from: []
+    # -- `cilium` type: entities allowed to reach the HTTP port besides `host`
+    # and `remote-node` (always allowed for the probes). `ingress` is Cilium's
+    # Gateway and Ingress proxy.
+    entities:
+      - ingress
+  egress:
+    # -- Restrict egress to what is listed here (plus DNS). Off: egress is not
+    # limited by this chart.
+    enabled: false
+    # -- Allow DNS lookups to the cluster DNS. Turn off where the platform grants
+    # them cluster-wide.
+    allowDns: true
+    # -- `cilium` type: outside names the pod may reach. Entries: `name` or
+    # `pattern` (a wildcard such as `*.example.com`), and `ports` (default `[443]`).
+    fqdns: []
+    # -- Address ranges the pod may reach. Entries: `cidr`, optional `except`
+    # list, and `ports` (default `[443]`).
+    cidrs: []
+
+serviceAccount:
+  # -- Create a dedicated ServiceAccount.
+  create: true
+  # -- Name of the ServiceAccount; empty uses the release's full name.
+  name: ""
+  # -- ServiceAccount annotations.
+  annotations: {}
+
+# -- Pod annotations.
+podAnnotations: {}
+# -- Extra pod labels.
+podLabels: {}
+# -- Pod security context. fsGroup makes the data volume writable for uid 65532.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+# -- Container security context.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container resources. No CPU limit: it only throttles. The memory limit
+# leaves room for the 64 MiB import bodies.
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+# -- Startup probe timing (the handler is `GET <prefix>/alive`).
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 60
+# -- Liveness probe timing.
+livenessProbe:
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+# -- Readiness probe timing.
+readinessProbe:
+  periodSeconds: 10
+  timeoutSeconds: 5
+
+# -- Seconds the pod may take to stop; the server drains for up to 20 s.
+terminationGracePeriodSeconds: 30
+# -- Priority class of the pod.
+priorityClassName: ""
+# -- Node selector.
+nodeSelector: {}
+# -- Tolerations.
+tolerations: []
+# -- Affinity.
+affinity: {}
+# -- Annotations of the Deployment.
+deploymentAnnotations: {}

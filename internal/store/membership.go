@@ -62,21 +62,88 @@ func (s *Store) CreateMembership(ctx context.Context, m *model.Membership) error
 	})
 }
 
-// UpdateMembership writes every column of m except the ids. The row is
-// matched by id and organization, so a membership can never be moved.
-func (s *Store) UpdateMembership(ctx context.Context, m *model.Membership) error {
-	n, err := s.exec(ctx, `UPDATE users_organizations SET invited_by_email=?, access_all=?, akey=?, status=?, atype=?,
-		reset_password_key=?, external_id=?, manage_users=?, manage_groups=?, manage_policies=?,
-		create_new_collections=?, edit_any_collection=?, delete_any_collection=?, access_event_logs=?,
-		access_import_export=?, access_reports=?, manage_reset_password=?, v2_upgrade_token=?,
-		status_before_revoke=CASE WHEN ? = -1 THEN status_before_revoke ELSE NULL END
-		WHERE uuid=? AND org_uuid=?`,
-		m.InvitedByEmail, m.AccessAll, m.AKey, m.Status, m.Type, m.ResetPasswordKey, m.ExternalID, m.ManageUsers,
-		m.ManageGroups, m.ManagePolicies, m.CreateNewCollections, m.EditAnyCollection, m.DeleteAnyCollection,
-		m.AccessEventLogs, m.AccessImportExport, m.AccessReports, m.ManageResetPassword, m.V2UpgradeToken,
-		m.Status, m.ID, m.OrgID)
+// Membership state changes. There is deliberately no full-row save: a
+// handler loads the row, decides (role checks, policy checks, a slow password
+// check) and only then writes. Writing the whole loaded row back would undo
+// whatever another request changed in between, e.g. a revoke or a demotion.
+// Each change below writes only its own columns and is guarded by the status
+// and role the caller's decision was based on. They return false, and change
+// nothing, when the row no longer matches the guard; callers answer with a
+// conflict.
+
+// AcceptMembership moves an invited membership of role atype to accepted.
+// invitedBy is filled in only when the row has none; resetKey, when not nil,
+// enrols the member in account recovery.
+func (s *Store) AcceptMembership(ctx context.Context, id, orgID string, atype int, invitedBy, resetKey *string) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET status=?,
+		invited_by_email=COALESCE(invited_by_email, ?), reset_password_key=COALESCE(?, reset_password_key)
+		WHERE uuid=? AND org_uuid=? AND status=? AND atype=?`,
+		model.MembershipAccepted, invitedBy, resetKey, id, orgID, model.MembershipInvited, atype)
 	if err != nil {
-		return fmt.Errorf("update membership: %w", err)
+		return false, fmt.Errorf("accept membership: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ConfirmMembership moves an accepted membership of role atype to confirmed
+// and stores the organization key wrapped for the member.
+func (s *Store) ConfirmMembership(ctx context.Context, id, orgID string, atype int, akey string) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET status=?, akey=?
+		WHERE uuid=? AND org_uuid=? AND status=? AND atype=?`,
+		model.MembershipConfirmed, akey, id, orgID, model.MembershipAccepted, atype)
+	if err != nil {
+		return false, fmt.Errorf("confirm membership: %w", err)
+	}
+	return n == 1, nil
+}
+
+// RestoreMembership moves a revoked membership of role atype back to status
+// to, which must be what RestoredStatus returned for it: a row revoked again
+// from a different status in between does not match.
+func (s *Store) RestoreMembership(ctx context.Context, id, orgID string, atype, to int) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET status=?, status_before_revoke=NULL
+		WHERE uuid=? AND org_uuid=? AND status=? AND atype=?
+		AND COALESCE(status_before_revoke, CASE WHEN akey<>'' THEN 2 ELSE 0 END)=?`,
+		to, id, orgID, model.MembershipRevoked, atype, to)
+	if err != nil {
+		return false, fmt.Errorf("restore membership: %w", err)
+	}
+	return n == 1, nil
+}
+
+// SetMembershipResetKey enrols (key set) or withdraws (key nil) the member
+// from account recovery, provided the membership still has status.
+func (s *Store) SetMembershipResetKey(ctx context.Context, id, orgID string, status int, key *string) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET reset_password_key=?, v2_upgrade_token=NULL
+		WHERE uuid=? AND org_uuid=? AND status=?`, key, id, orgID, status)
+	if err != nil {
+		return false, fmt.Errorf("set membership reset key: %w", err)
+	}
+	return n == 1, nil
+}
+
+// SetMembershipRole writes the role, access_all and the Custom permissions
+// of m, provided the row still has fromStatus and fromType.
+func (s *Store) SetMembershipRole(ctx context.Context, m *model.Membership, fromStatus, fromType int) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET atype=?, access_all=?, manage_users=?, manage_groups=?,
+		manage_policies=?, create_new_collections=?, edit_any_collection=?, delete_any_collection=?,
+		access_event_logs=?, access_import_export=?, access_reports=?, manage_reset_password=?
+		WHERE uuid=? AND org_uuid=? AND status=? AND atype=?`,
+		m.Type, m.AccessAll, m.ManageUsers, m.ManageGroups, m.ManagePolicies, m.CreateNewCollections,
+		m.EditAnyCollection, m.DeleteAnyCollection, m.AccessEventLogs, m.AccessImportExport, m.AccessReports,
+		m.ManageResetPassword, m.ID, m.OrgID, fromStatus, fromType)
+	if err != nil {
+		return false, fmt.Errorf("set membership role: %w", err)
+	}
+	return n == 1, nil
+}
+
+// SetMembershipExternalID sets the directory id of the membership.
+func (s *Store) SetMembershipExternalID(ctx context.Context, id, orgID, externalID string) error {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET external_id=? WHERE uuid=? AND org_uuid=?`,
+		externalID, id, orgID)
+	if err != nil {
+		return fmt.Errorf("set membership external id: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound

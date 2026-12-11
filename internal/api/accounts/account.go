@@ -131,9 +131,13 @@ func SaveError(err error) error {
 	return httpx.Internal(err)
 }
 
-// SaveWithNewStamp rotates the security stamp, saves the user and revokes
-// every refresh token, all in one transaction. Existing access tokens fail
-// the stamp check from then on.
+// SaveWithNewStamp rotates the security stamp, saves the user, revokes
+// every refresh token and forgets every 2FA remember-me token, all in one
+// transaction. Existing access tokens fail the stamp check from then on. The
+// remember tokens are cleared here, the one place every rotation goes through
+// (password, KDF, email, key rotation, deauthorize, admin deauthorize and
+// disable), so a device remembered before the rotation faces the second
+// factor again.
 func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 	u.SecurityStamp = crypto.NewUUID()
 	u.StampException = nil
@@ -142,7 +146,10 @@ func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 		if err := tx.UpdateUser(ctx, u); err != nil {
 			return err
 		}
-		return tx.RevokeRefreshTokens(ctx, u.ID)
+		if err := tx.RevokeRefreshTokens(ctx, u.ID); err != nil {
+			return err
+		}
+		return tx.ClearTwoFactorRemember(ctx, u.ID)
 	})
 }
 

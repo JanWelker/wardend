@@ -87,7 +87,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	email := store.NormalizeEmail(f.Get("username"))
 	ip, _ := httpx.ClientIP(ctx)
 	// Every attempt is charged per IP. Failures are charged per (account,
-	// IP) and to a much larger per-account backstop (app.Limiters.LoginBlocked),
+	// IP) and to a much larger per-account backstop (app.Limiters.LoginAttempt),
 	// so failures from other addresses never lock the owner out.
 	acctKey := "acct:" + email
 	if !d.Limits.Login.Allow(httpx.IPKey(ip)) {
@@ -97,11 +97,14 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
+	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	// Charged before the password is checked and refunded once it is correct:
+	// a "blocked?" read first would let parallel guesses all pass it.
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	fail := func(reason, msg string) error {
-		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("login failed", "reason", reason, "ip", ip.String())
 		return invalidGrant(msg)
 	}
@@ -128,6 +131,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	} else if !accounts.CheckPassword(u, password) {
 		return fail("password", msgBadCredentials)
 	}
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}
@@ -244,7 +248,7 @@ func validDeviceID(s string) bool {
 }
 
 // knownDevice reports whether id names an existing device of u. Such a login
-// is exempt from the per-account failure backstop (app.Limiters.LoginBlocked).
+// is exempt from the per-account failure backstop (app.Limiters.LoginAttempt).
 func knownDevice(ctx context.Context, d *app.Deps, u *model.User, id string) bool {
 	if u == nil || !validDeviceID(id) {
 		return false
@@ -559,19 +563,20 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	if d.Limits.LoginBlocked(acctKey, ip, err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))) {
+	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
+	if !allowed {
 		return tooMany()
 	}
 	if err != nil {
-		d.Limits.LoginFailed(acctKey, ip)
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
 	// API keys are stored as SHA-256; compare hashes in constant time.
 	if u.APIKey == nil || !crypto.TokenMatchesHash(f.Get("client_secret"), *u.APIKey) {
-		d.Limits.LoginFailed(acctKey, ip)
 		d.Log.Info("api key login failed", "user", u.ID, "ip", httpx.ClientIPString(ctx))
 		return httpx.IdentityError(http.StatusBadRequest, "invalid_client", msgBadClient)
 	}
+	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}

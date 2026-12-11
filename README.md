@@ -23,7 +23,9 @@ Implemented:
   `/api/sync`, equivalent domains.
 - Sends: text and file Sends with password, expiry, access count and email-address restriction.
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
-  events, password reset, public API import. Optional (see `docs/configuration.md`).
+  events, password reset, public API import. Optional (see `docs/configuration.md`). A member
+  joins only by accepting their invitation; without mail the inviter hands the invitation link
+  over (admin panel or API), where vaultwarden would add existing accounts at once.
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
   Prompt (the legacy iframe prompt is not supported), YubiKey OTP (with YubiCloud API
   credentials), recovery code. Passkey (WebAuthn) login.

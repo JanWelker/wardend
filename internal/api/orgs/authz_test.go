@@ -404,7 +404,7 @@ func TestConfirmFollowsRoleHierarchy(t *testing.T) {
 	o := e.newOrg(owner)
 	e.add(owner, o, admin, model.MembershipAdmin, nil)
 	e.add(owner, o, custom, model.MembershipCustom, map[string]any{"permissions": map[string]any{"manageUsers": true}})
-	// Accepted invitees (mail disabled: existing accounts are accepted at once).
+	// Invitees who accepted.
 	invitee := func(email string, typ int) (*testutil.Client, string) {
 		t.Helper()
 		u := e.NewUser(email)
@@ -412,7 +412,9 @@ func TestConfirmFollowsRoleHierarchy(t *testing.T) {
 			"emails": []string{u.Email}, "type": typ, "collections": []any{}, "groups": []any{}}); st != 200 {
 			t.Fatalf("invite %s: %d %s", email, st, msg)
 		}
-		return u, e.memberID(o, u.Email)
+		id := e.memberID(o, u.Email)
+		e.accept(owner, o, u, id, nil)
+		return u, id
 	}
 	confirm := func(by, u *testutil.Client, id string) int {
 		t.Helper()

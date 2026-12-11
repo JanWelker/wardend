@@ -1,6 +1,7 @@
 package orgs_test
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/model"
@@ -9,9 +10,10 @@ import (
 // A plain member of an organization with the single organization
 // policy must not join another organization, whatever role the other
 // organization offers: the exemption of Owners and Admins covers only the
-// policies of the organization they join.
+// policies of the organization they join. The join is the accept; the
+// invite itself stays possible and reveals nothing.
 func TestSingleOrgOfOtherOrgAppliesToAdminInvite(t *testing.T) {
-	for _, typ := range []int{model.MembershipAdmin, model.MembershipOwner} {
+	for _, typ := range []int{model.MembershipUser, model.MembershipAdmin, model.MembershipOwner} {
 		e := newEnv(t)
 		owner := e.NewUser("owner@example.com")
 		other := e.NewUser("other@example.com")
@@ -22,18 +24,12 @@ func TestSingleOrgOfOtherOrgAppliesToAdminInvite(t *testing.T) {
 		}
 		e.add(owner, o, v, model.MembershipUser, nil)
 
-		// Control: as a plain User the invite is refused (existing behaviour).
-		if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": model.MembershipUser}); st != 400 {
-			t.Fatalf("control: plain user joined: %d", st)
+		if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": typ}); st != 200 {
+			t.Fatalf("type %d: invite: %d", typ, st)
 		}
-		// Same user, offered Admin/Owner in the other organization.
-		st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": typ})
-		if st == 200 {
-			id := e.memberID(o2, v.Email)
-			e.confirm(other, o2, v, id)
-			m := e.membership(o2, v.Email)
-			t.Errorf("type %d: user under org A's single-org policy joined org B (status %d) while still confirmed in A (status %d)",
-				typ, m.Status, e.membership(o, v.Email).Status)
+		id := e.memberID(o2, v.Email)
+		if st := status(v, "POST", o2.path("/users/"+id+"/accept"), map[string]any{"token": e.inviteToken(other, o2, v, id)}); st != http.StatusBadRequest {
+			t.Errorf("type %d: user under org A's single-org policy accepted org B's invitation: %d", typ, st)
 		}
 	}
 }
@@ -50,7 +46,5 @@ func TestSingleOrgOfOtherOrgExemptsAdmins(t *testing.T) {
 		t.Fatalf("enable: %d", st)
 	}
 	e.add(owner, o, v, model.MembershipAdmin, nil)
-	if st := status(other, "POST", o2.path("/users/invite"), map[string]any{"emails": []string{v.Email}, "type": model.MembershipUser}); st != 200 {
-		t.Fatalf("admin of the policy org refused elsewhere: %d", st)
-	}
+	e.add(other, o2, v, model.MembershipUser, nil)
 }

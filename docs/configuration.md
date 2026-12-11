@@ -203,8 +203,9 @@ the proxy and shares one bucket.
 
 The panel at `/admin` exists only when an admin token is set; otherwise every `/admin`
 route answers 404. The panel lists and manages users (invite, disable, deauthorize, remove two-factor, delete)
-and organizations, shows diagnostics, sends a test mail and, on SQLite, writes a database
-backup into the data directory. It does not edit configuration.
+and organizations, lists each organization's pending invitations with their links, shows
+diagnostics, sends a test mail and, on SQLite, writes a database backup into the data
+directory. It does not edit configuration.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -215,7 +216,18 @@ backup into the data directory. It does not edit configuration.
 
 Mail is enabled when both `WARDEND_SMTP_HOST` and `WARDEND_SMTP_FROM` are set; setting
 only one is an error. Without mail, features that need it (signup verification,
-device email, email two-factor, invitations by mail) are unavailable.
+device email, email two-factor, account recovery, invitations by mail) are unavailable.
+
+Organization invitations work without mail, but nobody is added to an organization without
+accepting: the invited member stays Invited until they open their invitation link, log in (or
+register) and accept. Hand the link over yourself. Server admins find it in the admin panel
+(Organizations, Invitations); members who manage users get it from
+`GET /api/organizations/{orgId}/users/{memberId}/invite-link`, which returns a `loginUrl` for an
+address that has an account and a `signupUrl` for one that has not (the inviter is not told
+which applies). The link is valid for `WARDEND_INVITATION_LIFETIME` and works only for the
+invited account. Earlier versions accepted existing accounts at once when mail was off; the
+upgrade returns every Accepted, not yet confirmed membership to Invited, so those members
+accept again with a link.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

@@ -3,6 +3,8 @@ package orgs_test
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/config"
@@ -86,8 +88,9 @@ func (e *env) membership(o *org, email string) *model.Membership {
 	return m
 }
 
-// add invites an existing user (mail disabled: accepted at once) and confirms
-// them with the org key wrapped for their public key.
+// add invites an existing user, lets them accept with the token of the
+// invitation mail (mail enabled) or of the invite link (mail disabled), and
+// confirms them with the org key wrapped for their public key.
 func (e *env) add(owner *testutil.Client, o *org, u *testutil.Client, typ int, extra map[string]any) string {
 	e.t.Helper()
 	body := map[string]any{"emails": []string{u.Email}, "type": typ, "collections": []any{}, "groups": []any{}}
@@ -98,17 +101,48 @@ func (e *env) add(owner *testutil.Client, o *org, u *testutil.Client, typ int, e
 		e.t.Fatalf("invite %s: %d %s", u.Email, st, msg)
 	}
 	id := e.memberID(o, u.Email)
+	e.accept(owner, o, u, id, nil)
+	e.confirm(owner, o, u, id)
+	return id
+}
+
+// inviteToken returns the invitation token of member id: from the mail when
+// mail is enabled, otherwise from the invite link inviter may fetch.
+func (e *env) inviteToken(inviter *testutil.Client, o *org, u *testutil.Client, id string) string {
+	e.t.Helper()
 	if e.Config.MailEnabled() {
 		mail, ok := e.Mailer.Last("OrgInvite", u.Email)
 		if !ok {
 			e.t.Fatal("no invite mail")
 		}
-		if st, msg := u.ErrorMessage("POST", o.path("/users/"+id+"/accept"), map[string]any{"token": mail.Args["token"]}); st != http.StatusOK {
-			e.t.Fatalf("accept: %d %s", st, msg)
-		}
+		return mail.Args["token"].(string)
 	}
-	e.confirm(owner, o, u, id)
-	return id
+	var link map[string]any
+	if st := inviter.GetJSON(o.path("/users/"+id+"/invite-link"), &link); st != http.StatusOK {
+		e.t.Fatalf("invite link: %d %v", st, link)
+	}
+	lu, err := url.Parse(link["loginUrl"].(string))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(lu.EscapedFragment(), "/accept-organization/?"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return q.Get("token")
+}
+
+// accept accepts member id as u with its invitation token; extra adds body
+// fields (resetPasswordKey).
+func (e *env) accept(inviter *testutil.Client, o *org, u *testutil.Client, id string, extra map[string]any) {
+	e.t.Helper()
+	body := map[string]any{"token": e.inviteToken(inviter, o, u, id)}
+	for k, v := range extra {
+		body[k] = v
+	}
+	if st, msg := u.ErrorMessage("POST", o.path("/users/"+id+"/accept"), body); st != http.StatusOK {
+		e.t.Fatalf("accept: %d %s", st, msg)
+	}
 }
 
 func (e *env) confirm(by *testutil.Client, o *org, u *testutil.Client, id string) {

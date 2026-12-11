@@ -1,2 +1,190 @@
 # wardend
-Bitwarden-compatible server in Go: single static binary, SQLite, scratch container
+
+wardend is a Bitwarden-compatible server written in Go. It is one static binary with SQLite
+storage, and it ships as a `FROM scratch` container image that includes the web vault. The
+official Bitwarden clients (browser extension, desktop, mobile, CLI and web vault) talk to it.
+
+It is a port of the API surface of [bitwarden/server](https://github.com/bitwarden/server),
+using [vaultwarden](https://github.com/dani-garcia/vaultwarden) as the reference for which
+endpoints a self-hosted server needs. wardend is not affiliated with Bitwarden Inc.
+
+> **Warning: young project, not audited.** wardend has not had an independent security review
+> and has little production history. Review the code and the [security policy](SECURITY.md)
+> before you trust it with real secrets. Keep backups, and keep your vault exports somewhere else.
+
+## Features
+
+Implemented:
+
+- Accounts: registration (open, by invitation, by email domain, or with email verification),
+  login, master password and email change, KDF settings, API key, account deletion, devices,
+  login with device, key rotation.
+- Vault: ciphers of all types, folders, favorites, archive, trash, attachments, import,
+  `/api/sync`, equivalent domains.
+- Sends: text and file Sends with password, expiry, access count and email-address restriction.
+- Organizations: collections, members, invitations, groups, policies, custom roles, audit
+  events, password reset, public API import. Optional (see `docs/configuration.md`).
+- Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, recovery code.
+  Passkey (WebAuthn) login.
+- Emergency access.
+- Admin panel at `/admin` (users, organizations, diagnostics, database backup, test mail).
+- WebSocket notifications at `/notifications/hub`.
+- Site icons: fetched by the server, or redirected to an external service.
+- Outbound mail over SMTP (STARTTLS, implicit TLS or plain for local relays).
+- Rate limits on login, unauthenticated endpoints, admin login and two-factor.
+
+Not implemented:
+
+- Duo and YubiKey OTP two-factor.
+- Single sign-on (SSO).
+- The mobile push relay: mobile clients get updates by polling and WebSocket only.
+- Databases other than SQLite (no PostgreSQL or MySQL).
+- Editing configuration at runtime from the admin panel. Configuration is environment
+  variables only.
+- The organization "My Items" default collections.
+
+## Quick start
+
+wardend listens on plain HTTP. The Bitwarden clients require HTTPS, so run it behind a
+reverse proxy that terminates TLS (see below). `WARDEND_DOMAIN` is required and must be the
+public URL clients use; `http` is accepted only for `localhost`.
+
+```sh
+docker run -d --name wardend \
+  --read-only --cap-drop=ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+  -v wardend-data:/data \
+  -p 127.0.0.1:8080:8080 \
+  -e WARDEND_DOMAIN=https://vault.example.com \
+  -e WARDEND_SIGNUPS_ALLOWED=true \
+  ghcr.io/janwelker/wardend:latest
+```
+
+Pin a version or a digest instead of `latest` for anything you care about. Register your
+account, then set `WARDEND_SIGNUPS_ALLOWED` back to `false` (or remove it) and recreate the
+container. The image runs as user 65532; a bind mount for `/data` must be owned by that user.
+
+Compose:
+
+```yaml
+services:
+  wardend:
+    image: ghcr.io/janwelker/wardend:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["wardend-data:/data"]
+    environment:
+      WARDEND_DOMAIN: https://vault.example.com
+      WARDEND_SIGNUPS_ALLOWED: "false"
+      WARDEND_ADMIN_TOKEN_FILE: /run/secrets/admin_token
+    secrets: [admin_token]
+
+secrets:
+  admin_token:
+    file: ./admin_token   # contains the output of `wardend hash`
+
+volumes:
+  wardend-data:
+```
+
+The image has a health check (`wardend healthcheck`, a request to `/alive`).
+
+### Admin token
+
+The admin panel is off until you set `WARDEND_ADMIN_TOKEN` (or `WARDEND_ADMIN_TOKEN_FILE`) to an
+Argon2id hash. Plain-text tokens are refused. Create the hash from a password of 12 or more
+characters:
+
+```sh
+echo 'a long admin password' | docker run --rm -i ghcr.io/janwelker/wardend:latest hash
+```
+
+The result is a string starting with `$argon2id$`. Put it in a file and use the `_FILE`
+variable. In an environment file or compose `environment:` entry, `$` needs escaping.
+
+### Reverse proxy
+
+- Terminate TLS at the proxy and forward to port 8080. Official clients refuse plain HTTP,
+  and `WARDEND_DOMAIN` has to match the public `https://` URL.
+- Forward WebSocket upgrades for `/notifications/hub` (and `/notifications/anonymous-hub`).
+- Set `WARDEND_TRUSTED_PROXIES` to the proxy's address or network, so that rate limits see the
+  real client address from `X-Forwarded-For` (change the header with `WARDEND_CLIENT_IP_HEADER`).
+  Without it every client looks like the proxy.
+- A path prefix works: `WARDEND_DOMAIN=https://example.com/vault`.
+
+Every variable is listed in [docs/configuration.md](docs/configuration.md).
+
+## Building from source
+
+Go 1.27 or newer (see `go.mod`), no C compiler needed.
+
+```sh
+make build          # bin/wardend, static, CGO-free
+make docker         # image for this host as ghcr.io/janwelker/wardend:dev
+WARDEND_DOMAIN=http://localhost:8000 WARDEND_SIGNUPS_ALLOWED=true ./bin/wardend
+```
+
+The web vault is added by the Dockerfile (a pinned, checksummed release of
+[bw_web_builds](https://github.com/dani-garcia/bw_web_builds)). A plain binary serves the API
+only unless `WARDEND_WEB_VAULT_DIR` points at a web vault directory.
+
+## Security model
+
+- Zero-knowledge as in Bitwarden: the server stores encrypted vault data and a hash of the
+  client-derived master password hash; it never sees the master password or the vault key.
+- Configuration fails closed: unknown values, plain-text admin tokens, `http` for a public
+  domain and over-broad trusted proxy ranges stop the server from starting.
+- Tokens and passwords are stored hashed. Admin panel: no JavaScript, CSRF tokens, own CSP,
+  off unless configured. No outbound calls except the ones you enable (mail, icon fetching,
+  breach report).
+- The image is `FROM scratch`, runs as a non-root user and supports a read-only root filesystem.
+
+What the server cannot protect you from is described in [SECURITY.md](SECURITY.md), which also
+explains how to report a vulnerability.
+
+## Verifying releases
+
+Release images and binaries are built by the release workflow, signed with cosign (keyless) and
+carry SLSA build provenance attestations. The release notes list the digest.
+
+```sh
+cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
+  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
+```
+
+Binary archives, the SPDX SBOM and `SHA256SUMS` are attested too:
+
+```sh
+gh attestation verify wardend_<version>_linux_amd64.tar.gz --repo JanWelker/wardend
+sha256sum -c --strict SHA256SUMS
+```
+
+## Development
+
+```sh
+export PATH=/usr/local/go/bin:$PATH   # wherever Go lives
+make help           # list targets
+make check          # fmt, vet, lint, test, vuln (the PR gate without Docker)
+make test           # unit tests, race detector, shuffled, coverage
+make fuzz           # every Fuzz* target for 20s each (FUZZTIME=1m to change)
+make hadolint       # lint the Dockerfile (needs hadolint)
+```
+
+CI runs the same targets, plus an end-to-end job that registers an account and drives a
+container with the official Bitwarden CLI. See `CLAUDE.md` for the code layout and conventions.
+
+## Upstream tracking
+
+A scheduled workflow watches bitwarden/server and vaultwarden for changes that matter here and
+opens pull requests with ports. A human reviews every one. See
+[docs/upstream-sync.md](docs/upstream-sync.md).
+
+## Licence
+
+AGPL-3.0, see [LICENSE](LICENSE). vaultwarden, the behavioural reference, is AGPL-3.0 as well.

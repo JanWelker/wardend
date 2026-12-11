@@ -1,0 +1,205 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/JanWelker/wardend/internal/model"
+)
+
+// This file is owned by the orgs module: memberships (users_organizations).
+
+const memberCols = `uuid, user_uuid, org_uuid, invited_by_email, access_all, akey, status, atype,
+	reset_password_key, external_id, manage_users, manage_groups, manage_policies, create_new_collections,
+	edit_any_collection, delete_any_collection, access_event_logs, access_import_export, access_reports,
+	manage_reset_password, v2_upgrade_token`
+
+// memberColsM is memberCols qualified with the alias m.
+const memberColsM = `m.uuid, m.user_uuid, m.org_uuid, m.invited_by_email, m.access_all, m.akey, m.status, m.atype,
+	m.reset_password_key, m.external_id, m.manage_users, m.manage_groups, m.manage_policies, m.create_new_collections,
+	m.edit_any_collection, m.delete_any_collection, m.access_event_logs, m.access_import_export, m.access_reports,
+	m.manage_reset_password, m.v2_upgrade_token`
+
+func scanMembership(r rowScanner) (*model.Membership, error) {
+	m := &model.Membership{}
+	err := r.Scan(&m.ID, &m.UserID, &m.OrgID, &m.InvitedByEmail, &m.AccessAll, &m.AKey, &m.Status, &m.Type,
+		&m.ResetPasswordKey, &m.ExternalID, &m.ManageUsers, &m.ManageGroups, &m.ManagePolicies,
+		&m.CreateNewCollections, &m.EditAnyCollection, &m.DeleteAnyCollection, &m.AccessEventLogs,
+		&m.AccessImportExport, &m.AccessReports, &m.ManageResetPassword, &m.V2UpgradeToken)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return m, nil
+}
+
+func memberArgs(m *model.Membership) []any {
+	return []any{m.ID, m.UserID, m.OrgID, m.InvitedByEmail, m.AccessAll, m.AKey, m.Status, m.Type,
+		m.ResetPasswordKey, m.ExternalID, m.ManageUsers, m.ManageGroups, m.ManagePolicies, m.CreateNewCollections,
+		m.EditAnyCollection, m.DeleteAnyCollection, m.AccessEventLogs, m.AccessImportExport, m.AccessReports,
+		m.ManageResetPassword, m.V2UpgradeToken}
+}
+
+// CreateMembership inserts m. ErrConflict when the user is already a member.
+// Direct collection assignments left over from an earlier membership of the
+// same user in the same organization (users_collections is keyed by user, not
+// by membership) are removed first, so a new membership never silently
+// inherits stale grants. Callers add the new assignments afterwards.
+func (s *Store) CreateMembership(ctx context.Context, m *model.Membership) error {
+	return s.Tx(ctx, func(tx *Store) error {
+		if _, err := tx.exec(ctx, `DELETE FROM users_collections WHERE user_uuid=? AND collection_uuid IN
+			(SELECT uuid FROM collections WHERE org_uuid=?)
+			AND NOT EXISTS (SELECT 1 FROM users_organizations WHERE user_uuid=? AND org_uuid=?)`,
+			m.UserID, m.OrgID, m.UserID, m.OrgID); err != nil {
+			// The NOT EXISTS keeps a live member's grants when the insert below
+			// fails with ErrConflict inside a caller's transaction.
+			return fmt.Errorf("clear stale collection assignments: %w", err)
+		}
+		if _, err := tx.exec(ctx, `INSERT INTO users_organizations (`+memberCols+`)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, memberArgs(m)...); err != nil {
+			return fmt.Errorf("create membership: %w", err)
+		}
+		return nil
+	})
+}
+
+// UpdateMembership writes every column of m except the ids. The row is
+// matched by id and organization, so a membership can never be moved.
+func (s *Store) UpdateMembership(ctx context.Context, m *model.Membership) error {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET invited_by_email=?, access_all=?, akey=?, status=?, atype=?,
+		reset_password_key=?, external_id=?, manage_users=?, manage_groups=?, manage_policies=?,
+		create_new_collections=?, edit_any_collection=?, delete_any_collection=?, access_event_logs=?,
+		access_import_export=?, access_reports=?, manage_reset_password=?, v2_upgrade_token=?,
+		status_before_revoke=CASE WHEN ? = -1 THEN status_before_revoke ELSE NULL END
+		WHERE uuid=? AND org_uuid=?`,
+		m.InvitedByEmail, m.AccessAll, m.AKey, m.Status, m.Type, m.ResetPasswordKey, m.ExternalID, m.ManageUsers,
+		m.ManageGroups, m.ManagePolicies, m.CreateNewCollections, m.EditAnyCollection, m.DeleteAnyCollection,
+		m.AccessEventLogs, m.AccessImportExport, m.AccessReports, m.ManageResetPassword, m.V2UpgradeToken,
+		m.Status, m.ID, m.OrgID)
+	if err != nil {
+		return fmt.Errorf("update membership: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetMembership returns the membership id of organization orgID.
+func (s *Store) GetMembership(ctx context.Context, id, orgID string) (*model.Membership, error) {
+	return scanMembership(s.q.QueryRowContext(ctx, `SELECT `+memberCols+` FROM users_organizations
+		WHERE uuid=? AND org_uuid=?`, id, orgID))
+}
+
+// GetMembershipByUser returns the membership of userID in orgID.
+func (s *Store) GetMembershipByUser(ctx context.Context, userID, orgID string) (*model.Membership, error) {
+	return scanMembership(s.q.QueryRowContext(ctx, `SELECT `+memberCols+` FROM users_organizations
+		WHERE user_uuid=? AND org_uuid=?`, userID, orgID))
+}
+
+// GetMembershipByEmail returns the membership of the user with email in orgID.
+func (s *Store) GetMembershipByEmail(ctx context.Context, email, orgID string) (*model.Membership, error) {
+	return scanMembership(s.q.QueryRowContext(ctx, `SELECT `+memberColsM+` FROM users_organizations m
+		JOIN users u ON u.uuid = m.user_uuid WHERE u.email=? AND m.org_uuid=?`, NormalizeEmail(email), orgID))
+}
+
+// GetMembershipByExternalID returns the membership with externalID in orgID.
+func (s *Store) GetMembershipByExternalID(ctx context.Context, externalID, orgID string) (*model.Membership, error) {
+	return scanMembership(s.q.QueryRowContext(ctx, `SELECT `+memberCols+` FROM users_organizations
+		WHERE external_id=? AND org_uuid=? LIMIT 1`, externalID, orgID))
+}
+
+// ListOrgMemberships returns every membership of the organization.
+func (s *Store) ListOrgMemberships(ctx context.Context, orgID string) ([]*model.Membership, error) {
+	return collect(ctx, s, scanMembership, `SELECT `+memberColsM+` FROM users_organizations m
+		JOIN users u ON u.uuid = m.user_uuid WHERE m.org_uuid=? ORDER BY u.email`, orgID)
+}
+
+// ListUserMemberships returns every membership of the user.
+func (s *Store) ListUserMemberships(ctx context.Context, userID string) ([]*model.Membership, error) {
+	return collect(ctx, s, scanMembership, `SELECT `+memberCols+` FROM users_organizations WHERE user_uuid=?`, userID)
+}
+
+// DeleteMembership removes the membership and the user's direct collection
+// assignments in that organization (users_collections is keyed by user, so
+// foreign keys cannot clean it up). Group assignments cascade.
+func (s *Store) DeleteMembership(ctx context.Context, id, orgID string) error {
+	return s.Tx(ctx, func(tx *Store) error {
+		m, err := tx.GetMembership(ctx, id, orgID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.exec(ctx, `DELETE FROM users_collections WHERE user_uuid=? AND collection_uuid IN
+			(SELECT uuid FROM collections WHERE org_uuid=?)`, m.UserID, orgID); err != nil {
+			return fmt.Errorf("delete membership collections: %w", err)
+		}
+		if _, err := tx.exec(ctx, `DELETE FROM users_organizations WHERE uuid=? AND org_uuid=?`, id, orgID); err != nil {
+			return fmt.Errorf("delete membership: %w", err)
+		}
+		return nil
+	})
+}
+
+// CountConfirmedOwners returns the number of confirmed owners of orgID.
+func (s *Store) CountConfirmedOwners(ctx context.Context, orgID string) (int, error) {
+	return queryInt(ctx, s, `SELECT COUNT(*) FROM users_organizations WHERE org_uuid=? AND atype=? AND status=?`,
+		orgID, model.MembershipOwner, model.MembershipConfirmed)
+}
+
+// CountOtherMemberships counts the user's memberships outside excludeOrg that
+// were accepted or confirmed. With includeRevoked, revoked memberships that
+// had been accepted or confirmed before count too.
+func (s *Store) CountOtherMemberships(ctx context.Context, userID, excludeOrg string, includeRevoked bool) (int, error) {
+	q := `SELECT COUNT(*) FROM users_organizations WHERE user_uuid=? AND org_uuid<>? AND (status IN (1,2)`
+	if includeRevoked {
+		q += ` OR (status=-1 AND COALESCE(status_before_revoke, 1) IN (1,2))`
+	}
+	return queryInt(ctx, s, q+`)`, userID, excludeOrg)
+}
+
+// RevokeMembership sets the status to revoked, remembering the previous one.
+// False when it was already revoked.
+func (s *Store) RevokeMembership(ctx context.Context, id, orgID string) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE users_organizations SET status_before_revoke=status, status=-1
+		WHERE uuid=? AND org_uuid=? AND status<>-1`, id, orgID)
+	return n == 1, err
+}
+
+// RestoredStatus returns the status a revoked membership returns to: the one
+// it had when revoked, or (for rows revoked before that was recorded)
+// confirmed when it holds a key and invited otherwise.
+func (s *Store) RestoredStatus(ctx context.Context, id, orgID string) (int, error) {
+	return queryInt(ctx, s, `SELECT COALESCE(status_before_revoke, CASE WHEN akey<>'' THEN 2 ELSE 0 END)
+		FROM users_organizations WHERE uuid=? AND org_uuid=?`, id, orgID)
+}
+
+// AcceptInvitedMemberships moves every invited membership of the user to
+// accepted and returns the ones it changed.
+func (s *Store) AcceptInvitedMemberships(ctx context.Context, userID string) ([]*model.Membership, error) {
+	var out []*model.Membership
+	err := s.Tx(ctx, func(tx *Store) error {
+		ms, err := collect(ctx, tx, scanMembership, `SELECT `+memberCols+` FROM users_organizations
+			WHERE user_uuid=? AND status=0`, userID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.exec(ctx, `UPDATE users_organizations SET status=1 WHERE user_uuid=? AND status=0`, userID); err != nil {
+			return err
+		}
+		for _, m := range ms {
+			m.Status = model.MembershipAccepted
+		}
+		out = ms
+		return nil
+	})
+	return out, err
+}
+
+// CountInvitedMemberships returns the user's memberships still waiting for acceptance.
+func (s *Store) CountInvitedMemberships(ctx context.Context, userID string) (int, error) {
+	return queryInt(ctx, s, `SELECT COUNT(*) FROM users_organizations WHERE user_uuid=? AND status=0`, userID)
+}
+
+// OrgMemberUserIDs returns the user ids of every membership of the organization.
+func (s *Store) OrgMemberUserIDs(ctx context.Context, orgID string) ([]string, error) {
+	return queryStrings(ctx, s, `SELECT user_uuid FROM users_organizations WHERE org_uuid=?`, orgID)
+}

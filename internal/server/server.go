@@ -1,0 +1,269 @@
+// Package server wires everything together: it opens the database, loads
+// the signing key, builds app.Deps, registers every module and wraps the
+// router in the global middleware.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/api/admin"
+	"github.com/JanWelker/wardend/internal/api/emergency"
+	"github.com/JanWelker/wardend/internal/api/icons"
+	"github.com/JanWelker/wardend/internal/api/identity"
+	"github.com/JanWelker/wardend/internal/api/orgs"
+	"github.com/JanWelker/wardend/internal/api/sends"
+	"github.com/JanWelker/wardend/internal/api/twofactor"
+	"github.com/JanWelker/wardend/internal/api/vault"
+	"github.com/JanWelker/wardend/internal/api/web"
+	"github.com/JanWelker/wardend/internal/app"
+	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/clock"
+	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/db"
+	"github.com/JanWelker/wardend/internal/httpx"
+	"github.com/JanWelker/wardend/internal/mail"
+	"github.com/JanWelker/wardend/internal/notify"
+	"github.com/JanWelker/wardend/internal/storage"
+	"github.com/JanWelker/wardend/internal/store"
+)
+
+// DBFile is the database file name in the data directory.
+const DBFile = "db.sqlite3"
+
+// Options override parts of the wiring, for tests.
+type Options struct {
+	Log   *slog.Logger
+	Clock clock.Clock
+	// Mailer, when set, is kept even if SMTP is configured (app.Deps.KeepMailer).
+	Mailer   app.Mailer
+	Notifier app.Notifier
+	// SkipModules leaves the named modules unregistered. Tests of a hook
+	// contract use it to install their own provider without colliding with
+	// the real module ("installed twice" still panics).
+	SkipModules []string
+}
+
+// Server is a wired application.
+type Server struct {
+	Deps    *app.Deps
+	Handler http.Handler
+	// Router holds every registered route (Router.Routes) for tests.
+	Router *httpx.Router
+	db     *sql.DB
+	files  *storage.Files
+
+	jobsCancel context.CancelFunc
+	jobsDone   chan struct{}
+}
+
+// ModuleNames returns the module names in registration order.
+func ModuleNames() []string {
+	out := make([]string, len(modules))
+	for i, m := range modules {
+		out[i] = m.name
+	}
+	return out
+}
+
+// module is the signature every module exposes.
+type module struct {
+	name     string
+	register func(*httpx.Router, *app.Deps) error
+}
+
+// modules in registration order. notify and mail come first because they may
+// replace d.Notifier / d.Mailer. web comes last because it serves the web
+// vault from "GET /", the least specific pattern.
+var modules = []module{
+	{"notify", notify.Register},
+	{"mail", mail.Register},
+	{"identity", identity.Register},
+	{"accounts", accounts.Register},
+	{"vault", vault.Register},
+	{"sends", sends.Register},
+	{"orgs", orgs.Register},
+	{"twofactor", twofactor.Register},
+	{"emergency", emergency.Register},
+	{"admin", admin.Register},
+	{"icons", icons.Register},
+	{"web", web.Register},
+}
+
+// New builds the server from cfg.
+func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) {
+	log := opt.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	clk := opt.Clock
+	if clk == nil {
+		clk = clock.System{}
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	sqlDB, err := db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{db: sqlDB}
+	fail := func(err error) (*Server, error) {
+		s.Close()
+		return nil, err
+	}
+	key, err := auth.LoadOrCreateKey(cfg.DataDir)
+	if err != nil {
+		return fail(err)
+	}
+	codeKey, err := auth.LoadOrCreateCodeKey(cfg.DataDir)
+	if err != nil {
+		return fail(err)
+	}
+	s.files, err = storage.Open(cfg.DataDir)
+	if err != nil {
+		return fail(err)
+	}
+	mailer := opt.Mailer
+	if mailer == nil {
+		mailer = &app.RecordingMailer{Discard: true}
+	}
+	notifier := opt.Notifier
+	if notifier == nil {
+		notifier = &app.RecordingNotifier{}
+	}
+	d := &app.Deps{
+		Config:     cfg,
+		Store:      store.New(sqlDB),
+		Auth:       auth.New(key, cfg.DomainOrigin, clk),
+		CodeKey:    codeKey,
+		Log:        log,
+		Clock:      clk,
+		Mailer:     mailer,
+		KeepMailer: opt.Mailer != nil,
+		Notifier:   notifier,
+		Files:      s.files,
+		Limits:     app.NewLimiters(cfg, clk),
+		Hooks:      app.NewHooks(),
+		Jobs:       &app.Jobs{},
+	}
+	s.Deps = d
+
+	r := httpx.NewRouter(log)
+	s.Router = r
+	skip := map[string]bool{}
+	for _, n := range opt.SkipModules {
+		skip[n] = true
+	}
+	for _, m := range modules {
+		if skip[m.name] {
+			continue
+		}
+		if err := m.register(r, d); err != nil {
+			return fail(fmt.Errorf("module %s: %w", m.name, err))
+		}
+	}
+
+	// In redirect mode the web vault loads icons from the external service.
+	iconCSP, err := icons.CSPSources(cfg)
+	if err != nil {
+		return fail(err)
+	}
+	ipResolver := httpx.NewIPResolver(cfg.TrustedProxies, cfg.ClientIPHeader)
+	ipResolver.Log = log
+	var h http.Handler = r
+	if cfg.DomainPath != "" {
+		h = http.StripPrefix(cfg.DomainPath, h)
+	}
+	s.Handler = httpx.Chain(h,
+		httpx.Recover(log),
+		ipResolver.Middleware(),
+		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
+		httpx.Logging(log),
+		httpx.SecurityHeaders(httpx.HeaderOptions{
+			HTTPS:                  cfg.IsHTTPS(),
+			AllowedIframeAncestors: cfg.AllowedIframeAncestors,
+			AllowedConnectSrc:      cfg.AllowedConnectSrc,
+			IconServiceCSP:         iconCSP,
+		}),
+		httpx.CORS(httpx.CORSOptions{DomainOrigin: cfg.DomainOrigin}),
+	)
+	return s, nil
+}
+
+// HTTPServer returns an http.Server with the configured limits and timeouts.
+// WriteTimeout stays 0: websockets and large downloads are long-lived;
+// ReadHeaderTimeout and ReadTimeout bound slow clients.
+func (s *Server) HTTPServer() *http.Server {
+	cfg := s.Deps.Config
+	return &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           s.Handler,
+		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
+		ReadTimeout:       cfg.HTTPReadTimeout,
+		IdleTimeout:       cfg.HTTPIdleTimeout,
+		MaxHeaderBytes:    cfg.HTTPMaxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(s.Deps.Log.Handler(), slog.LevelWarn),
+	}
+}
+
+// RunJobs runs the background jobs until ctx is done.
+func (s *Server) RunJobs(ctx context.Context) { s.Deps.Jobs.Run(ctx, s.Deps.Log) }
+
+// StartJobs runs the background jobs and services (websocket hub, ...) in
+// the background until Shutdown.
+func (s *Server) StartJobs() {
+	if s.jobsCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.jobsCancel, s.jobsDone = cancel, make(chan struct{})
+	go func() {
+		defer close(s.jobsDone)
+		s.RunJobs(ctx)
+	}()
+}
+
+// Shutdown stops the application after the HTTP server stopped accepting
+// requests (http.Server.Shutdown): it stops jobs and services (the websocket
+// hub closes its connections, which http.Server.Shutdown does not track),
+// drains the mail queue, then closes the database. Order matters: jobs and
+// queued mails may still use the store.
+func (s *Server) Shutdown(ctx context.Context) error {
+	var errs []error
+	if s.jobsCancel != nil {
+		s.jobsCancel()
+		select {
+		case <-s.jobsDone:
+		case <-ctx.Done():
+			errs = append(errs, fmt.Errorf("jobs did not stop: %w", ctx.Err()))
+		}
+	}
+	if c, ok := s.Deps.Mailer.(mail.Closer); ok {
+		if err := c.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// Close releases the database and file store.
+func (s *Server) Close() error {
+	if s.files != nil {
+		s.files.Close()
+	}
+	if s.db != nil {
+		return s.db.Close()
+	}
+	return nil
+}

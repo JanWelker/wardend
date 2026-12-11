@@ -1,0 +1,30 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} - wardend admin</title>
+<link rel="stylesheet" href="{{.Base}}/static/admin.css">
+</head>
+<body>
+<header>
+<strong>wardend admin</strong>
+{{if .CSRF}}
+<nav>
+<a href="{{.Base}}/users/overview"{{if eq .Nav "users"}} class="current"{{end}}>Users</a>
+<a href="{{.Base}}/organizations/overview"{{if eq .Nav "orgs"}} class="current"{{end}}>Organizations</a>
+<a href="{{.Base}}/diagnostics"{{if eq .Nav "diag"}} class="current"{{end}}>Diagnostics</a>
+</nav>
+<form method="post" action="{{.Base}}/logout" class="inline">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit">Log out</button>
+</form>
+{{end}}
+</header>
+<main>
+{{end}}
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}

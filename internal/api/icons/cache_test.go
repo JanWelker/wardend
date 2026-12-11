@@ -1,0 +1,127 @@
+package icons_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/storage"
+	"github.com/JanWelker/wardend/internal/testutil"
+)
+
+func iconFiles(t *testing.T, srv *testutil.Server) []storage.FileInfo {
+	t.Helper()
+	l, ok := srv.Deps.Files.(interface {
+		List(storage.Area) ([]storage.FileInfo, error)
+	})
+	if !ok {
+		t.Fatal("files cannot be listed")
+	}
+	fs, err := l.List(storage.IconCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fs
+}
+
+func TestCacheEntryBudgetEvictsOldest(t *testing.T) {
+	var hits atomic.Int32
+	fakeNet(t, siteMux(&hits))
+	srv := newIconServer(t, func(c *config.Config) {
+		lookupWith(c, map[string]string{"WARDEND_ICON_CACHE_MAX_ENTRIES": "10"})
+	})
+	for i := range 14 {
+		if resp, _ := get(t, srv, fmt.Sprintf("/icons/site%d.example.com/icon.png", i)); resp.StatusCode != http.StatusOK {
+			t.Fatalf("site%d: %d", i, resp.StatusCode)
+		}
+		time.Sleep(15 * time.Millisecond) // distinct mtimes
+	}
+	fs := iconFiles(t, srv)
+	if len(fs) > 10 {
+		t.Fatalf("%d cached files, budget is 10", len(fs))
+	}
+	for _, f := range fs {
+		if f.Name == "site0.example.com.png" {
+			t.Fatal("oldest entry was not evicted")
+		}
+	}
+}
+
+func TestCacheNoMissFilesAndOversizeIconRefused(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/favicon.ico" && strings.HasPrefix(r.Host, "big") {
+			w.Write(pngBytes)
+			w.Write(make([]byte, 300<<10))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil)
+	for _, d := range []string{"nothing.example.org", "big.example.net"} {
+		if resp, _ := get(t, srv, "/icons/"+d+"/icon.png"); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: %d", d, resp.StatusCode)
+		}
+	}
+	if fs := iconFiles(t, srv); len(fs) != 0 {
+		t.Fatalf("misses or oversize icons reached the disk: %v", fs)
+	}
+}
+
+func TestNegativeCachePerRegistrableDomainCap(t *testing.T) {
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) })
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil)
+	for i := range 16 {
+		get(t, srv, fmt.Sprintf("/icons/s%d.attacker.example.com/icon.png", i))
+	}
+	n := hits.Load()
+	resp, _ := get(t, srv, "/icons/s99.attacker.example.com/icon.png")
+	if resp.StatusCode != http.StatusNotFound || hits.Load() != n {
+		t.Fatalf("status %d, upstream hits %d -> %d: quota exhausted, no fetch expected", resp.StatusCode, n, hits.Load())
+	}
+	// A different registrable domain is unaffected.
+	get(t, srv, "/icons/www.other.example.org/icon.png")
+	if hits.Load() == n {
+		t.Fatal("other registrable domain was not fetched")
+	}
+}
+
+func TestPerClientConcurrentFetchCap(t *testing.T) {
+	release := make(chan struct{})
+	var inflight atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		inflight.Add(1)
+		<-release
+		http.NotFound(w, r)
+	})
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil) // global cap 8, per client 2
+	done := make(chan int, 2)
+	for i := range 2 {
+		go func() {
+			resp, _ := get(t, srv, fmt.Sprintf("/icons/slow%d.example.com/icon.png", i))
+			done <- resp.StatusCode
+		}()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for inflight.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	resp, _ := get(t, srv, "/icons/slow2.example.com/icon.png")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("third concurrent fetch from one client: %d, want 429", resp.StatusCode)
+	}
+	close(release)
+	for range 2 {
+		<-done
+	}
+}

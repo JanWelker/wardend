@@ -1,0 +1,14 @@
+{{.Title}}
+
+{{range .Paras}}{{.}}
+
+{{end}}{{range .Details}}{{.Label}} {{.Value}}
+{{end}}{{if .Details}}
+{{end}}{{if .Code}}{{.Code}}
+
+{{end}}{{if .ActionURL}}{{.ActionLabel}}: {{.ActionURL}}
+
+{{end}}{{if .Footer}}{{.Footer}}
+
+{{end}}-- 
+Sent by {{.Product}} at {{.SiteURL}}

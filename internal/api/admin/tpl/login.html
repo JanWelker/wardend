@@ -1,0 +1,12 @@
+{{template "head" .}}
+<h1>Admin login</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="{{.Base}}" class="stack">
+<input type="hidden" name="csrf" value="{{.LoginCSRF}}">
+<input type="hidden" name="next" value="{{.Next}}">
+<label>Admin token
+<input type="password" name="token" autocomplete="current-password" required maxlength="1024" autofocus>
+</label>
+<button type="submit">Log in</button>
+</form>
+{{template "foot" .}}

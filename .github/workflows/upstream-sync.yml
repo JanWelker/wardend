@@ -1,0 +1,576 @@
+# Upstream sync: find new commits in bitwarden/server and vaultwarden, let an AI agent
+# analyse and port the relevant ones, open a pull request for human review. Never merges.
+# Operator documentation and security model: docs/upstream-sync.md
+#
+#   collect   (contents: read)  deterministic: clone upstreams, filter, build work package
+#   implement (contents: read)  AI agent; every command it runs is in a bubblewrap sandbox;
+#                               uploads a tar of regular files + the summary, nothing else
+#   patch     (contents: read)  no secrets: extracts the tar over a fresh clone of the base
+#                               commit and computes the patch with hardened git
+#   open-pr   (contents: write, pull-requests: write)  deterministic: guard patch, push, open PR
+#
+# Nothing built or left behind in the implement job is ever executed by a later job.
+name: upstream-sync
+
+on:
+  schedule:
+    - cron: "23 3 * * *" # daily, off-peak, odd minute
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: "Which upstream to sync"
+        type: choice
+        options: [both, server, vaultwarden]
+        default: both
+      max_commits:
+        description: "Max relevant commits per upstream (1-200)"
+        type: string
+        default: "40"
+      dry_run:
+        description: "Stop after collect and upload the work package only"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: collect
+    if: github.repository == 'JanWelker/wardend'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read # only to list open upstream-sync PRs
+    outputs:
+      has_commits: ${{ steps.collect.outputs.has_commits }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Only PRs this pipeline opened count: same repository (a fork can name its
+      # branch upstream-sync/* too) and carrying the upstream-sync label that
+      # open-pr applies.
+      - name: Look for an open upstream-sync PR
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          n=$(gh pr list --repo "$REPO" --state open --label upstream-sync --limit 100 \
+                --json headRefName,isCrossRepository,labels \
+                --jq '[.[] | select(.isCrossRepository == false
+                                    and (.headRefName | startswith("upstream-sync/"))
+                                    and ([.labels[].name] | index("upstream-sync") != null))] | length')
+          if [ "$n" -gt 0 ]; then
+            echo "::notice title=upstream-sync::An upstream-sync pull request is already open; skipping this run. Merge or close it to continue."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Collect new upstream commits
+        id: collect
+        if: steps.open.outputs.skip != 'true'
+        env:
+          UPSTREAM: ${{ inputs.upstream || 'both' }}
+          MAX_COMMITS: ${{ inputs.max_commits || '40' }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/upstream-work"
+          go run ./scripts/upstream collect \
+            -state .upstream/state.json -paths .upstream/paths.json \
+            -only "$UPSTREAM" -max "$MAX_COMMITS" \
+            -out "$RUNNER_TEMP/upstream-work/pkg" -work "$RUNNER_TEMP/upstream-work/clones" \
+            | tee "$RUNNER_TEMP/collect.log"
+          {
+            echo '### upstream-sync: collect'
+            echo '```'
+            cat "$RUNNER_TEMP/collect.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload work package
+        if: steps.collect.outputs.has_commits == 'true' || (steps.collect.outcome == 'success' && inputs.dry_run)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-work
+          path: ${{ runner.temp }}/upstream-work/pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  implement:
+    name: implement
+    needs: collect
+    if: needs.collect.outputs.has_commits == 'true' && !inputs.dry_run
+    # Pinned image: the sandbox setup below depends on Ubuntu 24.04 (apt pin, AppArmor sysctl).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # No write token and no secret except the model credential, which only the agent step and
+    # the leak scan receive.
+    permissions:
+      contents: read
+    env:
+      TOOL: /usr/local/bin/wardend-upstream # root-owned prebuilt pipeline tool
+      SANDBOX: /usr/local/bin/wardend-sandbox # root-owned bubblewrap wrapper: the agent's only shell
+      SBX_ROOT: /opt/wardend-sbx # Go module cache (read-only) and build cache for the sandbox
+      BUN: /usr/local/lib/wardend-bun/bun # root-owned Bun for claude-code-action
+      # renovate: datasource=repology depName=ubuntu_24_04/bubblewrap versioning=loose
+      BWRAP_APT_VERSION: "0.9.0-1ubuntu0.3"
+      # The Bun version claude-code-action pins (action.yml, setup-bun step) and the asset digest.
+      BUN_VERSION: "1.4.4"
+      BUN_SHA256: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
+    steps:
+      # No actions/checkout here: its post step runs git in the workspace after the agent.
+      # A plain anonymous fetch of the exact commit leaves nothing to run later.
+      - name: Fetch the commit
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" fetch -q --depth=1 --no-tags "https://github.com/$REPO.git" "$GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE" checkout -q --detach FETCH_HEAD
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Built and installed root-owned before the agent runs: the later steps of this job run
+      # this binary, and the agent cannot replace it.
+      - name: Build the pipeline tool
+        run: |
+          set -eu
+          go build -trimpath -o "$RUNNER_TEMP/wardend-upstream" ./scripts/upstream
+          sudo install -o root -g root -m 0755 "$RUNNER_TEMP/wardend-upstream" "$TOOL"
+          rm -f "$RUNNER_TEMP/wardend-upstream"
+
+      # The sandbox has no network. Modules and build artefacts are fetched and compiled now,
+      # with the same Go settings the sandbox uses, so that go build/vet/test work offline.
+      # The module cache becomes root-owned and is mounted read-only; the build cache stays
+      # writable for the sandbox (only sandboxed, untrusted builds ever read it afterwards).
+      - name: Warm the Go caches for the offline sandbox
+        run: |
+          set -eu
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 "$SBX_ROOT" "$SBX_ROOT/gomod" "$SBX_ROOT/gocache"
+          export GOMODCACHE="$SBX_ROOT/gomod" GOCACHE="$SBX_ROOT/gocache" GOFLAGS="-mod=readonly -buildvcs=false" CGO_ENABLED=0 GOTOOLCHAIN=local
+          go mod download
+          go build ./...
+          go vet ./...
+          go test -count=1 -run '^$' ./...
+          sudo chown -R root:root "$SBX_ROOT/gomod"
+          sudo chmod -R a-w "$SBX_ROOT/gomod"
+
+      - name: Download work package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-work
+          path: ${{ github.workspace }}/.upstream-work
+
+      # Bubblewrap instead of a docker container: the docker daemon is shut down before the
+      # agent runs (its socket is root on the runner), and a sandbox that needs the daemon would
+      # keep it alive. bwrap needs no daemon, runs unprivileged in a user namespace, and gives
+      # private network, PID, IPC and mount namespaces with a read-only view of the host.
+      - name: Install the sandbox
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "bubblewrap=$BWRAP_APT_VERSION"
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; bwrap needs them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Nobody may ptrace a process that is not their child (the runner, the agent).
+          sudo sysctl -w kernel.yama.ptrace_scope=2
+          gobin=$(dirname "$(command -v go)")
+          goroot=$(go env GOROOT)
+          w="$RUNNER_TEMP/wardend-sandbox"
+          cat > "$w" <<'WRAP'
+          #!/bin/bash -p
+          # wardend-sandbox: run go, gofmt or read-only git inside bubblewrap.
+          # Generated by .github/workflows/upstream-sync.yml. -p: ignore BASH_ENV and friends.
+          set -euo pipefail
+          WS='@WS@'; GOBIN_DIR='@GOBIN@'; GOROOT_DIR='@GOROOT@'; SBX='@SBX@'; HOMEDIR='@HOME@'; RT='@RT@'
+          case "${1:-}" in
+            go|gofmt) cmd=("$GOBIN_DIR/$1"); shift ;;
+            git)
+              case "${2:-}" in status|diff|log|show) ;; *) echo "wardend-sandbox: only git status|diff|log|show" >&2; exit 2 ;; esac
+              cmd=(/usr/bin/git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external=); shift ;;
+            __probe) cmd=(/usr/local/bin/wardend-upstream sandbox-probe); shift ;;
+            *) echo "wardend-sandbox: only go, gofmt and git status|diff|log|show are allowed" >&2; exit 2 ;;
+          esac
+          cwd=$(pwd -P)
+          case "$cwd/" in "$WS"/*) ;; *) cwd=$WS ;; esac
+          args=(--unshare-all --unshare-user --disable-userns --die-with-parent --new-session
+                --cap-drop ALL --clearenv
+                --ro-bind / / --tmpfs /tmp --tmpfs /run)
+          [ -L /var/run ] || args+=(--tmpfs /var/run)
+          args+=(--tmpfs "$HOMEDIR" --tmpfs "$RT"
+                 --bind "$WS" "$WS" --ro-bind "$WS/.git" "$WS/.git"
+                 --ro-bind "$SBX/gomod" "$SBX/gomod" --bind "$SBX/gocache" "$SBX/gocache"
+                 --proc /proc --dev /dev --chdir "$cwd"
+                 --setenv PATH "$GOBIN_DIR:/usr/local/bin:/usr/bin:/bin"
+                 --setenv HOME "$HOMEDIR" --setenv TMPDIR /tmp --setenv LANG C.UTF-8 --setenv LC_ALL C.UTF-8
+                 --setenv GOROOT "$GOROOT_DIR" --setenv GOPATH "$HOMEDIR/go"
+                 --setenv GOMODCACHE "$SBX/gomod" --setenv GOCACHE "$SBX/gocache"
+                 --setenv GOFLAGS "-mod=readonly -buildvcs=false" --setenv GOPROXY off
+                 --setenv GOSUMDB off --setenv GONOSUMDB '*' --setenv GOTOOLCHAIN local
+                 --setenv GOENV off --setenv CGO_ENABLED 0
+                 --setenv GIT_CONFIG_NOSYSTEM 1 --setenv GIT_CONFIG_GLOBAL /dev/null
+                 --setenv GIT_TERMINAL_PROMPT 0 --setenv GIT_OPTIONAL_LOCKS 0)
+          # env -i: bwrap and its PID 1 inside the sandbox start with an empty environment, so
+          # /proc/1/environ inside cannot show the caller's (Claude Code's) variables.
+          exec env -i /usr/bin/bwrap "${args[@]}" -- "${cmd[@]}" "$@"
+          WRAP
+          sed -i -e "s|@WS@|$GITHUB_WORKSPACE|" -e "s|@GOBIN@|$gobin|" -e "s|@GOROOT@|$goroot|" \
+                 -e "s|@SBX@|$SBX_ROOT|" -e "s|@HOME@|$HOME|" -e "s|@RT@|$RUNNER_TEMP|" "$w"
+          sudo install -o root -g root -m 0755 "$w" "$SANDBOX"
+          rm -f "$w"
+
+      # claude-code-action installs Bun through oven-sh/setup-bun, a JavaScript action that
+      # would be downloaded into a runner-writable directory during the agent step. A pinned,
+      # checksummed, root-owned Bun avoids that action entirely (path_to_bun_executable).
+      - name: Install Bun
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download "bun-v$BUN_VERSION" -R oven-sh/bun -p bun-linux-x64.zip -D "$RUNNER_TEMP" --clobber
+          echo "$BUN_SHA256  $RUNNER_TEMP/bun-linux-x64.zip" | sha256sum -c --strict -
+          unzip -q -o "$RUNNER_TEMP/bun-linux-x64.zip" -d "$RUNNER_TEMP/bun"
+          sudo install -D -o root -g root -m 0755 "$RUNNER_TEMP/bun/bun-linux-x64/bun" "$BUN"
+          rm -rf "$RUNNER_TEMP/bun" "$RUNNER_TEMP/bun-linux-x64.zip"
+
+      # The last privileged step. After it, the runner user has no sudo, no docker daemon and
+      # cannot change the code of the actions that run after the agent.
+      - name: Lock down the runner
+        run: |
+          set -eu
+          actions="$(dirname "$RUNNER_WORKSPACE")/_actions"
+          if [ ! -d "$actions/actions" ]; then
+            echo "::error::Actions directory not found at $actions; cannot protect the post-agent actions. Failing closed."
+            exit 1
+          fi
+          # actions/* (setup-go, download/upload-artifact) become root-owned. _actions itself is
+          # root-owned and sticky: still writable for actions downloaded later, but the runner
+          # user cannot rename or replace the root-owned directories in it.
+          sudo chown -R root:root "$actions/actions"
+          sudo chmod -R go-w "$actions/actions"
+          sudo chown root:root "$actions"
+          sudo chmod 1777 "$actions"
+          # Docker: its socket is root-equivalent and the runner user is in the docker group.
+          sudo systemctl stop docker.socket docker.service containerd.service
+          sudo systemctl mask docker.socket docker.service containerd.service
+          sudo rm -f /var/run/docker.sock /run/docker.sock /run/containerd/containerd.sock
+          if docker info >/dev/null 2>&1; then echo "::error::docker is still reachable"; exit 1; fi
+          # Drop sudo last.
+          sudo sh -c 'rm -f /etc/sudoers.d/*'
+          if sudo -n true 2>/dev/null; then
+            echo "::error::sudo still works after removing the sudoers entries. Failing closed."
+            exit 1
+          fi
+          echo "runner locked down: no sudo, no docker"
+
+      # Proves the sandbox before any money is spent and before untrusted text is read: no
+      # network, own PID namespace, no host environment, .git and the module cache read-only,
+      # $RUNNER_TEMP empty, no write reaches the host outside the workspace. Then an offline
+      # build with the warmed caches.
+      - name: Sandbox self-test
+        run: |
+          set -eu
+          canary=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          export SBX_CANARY="$canary"
+          hw1="$RUNNER_TEMP/sbx-probe-$canary" hw2="$HOME/sbx-probe-$canary" hw3="/tmp/sbx-probe-$canary"
+          "$SANDBOX" __probe -workspace "$GITHUB_WORKSPACE" -canary "$canary" \
+            -ro "$GITHUB_WORKSPACE/.git" -ro "$SBX_ROOT/gomod" -ro "$(go env GOROOT)" -ro /usr/local/bin -ro /etc \
+            -empty "$RUNNER_TEMP" \
+            -host-write "$hw1" -host-write "$hw2" -host-write "$hw3"
+          "$TOOL" check-host-writes "$hw1" "$hw2" "$hw3"
+          "$SANDBOX" go build ./...
+          "$SANDBOX" git status --short >/dev/null
+          if "$SANDBOX" sh -c true 2>/dev/null; then echo "::error::the sandbox wrapper ran a shell"; exit 1; fi
+          echo "sandbox self-test passed"
+
+      - name: Read configuration
+        id: cfg
+        env:
+          MODEL: ${{ vars.UPSTREAM_SYNC_MODEL || 'claude-opus-5-5' }}
+          MAX_TURNS: ${{ vars.UPSTREAM_SYNC_MAX_TURNS || '120' }}
+        run: |
+          set -eu
+          grep -Eq '^[A-Za-z0-9._-]{1,64}$' <<<"$MODEL" || { echo "::error::UPSTREAM_SYNC_MODEL has an invalid value"; exit 1; }
+          grep -Eq '^[0-9]{1,3}$' <<<"$MAX_TURNS" || { echo "::error::UPSTREAM_SYNC_MAX_TURNS must be a number up to 999"; exit 1; }
+          ws=$GITHUB_WORKSPACE rt=$RUNNER_TEMP home=$HOME work=$(dirname "$RUNNER_WORKSPACE")
+          for p in "$ws" "$rt" "$home" "$work" "$SANDBOX"; do
+            grep -Eq '^/[A-Za-z0-9._/-]+$' <<<"$p" || { echo "::error::unexpected path $p"; exit 1; }
+          done
+          s=$SANDBOX
+          # Only the sandbox wrapper may run. File edits need no allow rule: acceptEdits accepts
+          # them inside the working directory only and denies the rest (nobody can approve).
+          allow="Read,Glob,Grep,Bash($s go build:*),Bash($s go vet:*),Bash($s go test:*),Bash($s gofmt:*)"
+          allow="$allow,Bash($s git status:*),Bash($s git diff:*),Bash($s git log:*),Bash($s git show:*)"
+          # Deny rules win over allow rules. "//" starts an absolute path. Read rules also
+          # apply to Glob and Grep; Edit rules to every file-writing tool.
+          deny="WebFetch,WebSearch,mcp__github,mcp__github_comment,mcp__github_inline_comment,mcp__github_ci,mcp__github_file_ops"
+          deny="$deny,Bash(git:*),Bash(sudo:*),Bash($s __probe:*)"
+          for t in Read Edit; do
+            deny="$deny,$t(//proc/**),$t(//sys/**),$t(//dev/**),$t(/$rt/**),$t(/$work/_actions/**)"
+            deny="$deny,$t(/$home/.*),$t(/$home/.*/**),$t(/$home/actions-runner/**),$t(/$home/runners/**)"
+            deny="$deny,$t(/$ws/.git),$t(/$ws/.git/**)"
+          done
+          deny="$deny,Edit(/$ws/.github/**),Edit(/$ws/.upstream/**),Edit(/$ws/scripts/upstream/**)"
+          deny="$deny,Edit(//opt/**),Edit(//usr/**),Edit(//etc/**),Edit(//tmp/**)"
+          {
+            echo "model=$MODEL"
+            echo "max_turns=$MAX_TURNS"
+            echo "allow=$allow"
+            echo "deny=$deny"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build agent prompt
+        id: prompt
+        run: |
+          set -eu
+          d="EOF_$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "text<<$d"
+            cat .upstream/prompt.md
+            printf '\n---\nTask message: WRAPPER is %s\nThe work package is in .upstream-work/ in the repository root. Write your summary to .upstream-work/summary.md.\n' "$SANDBOX"
+            echo "$d"
+          } >> "$GITHUB_OUTPUT"
+
+      # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is not set: its PID-namespace isolation would wrap our
+      # bubblewrap sandbox in a second one (nested user namespaces, unvalidated), and the only
+      # command the agent can run already starts with an empty environment.
+      - name: Run Claude Code
+        id: claude
+        timeout-minutes: 60
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Read-only job token: skips the Claude GitHub App token exchange (no id-token permission needed).
+          github_token: ${{ github.token }}
+          path_to_bun_executable: ${{ env.BUN }}
+          prompt: ${{ steps.prompt.outputs.text }}
+          claude_args: |
+            --model ${{ steps.cfg.outputs.model }}
+            --max-turns ${{ steps.cfg.outputs.max_turns }}
+            --permission-mode acceptEdits
+            --allowedTools "${{ steps.cfg.outputs.allow }}"
+            --disallowedTools "${{ steps.cfg.outputs.deny }}"
+
+      # Regular files only, no .git, no symlinks, capped; read with O_NOFOLLOW by the
+      # root-owned tool. No git runs on the agent's tree here or anywhere later.
+      - name: Pack the agent's tree
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        run: |
+          "$TOOL" pack -src "$GITHUB_WORKSPACE" -exclude .upstream-work -out "$RUNNER_TEMP/result"
+
+      # The agent process holds the model credential. Fail before anything is uploaded if it
+      # shows up in the output, raw, hex or base64 (any alignment).
+      - name: Scan the output for the model credential
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          "$TOOL" leakscan -env ANTHROPIC_API_KEY -env CLAUDE_CODE_OAUTH_TOKEN \
+            "$RUNNER_TEMP/result/tree.tar" "$RUNNER_TEMP/result/pack-report.json" "$RUNNER_TEMP/result/summary.md"
+
+      - name: Upload tree and summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-tree
+          path: ${{ runner.temp }}/result
+          if-no-files-found: error
+          retention-days: 7
+
+  patch:
+    name: patch
+    needs: [collect, implement]
+    if: needs.implement.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # No secrets, read-only token, a runner the agent never touched.
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download tree and summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-tree
+          path: ${{ runner.temp }}/in
+
+      # Built from this job's checkout. mkpatch clones the checkout again, extracts the tar
+      # into the clone (regular files only, no .git, no traversal), stages it with system,
+      # global and attribute config disabled, diffs against the base and runs the guard.
+      - name: Compute the patch
+        run: |
+          set -eu
+          go build -trimpath -o "$RUNNER_TEMP/bin-upstream" ./scripts/upstream
+          "$RUNNER_TEMP/bin-upstream" mkpatch -repo "$GITHUB_WORKSPACE" -in "$RUNNER_TEMP/in" -out "$RUNNER_TEMP/result"
+
+      - name: Upload patch and summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-result
+          path: ${{ runner.temp }}/result
+          if-no-files-found: ignore
+          retention-days: 7
+
+  open-pr:
+    name: open-pr
+    needs: [collect, patch]
+    if: needs.patch.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The only job with write access, and it runs no AI: push the branch and open the PR.
+    permissions:
+      contents: write # push upstream-sync/* branch
+      pull-requests: write # open the PR, create labels
+    steps:
+      # A manual run from another branch is a test run: it ends after patch, artifacts only.
+      - name: Only open PRs from the default branch
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          def=$(gh api "repos/$REPO" --jq .default_branch)
+          if [ "$REF_NAME" != "$def" ]; then
+            echo "::notice title=upstream-sync::Run on '$REF_NAME', not the default branch '$def'; not opening a pull request. Patch and summary are in the upstream-result artifact."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "base=$def" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out base branch
+        if: steps.base.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.base.outputs.go == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download work package index
+        if: steps.base.outputs.go == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-work
+          path: ${{ runner.temp }}/in/work
+
+      - name: Download patch and summary
+        if: steps.base.outputs.go == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-result
+          path: ${{ runner.temp }}/in/result
+
+      # Deterministic: applies the patch, refuses protected paths, modes other than 100644,
+      # binary content and go.mod directive changes, advances .upstream/state.json from the
+      # collector's index, writes the sanitised PR body.
+      - name: Guard and apply patch
+        id: prepare
+        if: steps.base.outputs.go == 'true'
+        env:
+          HAVE_PAT: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
+        run: |
+          set -eu
+          go build -o "$RUNNER_TEMP/bin-upstream" ./scripts/upstream
+          fallback=false
+          [ "$HAVE_PAT" = "true" ] || fallback=true
+          "$RUNNER_TEMP/bin-upstream" prepare-pr \
+            -repo "$GITHUB_WORKSPACE" \
+            -index "$RUNNER_TEMP/in/work/index.json" \
+            -patch "$RUNNER_TEMP/in/result/changes.patch" \
+            -summary "$RUNNER_TEMP/in/result/summary.md" \
+            -out "$RUNNER_TEMP/pr" \
+            -date "$(date -u +%Y%m%d)" \
+            -token-fallback="$fallback"
+
+      - name: Commit and push branch
+        id: push
+        if: steps.base.outputs.go == 'true'
+        env:
+          # A PAT or app token is needed for CI to run on the PR; GITHUB_TOKEN is the fallback.
+          TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          BRANCH: ${{ steps.prepare.outputs.branch }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -eu
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null 2>&1; then
+            BRANCH="$BRANCH-$RUN_NUMBER"
+          fi
+          git checkout -q -b "$BRANCH"
+          git -c core.hooksPath=/dev/null \
+              -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -F "$RUNNER_TEMP/pr/commit-msg.txt"
+          git -c core.hooksPath=/dev/null push -q origin "HEAD:refs/heads/$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Open pull request
+        if: steps.base.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ steps.base.outputs.base }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          TITLE: ${{ steps.prepare.outputs.title }}
+          LABELS: ${{ steps.prepare.outputs.labels }}
+        run: |
+          set -eu
+          args=""
+          for l in $(printf '%s' "$LABELS" | tr ',' ' '); do
+            gh label create "$l" --repo "$REPO" --force --color "$([ "$l" = upstream-sync ] && echo 1d76db || echo fbca04)" \
+              --description "$([ "$l" = upstream-sync ] && echo 'Automated upstream port' || echo 'go.mod or go.sum changed: review new modules')" >/dev/null 2>&1 || true
+            args="$args --label $l"
+          done
+          # shellcheck disable=SC2086
+          if ! url=$(gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/pr/pr-body.md" $args); then
+            echo "::error::Could not open the PR. Enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', or set UPSTREAM_SYNC_TOKEN. The branch $BRANCH was pushed."
+            exit 1
+          fi
+          echo "::notice title=upstream-sync::Opened $url"
+          echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"

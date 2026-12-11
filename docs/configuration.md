@@ -1,0 +1,206 @@
+# Configuration
+
+wardend is configured only through `WARDEND_*` environment variables. There is no
+configuration file and nothing can be changed at runtime, not even from the admin
+panel. Every value is validated at startup; an unknown value, an out-of-range
+number or an unsafe combination makes the server refuse to start and print the
+reason.
+
+This list is collected from the code (`internal/config/config.go` and the settings
+readers of the modules). Run `grep -rhoE 'WARDEND_[A-Z0-9_]+' internal cmd | sort -u`
+to check it against the source.
+
+## Value formats
+
+| Type | Format |
+| --- | --- |
+| bool | `true`, `false`, `1` or `0` (case-insensitive). Anything else is an error. |
+| int | Decimal integer inside the range given in the table. |
+| size | Integer number of bytes. |
+| duration | Go duration such as `90s`, `20m`, `2h`, `720h`. There is no `d` unit; use hours. |
+| list | Comma-separated, empty entries ignored. |
+
+An empty variable counts as unset, so the default applies.
+
+### Secrets and `_FILE`
+
+`WARDEND_ADMIN_TOKEN`, `WARDEND_SMTP_PASSWORD` and `WARDEND_HIBP_API_KEY` also accept a
+`_FILE` variant (`WARDEND_ADMIN_TOKEN_FILE=/run/secrets/admin_token`) that names a file
+holding the value; trailing newlines are removed. Setting both the plain variable and
+its `_FILE` variant is an error. Prefer `_FILE` (Docker or Kubernetes secrets) so that
+the value does not show up in `docker inspect` or the process environment.
+
+## Core
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
+| `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
+| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, attachments and send files. The container image sets `/data`. Must be writable by the server user. |
+| `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. |
+| `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
+| `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
+| `WARDEND_ALLOWED_IFRAME_ANCESTORS` | empty | Extra `frame-ancestors` sources for the web vault CSP, space separated. May not contain `;`, `,`, quotes or newlines. |
+| `WARDEND_ALLOWED_CONNECT_SRC` | empty | Extra `connect-src` sources for the web vault CSP, same format. |
+| `WARDEND_CLIENT_FEATURE_FLAGS` | empty | List of extra client feature flags to turn on in `/api/config`. Names are lowercase letters, digits and dashes. |
+| `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |
+| `WARDEND_FILL_ASSIST_RULES_URL` | `https://fillassist.bitwarden.com` | Autofill rules URL advertised to clients. Must be an `https` URL. |
+| `WARDEND_HIBP_API_KEY` (and `_FILE`) | empty | API key for the "Have I Been Pwned" breach report in the web vault. The server then calls haveibeenpwned.com on behalf of the client. |
+
+## Accounts and signups
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_SIGNUPS_ALLOWED` | `false` | Allow anyone to register. Off by default: create the first account with this on, then turn it off. Invitations and the domain list below still apply. |
+| `WARDEND_SIGNUPS_VERIFY` | `false` | Require a verified email address before the account is created. Needs SMTP. |
+| `WARDEND_SIGNUPS_DOMAINS_ALLOWED` | empty | List of email domains. When set, only these domains may register, even if signups are open. |
+| `WARDEND_INVITATIONS_ALLOWED` | `true` | Allow organization invitations for addresses without an account. |
+| `WARDEND_INVITATION_ORG_NAME` | `wardend` | Organization name shown in invitation mails when none applies. |
+| `WARDEND_INVITATION_LIFETIME` | `120h` | How long an invitation token is valid (1h to 2160h). |
+| `WARDEND_EMAIL_CHANGE_ALLOWED` | `true` | Allow users to change their email address. |
+| `WARDEND_PASSWORD_HINTS_ALLOWED` | `true` | Allow master password hints. |
+| `WARDEND_SHOW_PASSWORD_HINT` | `false` | Show the hint in the API response when mail is not configured. Off by default because it gives the hint to anyone who knows the email address. |
+| `WARDEND_EMERGENCY_ACCESS_ALLOWED` | `true` | Enable emergency access. |
+| `WARDEND_EMAIL_TOKEN_LIFETIME` | `24h` | Validity of email verification, account deletion and email change codes (5m to 168h). |
+| `WARDEND_REQUIRE_DEVICE_EMAIL` | `false` | Require an emailed code to log in from a new device. Needs SMTP. |
+| `WARDEND_CLIENT_KDF_ITERATIONS` | `600000` | PBKDF2 iterations for new accounts and the answer for unknown email addresses (100000 to 10000000). Clients may choose a higher value, never below 100000. |
+| `WARDEND_PASSWORD_ITERATIONS` | `600000` | Server-side PBKDF2 rounds applied on top of the client's master password hash (100000 to 10000000). |
+| `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |
+| `WARDEND_REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime (1h to 8760h). May not be shorter than the access token lifetime. |
+| `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `2160h` | Refresh token lifetime for mobile clients (1h to 8760h). |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+
+## Organizations
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_ORG_CREATION_USERS` | `all` | Who may create organizations: `all`, `none`, or a list of email addresses. |
+| `WARDEND_ORG_GROUPS_ENABLED` | `true` | Enable groups in organizations. |
+| `WARDEND_ORG_CUSTOM_ROLES` | `false` | Enable custom roles with per-permission settings. |
+| `WARDEND_ORG_EVENTS_ENABLED` | `true` | Record organization audit events. |
+| `WARDEND_EVENTS_DAYS_RETAIN` | `365` | Days to keep audit events; `0` keeps them forever (maximum 36500). |
+| `WARDEND_ORG_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per organization; `0` is unlimited. |
+
+## Vault, sends and attachments
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_SENDS_ALLOWED` | `true` | Enable Sends. |
+| `WARDEND_MAX_ATTACHMENT_SIZE` | `104857600` (100 MiB) | Largest single attachment, in bytes. |
+| `WARDEND_MAX_SEND_FILE_SIZE` | `104857600` (100 MiB) | Largest single file Send, in bytes. |
+| `WARDEND_USER_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per user; `0` is unlimited. |
+| `WARDEND_USER_SEND_LIMIT` | `0` | Total Send file bytes per user; `0` is unlimited. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send per minute, after the burst. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send. |
+| `WARDEND_INVITE_RATE_LIMIT_PER_HOUR` | `20` | Invitation mails one user may trigger per hour (organization and emergency access count separately); `0` disables the limit. |
+| `WARDEND_MAX_JSON_BODY` | `4194304` (4 MiB) | Largest JSON or form request body, in bytes (65536 to 536870912). |
+| `WARDEND_MAX_IMPORT_BODY` | `67108864` (64 MiB) | Largest body for import, share and key rotation requests (65536 to 1073741824). Raised to `WARDEND_MAX_JSON_BODY` if that is larger. |
+| `WARDEND_TRASH_AUTO_DELETE_DAYS` | `0` | Permanently delete trashed items after this many days; `0` keeps them until the user empties the trash (maximum 36500). |
+
+## Security, limits and proxies
+
+Rate limits are token buckets per client IP (and per account for logins). `BURST` is
+the number of requests allowed at once, `PER_MINUTE` the refill rate. Both range from
+1 to 1000000. Behind a proxy, set `WARDEND_TRUSTED_PROXIES`, or every client looks like
+the proxy and shares one bucket.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_TRUSTED_PROXIES` | empty | List of IPs or CIDR ranges of reverse proxies whose client IP header is believed. Empty means the TCP peer address is always the client address. Ranges wider than `/8` are refused. IPv4-mapped IPv6 ranges (`::ffff:10.0.0.0/104`) are read as the IPv4 range they mean. When a loopback or private address that is not listed sends the client IP header, the header is ignored and the server logs one warning: that is usually your own proxy missing from this list. |
+| `WARDEND_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header the trusted proxy sets. One of `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Fly-Client-IP`. |
+| `WARDEND_RATELIMIT_LOGIN_PER_MINUTE` / `_BURST` | `10` / `10` | Password and token requests on `/identity/connect/token` per IP; also the budget of failed logins per (account, IP) pair, so failures from one address never lock the owner out elsewhere. |
+| `WARDEND_RATELIMIT_LOGIN_ACCOUNT_PER_MINUTE` / `_BURST` | `300` / `300` | Failed logins per account from all addresses together: a backstop against distributed guessing. Logins from a device the account already knows are exempt from it. |
+| `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
+| `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
+| `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |
+| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. |
+| `WARDEND_MAIL_UNAUTH_PER_HOUR` | `300` | Such mails to all addresses together per hour (1 to 1000000). |
+| `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
+| `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
+| `WARDEND_HTTP_READ_TIMEOUT` | `10m` | Time allowed to read a whole request, including uploads (10s to 24h). |
+| `WARDEND_HTTP_BODY_READ_TIMEOUT` | `30s` | Time allowed to read a JSON or form request body (1s to 1h). Streamed uploads (attachments, file sends) and routes that opt out keep `WARDEND_HTTP_READ_TIMEOUT`. Unauthenticated endpoints also accept at most 64 KiB (256 KiB for registration), whatever `WARDEND_MAX_JSON_BODY` says. |
+| `WARDEND_HTTP_IDLE_TIMEOUT` | `2m` | Keep-alive idle timeout (1s to 1h). |
+| `WARDEND_HTTP_MAX_HEADER_BYTES` | `65536` | Largest request header block (4096 to 1048576). |
+
+## Admin panel
+
+The panel at `/admin` exists only when an admin token is set; otherwise every `/admin`
+route answers 404. The panel lists and manages users (invite, disable, deauthorize, remove two-factor, delete)
+and organizations, shows diagnostics, sends a test mail and downloads a database backup. It
+does not edit configuration.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_ADMIN_TOKEN` (and `_FILE`) | empty (panel disabled) | Argon2id PHC string, for example `$argon2id$v=19$m=...`. Plain-text tokens are refused. Create one with `echo 'a long password' \| wardend hash` (12 characters or more). |
+| `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). |
+
+## SMTP
+
+Mail is enabled when both `WARDEND_SMTP_HOST` and `WARDEND_SMTP_FROM` are set; setting
+only one is an error. Without mail, features that need it (signup verification,
+device email, email two-factor, invitations by mail) are unavailable.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_SMTP_HOST` | empty | SMTP server host name. |
+| `WARDEND_SMTP_FROM` | empty | Sender address. |
+| `WARDEND_SMTP_FROM_NAME` | `wardend` | Sender display name. |
+| `WARDEND_SMTP_SECURITY` | `starttls` | `starttls`, `force_tls` (implicit TLS) or `off`. `off` together with a password is refused unless the host is local. |
+| `WARDEND_SMTP_PORT` | `587` for `starttls`, `465` for `force_tls`, `25` for `off` | Port (1 to 65535). |
+| `WARDEND_SMTP_USERNAME` | empty | Login user. Username and password must be set together. |
+| `WARDEND_SMTP_PASSWORD` (and `_FILE`) | empty | Login password. |
+| `WARDEND_SMTP_HELLO_NAME` | host of `WARDEND_DOMAIN` | Name sent in EHLO. |
+| `WARDEND_SMTP_TIMEOUT` | `15s` | Dial timeout (1s to 5m). A whole session may take twice as long. |
+| `WARDEND_SMTP_QUEUE_SIZE` | `256` | Mails that may wait for delivery before sending fails (1 to 100000). |
+| `WARDEND_SMTP_PRIORITY_QUEUE_SIZE` | `64` | Separate queue for security-critical mails (2FA and protected-action codes, send codes, new-device and lockout alerts), so bulk mails cannot crowd them out (1 to 100000). One extra SMTP session serves only this queue, and every worker takes from it first. |
+| `WARDEND_SMTP_WORKERS` | `2` | Concurrent SMTP sessions (1 to 32). |
+| `WARDEND_SMTP_DRAIN_TIMEOUT` | `10s` | Time allowed to flush the queue at shutdown (1s to 5m). |
+| `WARDEND_SMTP_ACCEPT_INVALID_CERTS` | `false` | Skip certificate verification of the SMTP server. Mail and credentials can then be intercepted; the server logs a warning. Do not use outside tests. |
+
+## Two-factor authentication
+
+Authenticator apps (TOTP), email codes, WebAuthn security keys, recovery codes and
+passkey login are available. Duo and YubiKey OTP are not.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_EMAIL_2FA_ENABLED` | `true` when SMTP is configured, otherwise `false` | Offer email codes as a two-factor method. |
+| `WARDEND_EMAIL_2FA_EXPIRATION` | `10m` | Validity of an emailed code (1m to 24h). |
+| `WARDEND_EMAIL_2FA_ATTEMPTS` | `3` | Wrong guesses allowed per emailed code (1 to 10). |
+| `WARDEND_EMAIL_2FA_TOKEN_SIZE` | `6` | Digits of an emailed code (6 to 20). |
+| `WARDEND_INCOMPLETE_2FA_TIME_LIMIT_MINUTES` | `3` | Minutes after which a login that stopped at the two-factor step triggers a warning mail; `0` disables it (maximum 1440). Needs email two-factor to be enabled. |
+| `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
+| `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
+| `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
+
+## Icons
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_ICON_SERVICE` | `internal` | `internal` fetches site icons through the server and caches them; `none` disables icons. |
+| `WARDEND_ICON_REDIRECT_URL` | empty | Redirect clients to an external icon service instead of fetching: a preset (`bitwarden`, `duckduckgo`, `google`) or an `https` URL with `{}` exactly once for the domain. Ignored when the service is `none`. The clients then contact that service directly. |
+| `WARDEND_ICON_REDIRECT_CODE` | `302` | HTTP status for the redirect: 301, 302, 307 or 308. |
+| `WARDEND_ICON_CACHE_TTL` | `720h` | How long a fetched icon is cached (0 to 8760h). |
+| `WARDEND_ICON_CACHE_NEGTTL` | `72h` | How long a failed lookup is cached (0 to 8760h). |
+| `WARDEND_ICON_FETCH_TIMEOUT` | `10s` | Timeout for fetching one icon (1s to 1m); values above 8s are capped at 8s. |
+| `WARDEND_ICON_MAX_CONCURRENT` | `8` | Concurrent icon fetches (1 to 256). |
+| `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |
+| `WARDEND_ICON_CACHE_MAX_BYTES` | `268435456` | Total size budget of the icon cache (minimum 1 MiB); oldest entries are evicted first. |
+| `WARDEND_ICON_CACHE_MAX_ENTRIES` | `20000` | Maximum number of cached icons. |
+| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; domains that match are never fetched. |
+
+## WebSocket notifications
+
+Clients use `/notifications/hub` (and `/notifications/anonymous-hub` for login with
+device) to get live sync updates. A reverse proxy must pass WebSocket upgrades on
+these paths.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WARDEND_WEBSOCKET_ENABLED` | `true` | Enable the notification hub. Clients fall back to polling when off. |
+| `WARDEND_WS_MAX_CONNECTIONS` | `10000` | Total connections (1 to 1000000). |
+| `WARDEND_WS_MAX_CONNECTIONS_PER_USER` | `20` | Connections per user (1 to 1000). |
+| `WARDEND_WS_MAX_ANONYMOUS` | 10% of `WARDEND_WS_MAX_CONNECTIONS` | Unauthenticated connections in total (1 to `WARDEND_WS_MAX_CONNECTIONS`), so devices waiting for a login approval cannot take the slots of logged-in users. Such a connection is accepted only for a pending, unexpired login-with-device request. |
+| `WARDEND_WS_MAX_ANONYMOUS_PER_IP` | `25` | Unauthenticated connections per client IP (1 to 1000). |
+| `WARDEND_WS_SEND_QUEUE` | `64` | Queued frames per connection before a slow client is dropped (1 to 10000). |
+| `WARDEND_WS_REVALIDATE_INTERVAL` | `2m` | How often a connection's access token is rechecked (1s to 1h). |

@@ -1,0 +1,21 @@
+# Keep the build context to what the Dockerfile needs.
+.git
+.github
+.gitignore
+.dockerignore
+.golangci.yml
+.claude
+.upstream
+scripts
+docs
+dist
+bin
+coverage.out
+*.md
+!LICENSE
+Dockerfile
+Makefile
+*_test.go
+testdata
+data
+web-vault

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "upstreams": {
+    "server": {
+      "include": [
+        "src/Api/**",
+        "src/Identity/**",
+        "src/Core/**",
+        "src/Notifications/**",
+        "src/Icons/**",
+        "src/Events/**",
+        "src/Infrastructure.EntityFramework/Models/**",
+        "src/Infrastructure.EntityFramework/**/Models/**",
+        "src/Sql/dbo/Tables/**",
+        "util/Migrator/**",
+        "util/SqliteMigrations/Migrations/**"
+      ],
+      "exclude": [
+        "**/*.csproj",
+        "**/*.props",
+        "**/*.targets",
+        "**/packages.lock.json",
+        "**/*.resx",
+        "**/*.cer",
+        "**/Properties/**",
+        "**/obj/**",
+        "**/bin/**",
+        "**/Billing/**",
+        "**/Stripe/**",
+        "**/SecretsManager/**",
+        "**/Scim/**",
+        "**/Pam/**",
+        "**/Dirt/**",
+        "**/Providers/**",
+        "**/Commercial*/**",
+        "**/Licensing/**",
+        "**/MailTemplates/**",
+        "**/*Tests/**",
+        "**/*Test/**",
+        "**/*.md"
+      ]
+    },
+    "vaultwarden": {
+      "include": [
+        "src/**",
+        "migrations/**"
+      ],
+      "exclude": [
+        "src/static/images/**",
+        "src/static/scripts/**",
+        "migrations/mysql/**",
+        "migrations/postgresql/**",
+        "**/*.md"
+      ]
+    }
+  }
+}

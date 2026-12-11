@@ -1,0 +1,52 @@
+{{template "head" .}}
+<h1>Users ({{len .Users}})</h1>
+<form method="post" action="{{.Base}}/invite" class="row">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Invite by email <input type="email" name="email" required maxlength="256"></label>
+<button type="submit">Invite</button>
+</form>
+<table>
+<thead><tr><th>Email</th><th>Name</th><th>Created</th><th>Last active</th><th>2FA</th><th>Verified</th><th>Enabled</th><th>Orgs</th><th>Items</th><th>Attachments</th><th>Actions</th></tr></thead>
+<tbody>
+{{range .Users}}
+<tr>
+<td>{{.Email}}</td>
+<td>{{.Name}}</td>
+<td>{{.Created}}</td>
+<td>{{.LastActive}}</td>
+<td>{{if .TwoFactor}}yes{{else}}no{{end}}</td>
+<td>{{if .Verified}}yes{{else}}no{{end}}</td>
+<td>{{if .Enabled}}yes{{else}}no{{end}}</td>
+<td>{{.Orgs}}</td>
+<td>{{.Ciphers}}</td>
+<td>{{.Size}}</td>
+<td class="actions">
+{{$id := .ID}}
+<form method="post" action="{{$.Base}}/users/{{$id}}/deauth" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Deauthorize</button></form>
+{{if .Enabled}}<form method="post" action="{{$.Base}}/users/{{$id}}/disable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Disable</button></form>
+{{else}}<form method="post" action="{{$.Base}}/users/{{$id}}/enable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Enable</button></form>{{end}}
+{{if .TwoFactor}}<form method="post" action="{{$.Base}}/users/{{$id}}/remove-2fa" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Remove 2FA</button></form>{{end}}
+{{if not .HasPassword}}<form method="post" action="{{$.Base}}/users/{{$id}}/resend-invite" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Resend invite</button></form>{{end}}
+<a class="button danger" href="{{$.Base}}/users/{{$id}}/delete">Delete</a>
+</td>
+</tr>
+{{else}}
+<tr><td colspan="11">No users.</td></tr>
+{{end}}
+</tbody>
+</table>
+<h2>Pending invitations ({{len .Invitations}})</h2>
+<table>
+<thead><tr><th>Email</th><th>Actions</th></tr></thead>
+<tbody>
+{{range .Invitations}}
+<tr><td>{{.}}</td><td class="actions">
+<form method="post" action="{{$.Base}}/invitations/resend" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="email" value="{{.}}"><button type="submit">Resend</button></form>
+<form method="post" action="{{$.Base}}/invitations/revoke" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="email" value="{{.}}"><button type="submit">Revoke</button></form>
+</td></tr>
+{{else}}
+<tr><td colspan="2">None.</td></tr>
+{{end}}
+</tbody>
+</table>
+{{template "foot" .}}

@@ -110,7 +110,7 @@ func b64Len(p string) (int, bool) {
 	}
 	for i := 0; i < len(data); i++ {
 		c := data[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/') {
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '/' {
 			return 0, false
 		}
 	}

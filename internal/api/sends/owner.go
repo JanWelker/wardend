@@ -113,7 +113,7 @@ func (h *handler) enforcePolicy(ctx context.Context, userID string, s *model.Sen
 
 // apply copies the request onto s and validates it. create is true for new
 // sends. File data of file sends is handled by the caller.
-func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
+func (h *handler) apply(req *sendRequest, s *model.Send, create bool) error {
 	now := h.d.Now()
 	if req.Type != s.Type {
 		return httpx.BadRequest("Sends can't change type")
@@ -171,7 +171,10 @@ func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
 		s.Data = string(b)
 	}
 
-	// Auth type: old clients do not send one.
+	// Auth type: old clients do not send one. On an edit, a body that names
+	// no type and carries neither a password nor emails (old clients never
+	// have the secret to resend) keeps the stored protection; dropping it
+	// takes an explicit authType of none or PUT /sends/{id}/remove-auth.
 	at := authNone
 	switch {
 	case req.AuthType != nil:
@@ -180,12 +183,19 @@ func (h *handler) apply(req *sendRequest, s *model.Send, _ bool) error {
 		at = authPassword
 	case req.Emails != nil && strings.TrimSpace(*req.Emails) != "":
 		at = authEmail
+	case !create:
+		at = s.AuthType
 	}
 	if req.Password != nil && len(*req.Password) > maxEncLen {
 		return httpx.BadRequest("The send password is too long.")
 	}
 	switch at {
 	case authEmail:
+		if !create && s.AuthType == authEmail && s.Emails != nil && *s.Emails != "" &&
+			(req.Emails == nil || strings.TrimSpace(*req.Emails) == "") && (req.Password == nil || *req.Password == "") {
+			// Same restriction, list not resent: keep it as stored.
+			break
+		}
 		if !h.d.Config.MailEnabled() {
 			return httpx.BadRequest("Email are disabled, cannot send verification code")
 		}

@@ -164,11 +164,14 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("GET /api/accounts/key-management/key-rotation-data", h.keyRotationData)
 	a.Handle("POST /api/accounts/key-management/rotate-user-account-keys", h.rotateUserAccountKeys, httpx.LongBodyRead)
 
-	d.Hooks.OnBeforeUserDelete(h.beforeUserDelete)
+	d.Hooks.OnUserDeleteCleanup(h.userDeleteCleanup)
 	if h.trashDays > 0 {
 		d.Jobs.Every("vault-purge-trash", time.Hour, h.purgeTrash)
 	}
 	d.Jobs.Every("vault-purge-pending-attachments", 15*time.Minute, h.purgePendingAttachments)
+	d.Jobs.Every("vault-sweep-attachment-files", 6*time.Hour, func(ctx context.Context) error {
+		return h.sweepAttachmentFiles(ctx, orphanGrace)
+	})
 	return nil
 }
 
@@ -438,14 +441,52 @@ func listJSON(data any) map[string]any {
 	return map[string]any{"data": data, "object": "list", "continuationToken": nil}
 }
 
-// beforeUserDelete removes the attachment files of the user's personal
-// ciphers; the rows go with the user through foreign keys.
-func (h *handler) beforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) error {
+// userDeleteCleanup collects the ciphers with attachment files of the user's
+// personal vault inside the delete transaction and removes the files after
+// it committed; the rows go with the user through foreign keys. Removing
+// them earlier would lose them for good when the deletion is refused or
+// rolled back.
+func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
 	ids, err := tx.CipherIDsWithAttachments(ctx, u.ID, "")
 	if err != nil {
-		return fmt.Errorf("list attachment ciphers: %w", err)
+		return nil, fmt.Errorf("list attachment ciphers: %w", err)
 	}
-	h.deleteCipherFiles(ids...)
+	return func() { h.deleteCipherFiles(ids...) }, nil
+}
+
+// orphanGrace is how old an attachment directory must be before the sweep
+// may remove it.
+const orphanGrace = 24 * time.Hour
+
+// sweepAttachmentFiles removes attachment directories whose cipher no longer
+// exists, left by a file removal that failed after the rows were deleted
+// (files are only removed once the deleting transaction committed).
+func (h *handler) sweepAttachmentFiles(ctx context.Context, grace time.Duration) error {
+	l, ok := h.d.Files.(interface {
+		ListDirs(storage.Area) ([]storage.FileInfo, error)
+	})
+	if !ok {
+		return nil
+	}
+	dirs, err := l.ListDirs(storage.Attachments)
+	if err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Since(dir.ModTime) < grace {
+			continue
+		}
+		if _, err := h.d.Store.GetCipher(ctx, dir.Name); !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		h.deleteCipherFiles(dir.Name)
+	}
 	return nil
 }
 

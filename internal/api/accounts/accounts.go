@@ -724,12 +724,19 @@ func DeleteUser(ctx context.Context, d *app.Deps, u *model.User) error {
 	if derr != nil {
 		d.Log.Warn("listing devices before user delete", "err", derr)
 	}
+	// Files on disk cannot be rolled back, so the hooks only collect what to
+	// remove; it is removed once the transaction has committed.
+	var after func()
 	err := d.Store.Tx(ctx, func(tx *store.Store) error {
-		if err := d.Hooks.BeforeUserDelete(ctx, tx, u); err != nil {
+		var err error
+		if after, err = d.Hooks.BeforeUserDelete(ctx, tx, u); err != nil {
 			return err
 		}
 		return tx.DeleteUser(ctx, u.ID)
 	})
+	if err == nil {
+		after()
+	}
 	if err != nil {
 		var he *httpx.Error
 		if errors.As(err, &he) {

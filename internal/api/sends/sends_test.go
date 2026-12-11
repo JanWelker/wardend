@@ -935,9 +935,17 @@ func TestPurgeAndUserDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.srv.Deps.Store.Tx(t.Context(), func(tx *store.Store) error { return f.srv.Deps.Hooks.BeforeUserDelete(t.Context(), tx, u) }); err != nil {
+	var after func()
+	if err := f.srv.Deps.Store.Tx(t.Context(), func(tx *store.Store) (err error) {
+		after, err = f.srv.Deps.Hooks.BeforeUserDelete(t.Context(), tx, u)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.srv.Deps.Files.Size("sends", bs["id"].(string)+"/"+bfid); err != nil {
+		t.Fatal("send file removed before the transaction committed")
+	}
+	after()
 	if _, err := f.srv.Deps.Files.Size("sends", bs["id"].(string)+"/"+bfid); err == nil {
 		t.Fatal("send file survived user deletion hook")
 	}

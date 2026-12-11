@@ -224,6 +224,35 @@ type FileInfo struct {
 	ModTime time.Time
 }
 
+// ListDirs returns the directories directly inside area (one per cipher or
+// Send), for the sweeps that remove directories nothing refers to.
+func (f *Files) ListDirs(area Area) ([]FileInfo, error) {
+	if _, err := rel(area, "x"); err != nil {
+		return nil, err
+	}
+	d, err := f.root.Open(string(area))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	ents, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var out []FileInfo
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, FileInfo{Name: e.Name(), ModTime: fi.ModTime()})
+	}
+	return out, nil
+}
+
 // List returns the regular files directly inside area (no recursion). It is
 // used by purge jobs, for example the icon cache.
 func (f *Files) List(area Area) ([]FileInfo, error) {

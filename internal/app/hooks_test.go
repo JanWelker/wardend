@@ -59,8 +59,16 @@ func TestLifecycleHooks(t *testing.T) {
 	stop := errors.New("last owner")
 	h.OnBeforeUserDelete(func(context.Context, *storeT, *model.User) error { return stop })
 	h.OnBeforeUserDelete(func(context.Context, *storeT, *model.User) error { t.Fatal("ran after error"); return nil })
-	if err := h.BeforeUserDelete(ctx, nil, &model.User{}); !errors.Is(err, stop) {
+	collected := 0
+	h.OnUserDeleteCleanup(func(context.Context, *storeT, *model.User) (func(), error) {
+		collected++
+		return func() {}, nil
+	})
+	if _, err := h.BeforeUserDelete(ctx, nil, &model.User{}); !errors.Is(err, stop) {
 		t.Fatal(err)
+	}
+	if collected != 0 {
+		t.Fatal("a collector ran although a refusing hook failed")
 	}
 }
 

@@ -23,8 +23,8 @@ package sends
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -110,7 +110,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 
 	d.Hooks.RegisterGrant("send_access", h.sendAccessGrant)
 	d.Hooks.RegisterSyncSection("sends", h.syncSection)
-	d.Hooks.OnBeforeUserDelete(h.beforeUserDelete)
+	d.Hooks.OnUserDeleteCleanup(h.userDeleteCleanup)
 	d.Jobs.Every("sends-purge", purgeInterval, h.purge)
 	return nil
 }
@@ -127,32 +127,53 @@ func (h *handler) syncSection(ctx context.Context, userID string) (any, error) {
 	return out, nil
 }
 
-// beforeUserDelete removes the files of the user's file sends; the rows go
-// with the user by cascade.
-func (h *handler) beforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) error {
+// userDeleteCleanup collects the user's file sends inside the delete
+// transaction and removes their files after it committed (the rows go with
+// the user by cascade). A refused or rolled back deletion keeps the files.
+func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
 	list, err := tx.ListSends(ctx, u.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var ids []string
 	for _, s := range list {
 		if s.Type == typeFile {
-			if err := h.d.Files.DeleteDir(storage.Sends, s.ID); err != nil {
-				return fmt.Errorf("delete send files: %w", err)
-			}
+			ids = append(ids, s.ID)
 		}
 	}
-	return nil
+	return func() {
+		for _, id := range ids {
+			h.deleteSendFiles(id)
+		}
+	}, nil
 }
 
-// removeSend deletes a send, its files and notifies the owner's devices.
+// deleteSendFiles removes a deleted send's files. Best effort: the row is
+// gone, a leftover directory is wasted space that sweepSendFiles removes.
+func (h *handler) deleteSendFiles(id string) {
+	if err := h.d.Files.DeleteDir(storage.Sends, id); err != nil {
+		h.d.Log.Warn("deleting send files failed", "err", httpx.LogErr(err))
+	}
+}
+
+// beforeSendDelete is a test seam (export_test.go): it runs before the row
+// of removeSend is deleted and may fail it.
+var beforeSendDelete atomic.Pointer[func(id string) error]
+
+// removeSend deletes a send, its files and notifies the owner's devices. The
+// row goes first: files cannot be restored, so they are removed only once
+// the send is gone.
 func (h *handler) removeSend(ctx context.Context, s *model.Send, actingDevice string) error {
-	if s.Type == typeFile {
-		if err := h.d.Files.DeleteDir(storage.Sends, s.ID); err != nil {
-			return fmt.Errorf("delete send files: %w", err)
+	if f := beforeSendDelete.Load(); f != nil {
+		if err := (*f)(s.ID); err != nil {
+			return err
 		}
 	}
 	if err := h.d.Store.DeleteSend(ctx, s.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
+	}
+	if s.Type == typeFile {
+		h.deleteSendFiles(s.ID)
 	}
 	h.touch(ctx, s, app.SyncSendDelete, actingDevice)
 	return nil
@@ -182,7 +203,45 @@ func (h *handler) purge(ctx context.Context) error {
 	if err := h.d.Store.DeleteExpiredSendOTPs(ctx, now); err != nil {
 		errs = append(errs, err)
 	}
+	if err := h.sweepSendFiles(ctx, orphanGrace); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// orphanGrace is how old a file directory must be before the sweep may
+// remove it: the legacy upload stores the file before the row exists.
+const orphanGrace = 24 * time.Hour
+
+// sweepSendFiles removes Send file directories without a Send row, left by
+// a file removal that failed after the row was deleted.
+func (h *handler) sweepSendFiles(ctx context.Context, grace time.Duration) error {
+	l, ok := h.d.Files.(interface {
+		ListDirs(storage.Area) ([]storage.FileInfo, error)
+	})
+	if !ok {
+		return nil
+	}
+	dirs, err := l.ListDirs(storage.Sends)
+	if err != nil {
+		return err
+	}
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Since(dir.ModTime) < grace {
+			continue
+		}
+		if _, err := h.d.Store.GetSend(ctx, dir.Name); !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		h.deleteSendFiles(dir.Name)
+	}
+	return nil
 }
 
 func deviceID(ctx context.Context) string {

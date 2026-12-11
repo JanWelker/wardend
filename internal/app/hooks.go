@@ -30,6 +30,7 @@ type Hooks struct {
 	registrationAllowed []func(ctx context.Context, email string, emailVerified bool) (bool, error)
 	afterRegister       []func(ctx context.Context, u *model.User, info RegistrationInfo) error
 	beforeUserDelete    []func(ctx context.Context, tx *store.Store, u *model.User) error
+	userDeleteCleanup   []func(ctx context.Context, tx *store.Store, u *model.User) (func(), error)
 	afterEmailChange    []func(ctx context.Context, u *model.User, oldEmail string) error
 
 	grants       map[string]GrantHandler
@@ -355,25 +356,57 @@ func (h *Hooks) AfterRegister(ctx context.Context, u *model.User, info Registrat
 // OnBeforeUserDelete adds a function run inside the delete transaction
 // before the user row is removed. Returning an error (an *httpx.Error for a
 // client message, e.g. "Can't delete last owner") aborts the deletion. Use
-// it for what foreign keys cannot do: refusing, deleting files on disk,
-// cleaning rows keyed by email.
+// it to refuse and for database-only cleanup (rows keyed by email). It must
+// not touch anything outside the transaction (files, mail, push): the
+// transaction can still roll back after it ran, and what it did outside the
+// database would stay done. Such work goes through OnUserDeleteCleanup.
 func (h *Hooks) OnBeforeUserDelete(f func(ctx context.Context, tx *store.Store, u *model.User) error) {
 	h.mu.Lock()
 	h.beforeUserDelete = append(h.beforeUserDelete, f)
 	h.mu.Unlock()
 }
 
-// BeforeUserDelete runs the OnBeforeUserDelete functions, stopping at the first error.
-func (h *Hooks) BeforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) error {
+// OnUserDeleteCleanup adds a function run inside the delete transaction,
+// after every OnBeforeUserDelete function accepted. It only reads what it
+// needs (file ids, directories) and returns the cleanup to run once the
+// transaction has committed; the returned function is dropped when the
+// deletion fails. The cleanup logs its own failures: the account is gone.
+func (h *Hooks) OnUserDeleteCleanup(f func(ctx context.Context, tx *store.Store, u *model.User) (func(), error)) {
+	h.mu.Lock()
+	h.userDeleteCleanup = append(h.userDeleteCleanup, f)
+	h.mu.Unlock()
+}
+
+// BeforeUserDelete runs the OnBeforeUserDelete functions (stopping at the
+// first error), then the OnUserDeleteCleanup collectors, so everything that
+// can refuse runs before anything is collected. The returned function runs
+// the collected cleanups; call it only after the transaction committed. It
+// is never nil.
+func (h *Hooks) BeforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
 	h.mu.RLock()
 	fs := append([]func(context.Context, *store.Store, *model.User) error{}, h.beforeUserDelete...)
+	cs := append([]func(context.Context, *store.Store, *model.User) (func(), error){}, h.userDeleteCleanup...)
 	h.mu.RUnlock()
 	for _, f := range fs {
 		if err := f(ctx, tx, u); err != nil {
-			return err
+			return func() {}, err
 		}
 	}
-	return nil
+	var afters []func()
+	for _, f := range cs {
+		a, err := f(ctx, tx, u)
+		if err != nil {
+			return func() {}, err
+		}
+		if a != nil {
+			afters = append(afters, a)
+		}
+	}
+	return func() {
+		for _, a := range afters {
+			a()
+		}
+	}, nil
 }
 
 // OnAfterEmailChange adds a function run after a user changed their email.

@@ -457,6 +457,9 @@ func (h *handler) postSecurityStamp(w http.ResponseWriter, r *http.Request) erro
 		if err := h.d.Store.DeleteDevice(ctx, dv.ID, u.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return httpx.Internal(err)
 		}
+		if dv.PushToken != nil && dv.PushUUID != nil {
+			h.d.PushDevices().UnregisterDevice(ctx, *dv.PushUUID)
+		}
 	}
 	return httpx.NoContent(w)
 }
@@ -702,6 +705,12 @@ func (h *handler) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 // transaction; foreign keys remove everything the user owns. Used by the
 // admin module too.
 func DeleteUser(ctx context.Context, d *app.Deps, u *model.User) error {
+	// The devices go with the user, so note the push devices first: the
+	// relay must still be told to log them out and to forget them.
+	devs, derr := d.Store.ListDevices(ctx, u.ID)
+	if derr != nil {
+		d.Log.Warn("listing devices before user delete", "err", derr)
+	}
 	err := d.Store.Tx(ctx, func(tx *store.Store) error {
 		if err := d.Hooks.BeforeUserDelete(ctx, tx, u); err != nil {
 			return err
@@ -716,6 +725,20 @@ func DeleteUser(ctx context.Context, d *app.Deps, u *model.User) error {
 		return httpx.Internal(err)
 	}
 	d.Notifier.Logout(ctx, u.ID, "")
+	// Logout first: the relay needs the devices to deliver it (the queue
+	// has several workers, so this is best effort ordering).
+	hadPush := false
+	for _, dv := range devs {
+		hadPush = hadPush || dv.PushToken != nil
+	}
+	if hadPush {
+		d.PushDevices().LogoutUser(ctx, u.ID)
+	}
+	for _, dv := range devs {
+		if dv.PushToken != nil && dv.PushUUID != nil {
+			d.PushDevices().UnregisterDevice(ctx, *dv.PushUUID)
+		}
+	}
 	d.Log.Info("user deleted", "user", u.ID)
 	return nil
 }
@@ -852,10 +875,11 @@ func (h *handler) getDevice(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, deviceJSON(dv))
 }
 
-// putDeviceToken stores the push token of the calling device. Push relay
-// registration is not implemented; the token is kept for a future push
-// module. Like upstream, the token always goes to the authenticated device,
-// whatever id is in the path.
+// putDeviceToken stores the push token of the calling device and registers
+// it with the push relay (when configured; best-effort and asynchronous, so
+// a relay outage never fails this request). Like upstream, the token always
+// goes to the authenticated device, whatever id is in the path. An empty
+// token clears the device's token like clear-token does.
 func (h *handler) putDeviceToken(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		PushToken string `json:"pushToken"`
@@ -868,16 +892,50 @@ func (h *handler) putDeviceToken(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	dv := auth.Device(ctx)
+	if req.PushToken == "" {
+		if dv.PushToken != nil {
+			if err := h.d.Store.SetDevicePushToken(ctx, dv.ID, dv.UserID, nil); err != nil {
+				return httpx.Internal(err)
+			}
+			if dv.PushUUID != nil {
+				h.d.PushDevices().UnregisterDevice(ctx, *dv.PushUUID)
+			}
+		}
+		return httpx.NoContent(w)
+	}
+	// Upstream skips the registration when the token did not change.
+	if dv.PushToken != nil && *dv.PushToken == req.PushToken {
+		return httpx.NoContent(w)
+	}
 	if err := h.d.Store.SetDevicePushToken(ctx, dv.ID, dv.UserID, &req.PushToken); err != nil {
 		return httpx.Internal(err)
 	}
+	cp := *dv
+	cp.PushToken = &req.PushToken
+	h.d.PushDevices().RegisterDevice(ctx, &cp)
 	return httpx.NoContent(w)
 }
 
-// clearDeviceToken is called unauthenticated by mobile clients on logout.
-// Without push support there is nothing to clear, and an unauthenticated
-// caller must not be able to modify other users' devices, so it is a no-op.
-func (h *handler) clearDeviceToken(w http.ResponseWriter, _ *http.Request) error {
+// clearDeviceToken is called unauthenticated by mobile clients on logout,
+// when their access token is already gone. It removes the push token of
+// every device row with that client device id and unregisters it from the
+// relay, as vaultwarden does. The caller proves nothing but knowing the
+// (random, client-chosen) device id, so the effect is limited on purpose:
+// it can only switch push off for that device until the app registers
+// again, never read or change anything else, and it is rate limited per IP.
+func (h *handler) clearDeviceToken(w http.ResponseWriter, r *http.Request) error {
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		return httpx.NoContent(w)
+	}
+	ctx := r.Context()
+	pushIDs, err := h.d.Store.ClearPushTokensByDeviceID(ctx, id)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	for _, p := range pushIDs {
+		h.d.PushDevices().UnregisterDevice(ctx, p)
+	}
 	return httpx.NoContent(w)
 }
 

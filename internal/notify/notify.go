@@ -3,9 +3,8 @@
 // login-with-device, and the auth request endpoints (/api/auth-requests).
 // It replaces d.Notifier with the hub and installs Hooks.SetAuthRequests.
 //
-// Not implemented: the mobile push relay (vaultwarden push.rs). Push to
-// phones needs Bitwarden's cloud relay and installation keys; websocket
-// clients (web, desktop, extensions) get real-time sync from the hub.
+// Mobile push is a separate package (internal/push), which wraps the
+// notifier this module installs.
 //
 // Settings (all optional): WARDEND_WEBSOCKET_ENABLED (default true),
 // WARDEND_WS_MAX_CONNECTIONS (10000), WARDEND_WS_MAX_CONNECTIONS_PER_USER

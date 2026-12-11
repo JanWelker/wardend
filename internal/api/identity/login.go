@@ -386,6 +386,11 @@ func CompleteLogin(w http.ResponseWriter, r *http.Request, d *app.Deps, p LoginP
 			return httpx.Internal(err)
 		}
 	}
+	// Like upstream, an existing mobile device re-registers with the push
+	// relay on login (a new one has no token yet). Best effort and queued.
+	if !p.DeviceIsNew && dev.PushToken != nil {
+		d.PushDevices().RegisterDevice(ctx, dev)
+	}
 	d.Log.Info("user logged in", "user", u.ID, "method", p.Method, "ip", httpx.ClientIPString(ctx))
 	return httpx.JSON(w, res)
 }

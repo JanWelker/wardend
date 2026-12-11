@@ -45,7 +45,7 @@ func TestCacheEntryBudgetEvictsOldest(t *testing.T) {
 		t.Fatalf("%d cached files, budget is 10", len(fs))
 	}
 	for _, f := range fs {
-		if f.Name == "site0.example.com.png" {
+		if f.Name == "site0.example.com"+".v2.png" {
 			t.Fatal("oldest entry was not evicted")
 		}
 	}

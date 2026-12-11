@@ -241,8 +241,8 @@ func fakeNet(t *testing.T, h http.Handler, private ...string) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewServer(h)
 	u, _ := url.Parse(ts.URL)
-	hooks = fakeHooks(u.Port(), private...)
-	t.Cleanup(func() { hooks = nil; ts.Close() })
+	hooks.Store(fakeHooks(u.Port(), private...))
+	t.Cleanup(func() { hooks.Store(nil); ts.Close() })
 	return ts
 }
 

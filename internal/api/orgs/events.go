@@ -38,6 +38,7 @@ const (
 	evOrgUserRevoked                 = 1511
 	evOrgUserRestored                = 1512
 	evOrgUserLeft                    = 1516
+	evOrgUserSelfRevoked             = 1518
 	evOrgUserRevoked2FANonCompliance = 1520
 	evOrgUserRevokedSingleOrg        = 1521
 	evOrgUserBannerClicked           = 1522

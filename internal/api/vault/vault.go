@@ -80,6 +80,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("POST /api/ciphers", h.createCipher)
 	a.Handle("POST /api/ciphers/create", h.createCipherShared(scopeUser))
 	a.Handle("POST /api/ciphers/admin", h.createCipherShared(scopeAdmin))
+	a.Handle("GET /api/organizations/{orgId}/export", h.orgExport)
 	a.Handle("GET /api/ciphers/organization-details", h.orgDetails)
 	a.Handle("GET /api/ciphers/organization-details/assigned", h.orgDetailsAssigned)
 	a.Handle("GET /api/ciphers/{id}", h.getCipher(scopeUser))

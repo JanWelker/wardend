@@ -2,6 +2,7 @@ package icons
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -156,45 +157,99 @@ func icoOf(images ...[]byte) []byte {
 	return out
 }
 
+// pixelsOf decodes PNG output and returns the colour of one pixel.
+func pixelsOf(t *testing.T, b []byte) image.Image {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("output is not a PNG: %v", err)
+	}
+	return img
+}
+
 func TestSanitizeICO(t *testing.T) {
-	bmpEntry := dibBytes(8, 8, true)
-	// Slack inside the entry and bytes after the last one are dropped.
-	slack := append(append([]byte(nil), bmpEntry...), []byte("HIDDEN-IN-ENTRY")...)
-	in := append(icoOf(slack, testPNG(8, 8)), []byte("TRAILER")...)
+	small, big := dibBytes(8, 8, true), dibBytes(16, 16, true)
+	// Slack inside an entry and bytes after the last one are dropped; the
+	// largest image wins and the result is a PNG, not an ICO.
+	slack := append(append([]byte(nil), small...), []byte("HIDDEN-IN-ENTRY")...)
+	in := append(icoOf(slack, big), []byte("TRAILER")...)
 	got, ct, ok := sanitizeIcon(in)
-	if !ok || ct != "image/x-icon" {
+	if !ok || ct != "image/png" || detectImage(got) != "image/png" {
 		t.Fatalf("ico: ok=%v ct=%q", ok, ct)
+	}
+	if b := pixelsOf(t, got).Bounds(); b.Dx() != 16 || b.Dy() != 16 {
+		t.Fatalf("kept %v, want the 16x16 image", b)
 	}
 	if bytes.Contains(got, []byte("HIDDEN")) || bytes.Contains(got, []byte("TRAILER")) {
 		t.Fatal("data outside the images survived")
 	}
-	// The result is itself a valid, stable ICO.
-	again, _, ok := sanitizeIcon(got)
-	if !ok || !bytes.Equal(again, got) {
-		t.Fatal("sanitised ICO is not stable")
-	}
-	// Entry pointing past the file, or an embedded PNG with a payload chunk.
-	bad := icoOf(bmpEntry)
+	// Entry pointing past the file.
+	bad := icoOf(small)
 	binary.LittleEndian.PutUint32(bad[6+8:], 1<<20)
 	if _, _, ok := sanitizeIcon(bad); ok {
 		t.Fatal("entry beyond the file accepted")
 	}
+	// An embedded PNG is decoded and encoded again.
 	dirtyPNG := withPNGChunk(t, testPNG(8, 8), "zTXt", []byte("PAYLOAD"))
-	got, _, ok = sanitizeIcon(icoOf(dirtyPNG))
-	if !ok || bytes.Contains(got, []byte("PAYLOAD")) {
+	got, ct, ok = sanitizeIcon(icoOf(dirtyPNG))
+	if !ok || ct != "image/png" || bytes.Contains(got, []byte("PAYLOAD")) {
 		t.Fatalf("png entry: ok=%v", ok)
+	}
+	// A bitmap entry whose pixels carry text: the text must not reach the output.
+	txt := dibBytes(8, 8, true)
+	copy(txt[40:], "C2-PAYLOAD-IN-PIXELS")
+	if got, _, ok := sanitizeIcon(icoOf(txt)); !ok || bytes.Contains(got, []byte("C2-PAYLOAD")) {
+		t.Fatalf("pixel payload relayed or refused: ok=%v", ok)
+	}
+}
+
+func TestSanitizeICOMaskAndPalette(t *testing.T) {
+	// 1-bit icon, 2 colours: red and blue, AND mask hides the first pixel.
+	b := make([]byte, 40)
+	binary.LittleEndian.PutUint32(b[0:], 40)
+	binary.LittleEndian.PutUint32(b[4:], 2)
+	binary.LittleEndian.PutUint32(b[8:], 4) // 2 rows, doubled
+	binary.LittleEndian.PutUint16(b[12:], 1)
+	binary.LittleEndian.PutUint16(b[14:], 1)
+	binary.LittleEndian.PutUint32(b[32:], 2)
+	b = append(b,
+		0, 0, 255, 0, 255, 0, 0, 0, // palette: red, blue (BGR0)
+		0x40, 0, 0, 0, 0x40, 0, 0, 0, // pixel rows bottom-up: index 1 at x=1
+		0, 0, 0, 0, 0x80, 0, 0, 0) // mask rows bottom-up: the top row hides x=0
+	got, _, ok := sanitizeIcon(icoOf(b))
+	if !ok {
+		t.Fatal("refused")
+	}
+	img := pixelsOf(t, got)
+	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+		t.Fatal("masked pixel is visible")
+	}
+	if r, g, bl, a := img.At(1, 0).RGBA(); a == 0 || bl == 0 || r != 0 || g != 0 {
+		t.Fatalf("pixel (1,0) = %v %v %v %v, want blue", r, g, bl, a)
+	}
+	if r, _, _, a := img.At(0, 1).RGBA(); a == 0 || r == 0 {
+		t.Fatal("pixel (0,1) should be red")
 	}
 }
 
 func TestSanitizeBMP(t *testing.T) {
 	d := dibBytes(8, 8, false)
+	copy(d[40:], "C2-PAYLOAD-IN-PIXELS")
 	file := append([]byte("BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"), d...)
 	got, ct, ok := sanitizeIcon(append(append([]byte(nil), file...), []byte("TRAILER")...))
-	if !ok || ct != "image/bmp" || bytes.Contains(got, []byte("TRAILER")) || len(got) != len(file) {
-		t.Fatalf("bmp: ok=%v ct=%q len=%d want %d", ok, ct, len(got), len(file))
+	if !ok || ct != "image/png" || bytes.Contains(got, []byte("TRAILER")) || bytes.Contains(got, []byte("C2-PAYLOAD")) {
+		t.Fatalf("bmp: ok=%v ct=%q", ok, ct)
+	}
+	if b := pixelsOf(t, got).Bounds(); b.Dx() != 8 || b.Dy() != 8 {
+		t.Fatalf("size %v", b)
 	}
 	if _, _, ok := sanitizeIcon(file[:len(file)-10]); ok {
 		t.Fatal("truncated bmp accepted")
+	}
+	rle := append([]byte(nil), file...)
+	rle[14+16] = 1 // compression
+	if _, _, ok := sanitizeIcon(rle); ok {
+		t.Fatal("compressed bmp accepted")
 	}
 }
 
@@ -218,31 +273,40 @@ func webpOf(chunks ...[]byte) []byte {
 	return append(out, body...)
 }
 
+// Real WebP files: lossless, lossy, lossy with alpha. Animated and garbage
+// are refused; nothing is relayed.
 func TestSanitizeWebP(t *testing.T) {
-	// VP8L header: signature, then 14-bit width-1 and height-1.
-	vp8l := append([]byte{0x2f}, binary.LittleEndian.AppendUint32(nil, 15|15<<14)...)
-	vp8l = append(vp8l, make([]byte, 20)...)
-	in := webpOf(riffChunk("VP8L", vp8l), riffChunk("EXIF", []byte("EXIF-PAYLOAD")), riffChunk("XMP ", []byte("XMP-PAYLOAD")))
-	in = append(in, []byte("TRAILER")...)
-	got, ct, ok := sanitizeIcon(in)
-	if !ok || ct != "image/webp" {
-		t.Fatalf("webp: ok=%v ct=%q", ok, ct)
+	samples := map[string]string{
+		"lossless": "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+		"lossy":    "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+		"alpha":    "UklGRkoAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAwAAAARBxAR/Q9ERP8DAABWUDggGAAAABQBAJ0BKgEAAQAAAP4AAA3AAP7mtQAAAA==",
 	}
-	for _, s := range []string{"EXIF", "XMP", "TRAILER"} {
-		if bytes.Contains(got, []byte(s)) {
-			t.Fatalf("%s survived", s)
+	for name, enc := range samples {
+		raw, err := base64.StdEncoding.DecodeString(enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ct, ok := sanitizeIcon(append(raw, []byte("TRAILER")...))
+		if !ok || ct != "image/png" || bytes.Contains(got, []byte("TRAILER")) {
+			t.Fatalf("%s: ok=%v ct=%q", name, ok, ct)
+		}
+		if b := pixelsOf(t, got).Bounds(); b.Dx() != 1 || b.Dy() != 1 {
+			t.Fatalf("%s: size %v", name, b)
 		}
 	}
-	if again, _, ok := sanitizeIcon(got); !ok || !bytes.Equal(again, got) {
-		t.Fatal("sanitised WebP is not stable")
+	// A VP8L container with an arbitrary payload instead of a bitstream.
+	vp8l := append([]byte{0x2f}, binary.LittleEndian.AppendUint32(nil, 15|15<<14)...)
+	vp8l = append(vp8l, []byte("<html>C2-PAYLOAD</html>")...)
+	if got, _, ok := sanitizeIcon(webpOf(riffChunk("VP8L", vp8l))); ok {
+		t.Fatalf("payload container accepted (%d bytes)", len(got))
 	}
 	anim := webpOf(riffChunk("VP8X", []byte{0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0}), riffChunk("VP8L", vp8l))
 	if _, _, ok := sanitizeIcon(anim); ok {
 		t.Fatal("animated WebP accepted")
 	}
-	bad := webpOf(riffChunk("VP8L", append([]byte{0x00}, vp8l[1:]...)))
-	if _, _, ok := sanitizeIcon(bad); ok {
-		t.Fatal("WebP without a bitstream header accepted")
+	rawAnim, _ := base64.StdEncoding.DecodeString("UklGRlIAAABXRUJQVlA4WAoAAAASAAAAAAAAAAAAQU5JTQYAAAD/////AABBTk1GJgAAAAAAAAAAAAAAAAAAAGQAAAJWUDhMDQAAAC8AAAAQBxAREYiI/gcA")
+	if _, _, ok := sanitizeIcon(rawAnim); ok {
+		t.Fatal("animated WebP file accepted")
 	}
 }
 
@@ -268,6 +332,10 @@ func FuzzSanitizeIcon(f *testing.F) {
 	f.Add(icoOf(dibBytes(4, 4, true)))
 	f.Add(append([]byte("BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"), dibBytes(4, 4, false)...))
 	f.Add(webpOf(riffChunk("VP8L", append([]byte{0x2f, 3, 0xc0, 0, 0}, make([]byte, 8)...))))
+	for _, enc := range []string{"UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"} {
+		raw, _ := base64.StdEncoding.DecodeString(enc)
+		f.Add(raw)
+	}
 	f.Fuzz(func(t *testing.T, in []byte) {
 		if len(in) > maxIconBytes {
 			return
@@ -280,4 +348,53 @@ func FuzzSanitizeIcon(f *testing.F) {
 			t.Fatalf("bad output: %d bytes, %q vs %q", len(out), ct, detectImage(out))
 		}
 	})
+}
+
+func TestCurrentEntry(t *testing.T) {
+	for name, want := range map[string]bool{
+		"example.com.v2.png": true,
+		"example.com.png":    false,
+		"example.com.miss":   false,
+		"a.v2.png.png":       false,
+	} {
+		if currentEntry(name) != want {
+			t.Errorf("currentEntry(%q) != %v", name, want)
+		}
+	}
+}
+
+// Fuzz targets per decoder path. Each must never panic, and must return PNG.
+func fuzzDecoder(f *testing.F, decode func([]byte) []byte, seeds ...[]byte) {
+	for _, s := range seeds {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		if len(in) > maxIconBytes {
+			return
+		}
+		if out := decode(in); out != nil && detectImage(out) != "image/png" {
+			t.Fatalf("decoder output is not a PNG")
+		}
+	})
+}
+
+func FuzzDecodeICO(f *testing.F) {
+	fuzzDecoder(f, decodeICO, icoOf(dibBytes(4, 4, true)), icoOf(testPNG(4, 4)), icoOf(dibBytes(4, 4, true), testPNG(8, 8)))
+}
+
+func FuzzDecodeBMP(f *testing.F) {
+	fuzzDecoder(f, decodeBMP, append([]byte("BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00"), dibBytes(4, 4, false)...))
+}
+
+func FuzzDecodeWebP(f *testing.F) {
+	var seeds [][]byte
+	for _, enc := range []string{
+		"UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+		"UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+		"UklGRkoAAABXRUJQVlA4WAoAAAAQAAAAAAAAAAAAQUxQSAwAAAARBxAR/Q9ERP8DAABWUDggGAAAABQBAJ0BKgEAAQAAAP4AAA3AAP7mtQAAAA==",
+	} {
+		raw, _ := base64.StdEncoding.DecodeString(enc)
+		seeds = append(seeds, raw)
+	}
+	fuzzDecoder(f, decodeWebP, seeds...)
 }

@@ -419,9 +419,11 @@ type AuthRequest struct {
 	EncKey                  *string
 	MasterPasswordHash      *string
 	Approved                *bool
-	CreationDate            time.Time
-	ResponseDate            *time.Time
-	AuthenticationDate      *time.Time
+	// UserStamp is the user's security stamp when the request was approved.
+	UserStamp          *string
+	CreationDate       time.Time
+	ResponseDate       *time.Time
+	AuthenticationDate *time.Time
 }
 
 // Event is a row of event.

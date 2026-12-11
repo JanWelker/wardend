@@ -12,14 +12,14 @@ import (
 
 const authRequestCols = `uuid, user_uuid, organization_uuid, request_device_identifier, device_type, request_ip,
 	response_device_id, access_code, public_key, enc_key, master_password_hash, approved, creation_date,
-	response_date, authentication_date`
+	response_date, authentication_date, user_stamp`
 
 func scanAuthRequest(r rowScanner) (*model.AuthRequest, error) {
 	a := &model.AuthRequest{}
 	var approved *int64
 	err := r.Scan(&a.ID, &a.UserID, &a.OrgID, &a.RequestDeviceIdentifier, &a.DeviceType, &a.RequestIP,
 		&a.ResponseDeviceID, &a.AccessCodeHash, &a.PublicKey, &a.EncKey, &a.MasterPasswordHash, &approved,
-		ts(&a.CreationDate), nts(&a.ResponseDate), nts(&a.AuthenticationDate))
+		ts(&a.CreationDate), nts(&a.ResponseDate), nts(&a.AuthenticationDate), &a.UserStamp)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -32,10 +32,10 @@ func scanAuthRequest(r rowScanner) (*model.AuthRequest, error) {
 
 // CreateAuthRequest inserts a. AccessCodeHash must already be hashed.
 func (s *Store) CreateAuthRequest(ctx context.Context, a *model.AuthRequest) error {
-	_, err := s.exec(ctx, `INSERT INTO auth_requests (`+authRequestCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.exec(ctx, `INSERT INTO auth_requests (`+authRequestCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.UserID, a.OrgID, a.RequestDeviceIdentifier, a.DeviceType, a.RequestIP, a.ResponseDeviceID,
 		a.AccessCodeHash, a.PublicKey, a.EncKey, a.MasterPasswordHash, a.Approved, tv(a.CreationDate),
-		ntv(a.ResponseDate), ntv(a.AuthenticationDate))
+		ntv(a.ResponseDate), ntv(a.AuthenticationDate), a.UserStamp)
 	if err != nil {
 		return fmt.Errorf("create auth request: %w", err)
 	}
@@ -70,11 +70,15 @@ func (s *Store) CountPendingAuthRequests(ctx context.Context, userID string, not
 }
 
 // ApproveAuthRequest records an approval. It only succeeds once, for an
-// unanswered request of userID created at or after notBefore; false otherwise.
-func (s *Store) ApproveAuthRequest(ctx context.Context, id, userID, encKey string, masterPasswordHash *string, deviceID string, now, notBefore time.Time) (bool, error) {
+// unanswered request of userID created at or after notBefore, while the user's
+// security stamp still is stamp (the approver authenticated with it; a
+// rotation in between, such as a password change, refuses the approval);
+// false otherwise. The stamp is stored with the approval.
+func (s *Store) ApproveAuthRequest(ctx context.Context, id, userID, encKey string, masterPasswordHash *string, deviceID, stamp string, now, notBefore time.Time) (bool, error) {
 	n, err := s.exec(ctx, `UPDATE auth_requests SET approved=1, enc_key=?, master_password_hash=?,
-		response_device_id=?, response_date=? WHERE uuid=? AND user_uuid=? AND approved IS NULL AND creation_date>=?`,
-		encKey, masterPasswordHash, deviceID, tv(now), id, userID, tv(notBefore))
+		response_device_id=?, response_date=?, user_stamp=? WHERE uuid=? AND user_uuid=? AND approved IS NULL AND creation_date>=?
+		AND (SELECT security_stamp FROM users WHERE uuid=?)=?`,
+		encKey, masterPasswordHash, deviceID, tv(now), stamp, id, userID, tv(notBefore), userID, stamp)
 	return n == 1, err
 }
 
@@ -96,4 +100,11 @@ func (s *Store) MarkAuthRequestUsed(ctx context.Context, id string, now time.Tim
 // PurgeAuthRequests deletes requests created before cutoff and returns how many.
 func (s *Store) PurgeAuthRequests(ctx context.Context, cutoff time.Time) (int64, error) {
 	return s.exec(ctx, `DELETE FROM auth_requests WHERE creation_date<?`, tv(cutoff))
+}
+
+// DeleteAuthRequestsForUser deletes every login-with-device request of the
+// user, pending or approved. Called when the security stamp rotates.
+func (s *Store) DeleteAuthRequestsForUser(ctx context.Context, userID string) error {
+	_, err := s.exec(ctx, `DELETE FROM auth_requests WHERE user_uuid=?`, userID)
+	return err
 }

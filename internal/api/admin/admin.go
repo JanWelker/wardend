@@ -202,6 +202,7 @@ func (h *handler) routeTable() []routeDef {
 		{method: "POST", path: "/admin/invitations/revoke", fn: h.revokeInvitation},
 
 		{method: "GET", path: "/admin/organizations/overview", fn: h.orgsPage},
+		{method: "GET", path: "/admin/organizations/{id}/invitations", fn: h.orgInvitations},
 		{method: "GET", path: "/admin/organizations/{id}/delete", fn: h.confirmDeleteOrg},
 		{method: "POST", path: "/admin/organizations/{id}/delete", fn: h.deleteOrg},
 

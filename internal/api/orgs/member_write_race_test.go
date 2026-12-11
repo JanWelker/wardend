@@ -165,12 +165,12 @@ func TestAcceptAndConfirmDoNotUndoRevoke(t *testing.T) {
 		e := newEnv(t)
 		owner, bob := e.NewUser("owner@example.com"), e.NewUser("bob@example.com")
 		o := e.newOrg(owner)
-		// Mail disabled: an existing account is accepted at once.
 		if st, msg := owner.ErrorMessage("POST", o.path("/users/invite"), map[string]any{"emails": []string{bob.Email},
 			"type": model.MembershipUser, "collections": []any{}, "groups": []any{}}); st != http.StatusOK {
 			t.Fatalf("invite: %d %s", st, msg)
 		}
 		id := e.memberID(o, bob.Email)
+		e.accept(owner, o, bob, id, nil)
 		st := interleave(t, "confirm", id,
 			func() int {
 				return status(owner, "POST", o.path("/users/"+id+"/confirm"), map[string]any{"key": o.Key.EncryptString("k")})

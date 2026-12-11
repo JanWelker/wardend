@@ -8,7 +8,7 @@ image:
   # -- Image repository.
   repository: ghcr.io/janwelker/wardend
   # -- Image tag; empty uses the chart's `appVersion`. Ignored when `image.digest` is set.
-  tag: "@sha256:7965598b0a0ac7f0df335b599576cb7ee9b1085bbfbee2193d5456e033fc1351"
+  tag: ""
   # -- Image digest (`sha256:...`). Wins over `image.tag`; the release sets it
   # in the packaged chart.
   digest: ""

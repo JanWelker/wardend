@@ -18,7 +18,7 @@ func multipartWithRevision(t *testing.T, key, last string) (body *bytes.Buffer, 
 	if last != "" {
 		mw.WriteField("lastKnownRevisionDate", last)
 	}
-	fw, err := mw.CreateFormFile("data", "2.encryptedname")
+	fw, err := mw.CreateFormFile("data", testutil.EncSym)
 	if err != nil {
 		t.Fatal(err)
 	}

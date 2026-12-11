@@ -54,7 +54,7 @@ func TestAttachmentNameAndKeyMustBeEncStrings(t *testing.T) {
 			t.Fatalf("valid upload: %d", st)
 		}
 		// Base64 contains "/": the name must arrive whole, not cut at the slash.
-		slashed := "2.a/b/c==|d/e=|f/g="
+		slashed := "2./////////////////////w==|/+/+|//////////////////////////////////////////8="
 		if st := alice.Multipart("/api/ciphers/"+id+"/attachment", map[string]string{"key": enc("k")},
 			"data", slashed, []byte("0123456789")); st != http.StatusOK {
 			t.Fatalf("upload with slashes in the name: %d", st)

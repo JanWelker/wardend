@@ -162,14 +162,6 @@ func TestAdvisoryShareOfOrgCipherToOtherOrgLeavesNoLink(t *testing.T) {
 	}
 }
 
-func withID(body map[string]any, id string) map[string]any {
-	out := map[string]any{"id": id}
-	for k, v := range body {
-		out[k] = v
-	}
-	return out
-}
-
 // GHSA-7ccc-c43j-4p36: the write check was short-circuited because the owner
 // of a personal item can always write it, so a plain member could move a
 // personal item into the organization with no collection, creating an item
@@ -275,7 +267,7 @@ func TestAdvisoryOrgImportForcesOwnership(t *testing.T) {
 	}
 	path := "/api/ciphers/import-organization?organizationId=" + o.ID
 	for _, org := range []any{nil, p.ID, "not-a-uuid", o.ID} {
-		body := map[string]any{"ciphers": []any{mk("x", org)}, "collections": []any{map[string]any{"name": "2.a|b|c"}},
+		body := map[string]any{"ciphers": []any{mk("x", org)}, "collections": []any{map[string]any{"name": testutil.EncSym}},
 			"collectionRelationships": []any{map[string]any{"key": 0, "value": 0}}}
 		st := owner.PostJSON(path, body, nil)
 		if org == o.ID && !is2xx(st) {
@@ -294,7 +286,7 @@ func TestAdvisoryOrgImportForcesOwnership(t *testing.T) {
 	}
 	// Bad relationship indices are refused and store nothing.
 	before := count(t, srv, `SELECT COUNT(*) FROM ciphers`)
-	bad := map[string]any{"ciphers": []any{mk("a", o.ID)}, "collections": []any{map[string]any{"name": "2.a|b|c"}},
+	bad := map[string]any{"ciphers": []any{mk("a", o.ID)}, "collections": []any{map[string]any{"name": testutil.EncSym}},
 		"collectionRelationships": []any{map[string]any{"key": 5, "value": 0}}}
 	if st := owner.PostJSON("/api/ciphers/import-organization?organizationId="+o.ID, bad, nil); is2xx(st) {
 		t.Errorf("relationship out of range: %d", st)

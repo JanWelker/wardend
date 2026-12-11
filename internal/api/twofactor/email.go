@@ -192,8 +192,9 @@ func (h *handler) activateEmail(w http.ResponseWriter, r *http.Request) error {
 	if _, err := h.checkVerifyToken(u, req.UserVerificationToken, TypeEmail); err != nil {
 		return err
 	}
+	// Charged before the comparison, given back only when the code was right.
 	limKey := "2fa:" + u.ID
-	if h.d.Limits.TwoFactor.Blocked(limKey) {
+	if !h.d.Limits.TwoFactor.Allow(limKey) {
 		return httpx.TooManyRequests()
 	}
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, typeEmailVerificationChallenge)
@@ -215,9 +216,9 @@ func (h *handler) activateEmail(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal(err)
 	}
 	if !ok {
-		h.d.Limits.TwoFactor.Allow(limKey)
 		return httpx.BadRequest("Invalid token.")
 	}
+	h.d.Limits.TwoFactor.Refund(limKey)
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		if _, err := tx.DeleteTwoFactor(ctx, u.ID, typeEmailVerificationChallenge); err != nil {
 			return err
@@ -303,13 +304,12 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		_, derr := h.d.Store.GetDevice(ctx, req.DeviceIdentifier, u.ID)
 		known = derr == nil
 	}
-	if h.d.Limits.LoginBlocked(acct, ip, known) {
+	// Charged before the password is compared, given back once it checked out.
+	refund, allowed := h.d.Limits.LoginAttempt(acct, ip, known)
+	if !allowed {
 		return httpx.TooManyRequests()
 	}
-	fail := func() error {
-		h.d.Limits.LoginFailed(acct, ip)
-		return generic
-	}
+	fail := func() error { return generic }
 	if err != nil {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 		return fail()
@@ -328,6 +328,7 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 		return fail()
 	}
+	refund()
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeEmail)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !tf.Enabled) {
 		return generic

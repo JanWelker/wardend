@@ -128,7 +128,7 @@ func TestHubDeliversFrames(t *testing.T) {
 	defer ws.CloseNow()
 
 	rev := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
-	srv.Deps.Notifier.UserUpdate(context.Background(), app.SyncVault, alice.UserID, rev, "dev-1")
+	srv.Deps.Notifier.UserUpdate(context.Background(), app.SyncVault, alice.UserID, rev, alice.DeviceID)
 	msg := recv(t, ws, 3*time.Second)
 	if msg[0] != int64(1) || msg[3] != "ReceiveMessage" || len(msg[1].(map[string]any)) != 0 || msg[2] != nil {
 		t.Fatalf("envelope: %v", msg)
@@ -143,37 +143,37 @@ func TestHubDeliversFrames(t *testing.T) {
 	}
 
 	// Folder update carries the acting device as ContextId.
-	srv.Deps.Notifier.FolderUpdate(context.Background(), app.SyncFolderCreate, "f1", alice.UserID, rev, "dev-1")
+	srv.Deps.Notifier.FolderUpdate(context.Background(), app.SyncFolderCreate, "f1", alice.UserID, rev, alice.DeviceID)
 	arg = argOf(recv(t, ws, 3*time.Second))
 	pl = arg["Payload"].(map[string]any)
-	if arg["ContextId"] != "dev-1" || arg["Type"] != int64(7) || pl["Id"] != "f1" || pl["UserId"] != alice.UserID {
+	if arg["ContextId"] != alice.DeviceID || arg["Type"] != int64(7) || pl["Id"] != "f1" || pl["UserId"] != alice.UserID {
 		t.Fatalf("folder: %v", arg)
 	}
 
 	// Personal cipher: UserId set, no org.
-	srv.Deps.Notifier.CipherUpdate(context.Background(), app.SyncCipherUpdate, "c1", []string{alice.UserID}, "", nil, rev, "dev-1")
+	srv.Deps.Notifier.CipherUpdate(context.Background(), app.SyncCipherUpdate, "c1", []string{alice.UserID}, "", nil, rev, alice.DeviceID)
 	pl = argOf(recv(t, ws, 3*time.Second))["Payload"].(map[string]any)
 	if pl["Id"] != "c1" || pl["UserId"] != alice.UserID || pl["OrganizationId"] != nil || pl["CollectionIds"] != nil ||
 		!pl["RevisionDate"].(time.Time).Equal(rev) {
 		t.Fatalf("cipher: %v", pl)
 	}
 	// Org cipher with collections: UserId null, collection ids, revision = now.
-	srv.Deps.Notifier.CipherUpdate(context.Background(), app.SyncCipherCreate, "c2", []string{alice.UserID}, "org1", []string{"col1", "col2"}, rev, "dev-1")
+	srv.Deps.Notifier.CipherUpdate(context.Background(), app.SyncCipherCreate, "c2", []string{alice.UserID}, "org1", []string{"col1", "col2"}, rev, alice.DeviceID)
 	pl = argOf(recv(t, ws, 3*time.Second))["Payload"].(map[string]any)
 	cols := pl["CollectionIds"].([]any)
 	if pl["UserId"] != nil || pl["OrganizationId"] != "org1" || len(cols) != 2 || cols[1] != "col2" {
 		t.Fatalf("org cipher: %v", pl)
 	}
 
-	srv.Deps.Notifier.SendUpdate(context.Background(), app.SyncSendCreate, "s1", alice.UserID, rev, "dev-1")
+	srv.Deps.Notifier.SendUpdate(context.Background(), app.SyncSendCreate, "s1", alice.UserID, rev, alice.DeviceID)
 	arg = argOf(recv(t, ws, 3*time.Second))
 	if arg["Type"] != int64(12) || arg["ContextId"] != nil || arg["Payload"].(map[string]any)["Id"] != "s1" {
 		t.Fatalf("send: %v", arg)
 	}
 
-	srv.Deps.Notifier.AuthRequest(context.Background(), alice.UserID, "ar1", "dev-1")
+	srv.Deps.Notifier.AuthRequest(context.Background(), alice.UserID, "ar1", alice.DeviceID)
 	arg = argOf(recv(t, ws, 3*time.Second))
-	if arg["Type"] != int64(15) || arg["ContextId"] != "dev-1" || arg["Payload"].(map[string]any)["Id"] != "ar1" {
+	if arg["Type"] != int64(15) || arg["ContextId"] != alice.DeviceID || arg["Payload"].(map[string]any)["Id"] != "ar1" {
 		t.Fatalf("auth request: %v", arg)
 	}
 
@@ -313,9 +313,9 @@ func TestHubLogoutPushesAndCloses(t *testing.T) {
 	alice := login(t, srv, "alice@example.com")
 	ws := dial(t, srv, alice.AccessToken)
 	defer ws.CloseNow()
-	srv.Deps.Notifier.Logout(context.Background(), alice.UserID, "dev-1")
+	srv.Deps.Notifier.Logout(context.Background(), alice.UserID, alice.DeviceID)
 	arg := argOf(recv(t, ws, 3*time.Second))
-	if arg["Type"] != int64(11) || arg["ContextId"] != "dev-1" {
+	if arg["Type"] != int64(11) || arg["ContextId"] != alice.DeviceID {
 		t.Fatalf("logout: %v", arg)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -13,6 +13,11 @@
 //     addition to SameSite=Strict, and is rejected when Origin or
 //     Sec-Fetch-Site say it came from another site. The login form carries a
 //     double-submit token for the same reason.
+//   - The session cookie is a signed token naming a server-side session:
+//     logout ends the session even for a copy of the cookie, and a restart
+//     ends every session. Changing the admin token ends them too. The cookie
+//     is HttpOnly, SameSite=Strict, Secure on https and scoped to the admin
+//     path (so it cannot carry the __Host- prefix, which requires Path=/).
 //   - Admin pages have their own strict CSP (no scripts at all, own stylesheet
 //     only) and are never cacheable or readable cross-origin.
 //
@@ -32,6 +37,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -73,6 +79,9 @@ type sessionClaims struct {
 	// TokenID binds the session to the configured admin token (see tokenID), so
 	// rotating the token ends every existing session.
 	TokenID string `json:"tid"`
+	// SID names the session in the server-side registry (see sessionRegistry);
+	// a cookie whose session was ended there is refused.
+	SID string `json:"sid"`
 }
 
 // verifyPHC is replaced in tests to observe concurrency.
@@ -84,7 +93,66 @@ func tokenID(phc string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
+// maxSessions bounds the registry; logging in needs the Argon2id-hashed token,
+// so this only matters for an operator who never logs out.
+const maxSessions = 64
+
+// sessionRegistry is the server-side list of live admin sessions: a cookie is
+// valid only while its session id is registered, so logout ends a session
+// even for a copy of the cookie. It is held in memory on purpose: a restart
+// ends every admin session (the operator logs in again), which fails closed.
+// Ids are stored as SHA-256 digests.
+type sessionRegistry struct {
+	mu   sync.Mutex
+	live map[string]time.Time // digest of the session id -> latest expiry
+}
+
+func sidKey(sid string) string {
+	sum := sha256.Sum256([]byte(sid))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// add registers or extends a session and drops expired ones; at the cap the
+// session expiring first is dropped.
+func (g *sessionRegistry) add(sid string, expires, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live == nil {
+		g.live = map[string]time.Time{}
+	}
+	for k, exp := range g.live {
+		if !exp.After(now) {
+			delete(g.live, k)
+		}
+	}
+	k := sidKey(sid)
+	if _, ok := g.live[k]; !ok && len(g.live) >= maxSessions {
+		var oldest string
+		for kk, exp := range g.live {
+			if oldest == "" || exp.Before(g.live[oldest]) {
+				oldest = kk
+			}
+		}
+		delete(g.live, oldest)
+	}
+	g.live[k] = expires
+}
+
+func (g *sessionRegistry) valid(sid string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	exp, ok := g.live[sidKey(sid)]
+	return ok && exp.After(now)
+}
+
+func (g *sessionRegistry) remove(sid string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.live, sidKey(sid))
+}
+
 type session struct {
+	sid     string
 	csrf    string
 	started time.Time
 	expires time.Time
@@ -98,6 +166,7 @@ type handler struct {
 
 	verifySem   chan struct{}
 	globalLogin *httpx.Limiter
+	sessions    sessionRegistry
 }
 
 // adminFn is a route handler; s is nil on routes without a session.
@@ -327,20 +396,21 @@ func (h *handler) cookie(name, value, cookiePath string, maxAge int, expires tim
 
 func (h *handler) lifetime() time.Duration { return h.d.Config.AdminSessionLifetime }
 
-func (h *handler) issue(w http.ResponseWriter, csrf string, started time.Time) (*session, error) {
+func (h *handler) issue(w http.ResponseWriter, sid, csrf string, started time.Time) (*session, error) {
 	ttl := h.lifetime()
 	if rest := started.Add(maxSessionAge).Sub(h.d.Now()); rest < ttl {
 		ttl = rest
 	}
-	c := &sessionClaims{CSRF: csrf, Started: started.Unix(), TokenID: tokenID(h.d.Config.AdminToken)}
+	c := &sessionClaims{CSRF: csrf, Started: started.Unix(), TokenID: tokenID(h.d.Config.AdminToken), SID: sid}
 	c.Subject = "admin"
 	tok, err := h.d.Auth.Sign(auth.KindAdmin, c, ttl)
 	if err != nil {
 		return nil, err
 	}
 	exp := h.d.Now().Add(ttl)
+	h.sessions.add(sid, exp, h.d.Now())
 	http.SetCookie(w, h.cookie(sessionCookie, tok, h.base, int(ttl.Seconds()), exp))
-	return &session{csrf: csrf, started: started, expires: exp}, nil
+	return &session{sid: sid, csrf: csrf, started: started, expires: exp}, nil
 }
 
 // session returns the verified session of the request, or nil.
@@ -350,8 +420,11 @@ func (h *handler) session(r *http.Request) *session {
 		return nil
 	}
 	claims := &sessionClaims{}
-	if err := h.d.Auth.Verify(auth.KindAdmin, c.Value, claims); err != nil || claims.Subject != "admin" || claims.CSRF == "" {
+	if err := h.d.Auth.Verify(auth.KindAdmin, c.Value, claims); err != nil || claims.Subject != "admin" || claims.CSRF == "" || claims.SID == "" {
 		return nil
+	}
+	if !h.sessions.valid(claims.SID, h.d.Now()) {
+		return nil // logged out, or issued before a restart
 	}
 	if subtle.ConstantTimeCompare([]byte(claims.TokenID), []byte(tokenID(h.d.Config.AdminToken))) != 1 {
 		return nil
@@ -360,7 +433,7 @@ func (h *handler) session(r *http.Request) *session {
 	if h.d.Now().Sub(started) > maxSessionAge {
 		return nil
 	}
-	return &session{csrf: claims.CSRF, started: started, expires: claims.ExpiresAt.Time}
+	return &session{sid: claims.SID, csrf: claims.CSRF, started: started, expires: claims.ExpiresAt.Time}
 }
 
 // renew extends the session when less than half of its lifetime is left
@@ -369,7 +442,7 @@ func (h *handler) renew(w http.ResponseWriter, s *session) {
 	if s.expires.Sub(h.d.Now()) > h.lifetime()/2 {
 		return
 	}
-	if ns, err := h.issue(w, s.csrf, s.started); err == nil {
+	if ns, err := h.issue(w, s.sid, s.csrf, s.started); err == nil {
 		*s = *ns
 	}
 }
@@ -417,6 +490,9 @@ func (h *handler) result(w http.ResponseWriter, s *session, status int, title, m
 }
 
 func (h *handler) audit(r *http.Request, action, target string) {
+	if strings.Contains(target, "@") {
+		target = "email:" + httpx.HashForLog(target) // an invitee's address stays out of the log
+	}
 	h.d.Log.Info("admin action", "action", httpx.LogSafe(action), "target", httpx.LogSafe(target), "ip", httpx.LogSafe(app.ClientIP(r)))
 }
 
@@ -482,7 +558,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 		h.d.Log.Warn("admin login failed", "ip", ip)
 		return h.renderLogin(w, r, http.StatusUnauthorized, "Invalid admin token.")
 	}
-	if _, err := h.issue(w, crypto.RandomToken(32), h.d.Now()); err != nil {
+	if _, err := h.issue(w, crypto.RandomToken(32), crypto.RandomToken(32), h.d.Now()); err != nil {
 		return httpx.Internal(err)
 	}
 	http.SetCookie(w, h.cookie(loginCSRFCookie, "", h.base, -1, time.Unix(0, 0)))
@@ -495,7 +571,10 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 	return nil
 }
 
-func (h *handler) logout(w http.ResponseWriter, r *http.Request, _ *session) error {
+func (h *handler) logout(w http.ResponseWriter, r *http.Request, s *session) error {
+	if s != nil {
+		h.sessions.remove(s.sid) // a copy of the cookie stops working too
+	}
 	http.SetCookie(w, h.cookie(sessionCookie, "", h.base, -1, time.Unix(0, 0)))
 	h.audit(r, "logout", "")
 	http.Redirect(w, r, h.base, http.StatusSeeOther)

@@ -113,8 +113,18 @@ limiters live in the process's memory, and the volume is `ReadWriteOnce`;
 PostgreSQL does not change that. The connection pool (`postgres.pool`) maps to
 `WARDEND_DATABASE_MAX_OPEN_CONNS`, `..._MAX_IDLE_CONNS`, `..._CONN_MAX_LIFETIME`
 and `..._STARTUP_TIMEOUT`: at start-up wardend retries the connection with
-backoff until the timeout, but an authentication error or an unknown database
-fails at once.
+backoff until the timeout, but an authentication error, an unknown database, an
+invalid setting or a TLS certificate error fails at once.
+
+**Switching an existing release does not move its data.** Turning on
+`postgres.external` or `postgres.cnpg` for a release that has accounts in
+SQLite gives an empty PostgreSQL database; nothing copies the SQLite data. To
+keep that from coming up as an empty vault, wardend refuses to start when the
+data volume holds a SQLite database with accounts and the PostgreSQL database
+has none. Set `config.WARDEND_DATABASE_IGNORE_SQLITE: "true"` only if starting
+empty is what you want. The same applies the other way: changing
+`fullnameOverride` or `postgres.cnpg.name` on a release renders a new, empty
+`Cluster` (the old one is kept, see below), and wardend then starts on it.
 
 #### External server
 
@@ -141,6 +151,13 @@ networkPolicy:
       cidrs: [10.20.0.0/24]
       port: 5432
 ```
+
+TLS defaults to `verify-full`: the server's certificate must chain to a trusted
+CA (the system roots, or the one in `tls`) and name the host in the URL. A
+weaker `sslMode`, or an `sslmode` in the URL, sends the database password and
+vault data unverified or in plaintext, and wardend logs a warning at start-up.
+Connect to PostgreSQL directly or through a pooler in session mode: a pooler
+in transaction mode breaks the session settings wardend relies on.
 
 The key is mounted read-only and passed as `WARDEND_DATABASE_URL_FILE`. With
 `networkPolicy.egress.enabled` the render fails unless `egress.database` names
@@ -355,7 +372,7 @@ Kubernetes: `>=1.29.0-0`
 | postgres.cnpg.storage.storageClass | string | `""` | Storage class; empty uses the cluster default. |
 | postgres.external.existingSecret | string | `""` | Name of an existing Secret that holds the database URL (`postgres://user:password@host:5432/db`). Setting it selects this mode; the URL never goes into values. The key is mounted and passed as `WARDEND_DATABASE_URL_FILE`. |
 | postgres.external.key | string | `"uri"` | Key of the URL in that Secret. |
-| postgres.external.sslMode | string | `""` | `PGSSLMODE` for what the URL does not set (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`); empty leaves the driver default. |
+| postgres.external.sslMode | string | `"verify-full"` | `PGSSLMODE` for what the URL does not set (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`). `verify-full` checks the server's certificate and name; a weaker mode sends the database password and vault data unverified or in plaintext (wardend logs a warning). Empty leaves wardend's default, which is also `verify-full`. |
 | postgres.external.tls.configMapName | string | `""` | ConfigMap holding that CA certificate instead. |
 | postgres.external.tls.key | string | `"ca.crt"` | Key of the CA certificate in the Secret or ConfigMap. |
 | postgres.external.tls.secretName | string | `""` | Secret holding the CA certificate that signed the server certificate (mounted, `PGSSLROOTCERT` set). Not together with `configMapName`. |

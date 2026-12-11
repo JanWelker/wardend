@@ -56,35 +56,70 @@ SQLite in the data directory is the default and needs no setting. A PostgreSQL U
 `WARDEND_DATABASE_URL` selects PostgreSQL instead; the migrations run at startup either way.
 PostgreSQL 15 or newer is supported, built with ICU (the official images, distribution packages
 and CloudNativePG images are): the schema uses a case-insensitive ICU collation for email
-addresses. The database user needs to create tables, indexes, functions and a collation in its
-schema (the owner of the database, as CloudNativePG's `app` user is, has all of that).
-There is no tool to move an existing SQLite database to PostgreSQL.
+addresses. The database user needs to create tables, indexes and a collation in its schema (the
+owner of the database, as CloudNativePG's `app` user is, has all of that).
+
+There is no tool to move an existing SQLite database to PostgreSQL. So that switching an existing
+install does not silently come up as an empty vault, wardend refuses to start on PostgreSQL when
+the data directory holds a SQLite database (`db.sqlite3`) with accounts and the PostgreSQL database
+has none; the message says what to do.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WARDEND_DATABASE_URL` (and `_FILE`) | empty (SQLite) | `postgres://` or `postgresql://` URL, for example `postgresql://wardend:password@db.example.com:5432/wardend?sslmode=verify-full`. Any other scheme (including MySQL) is refused at startup. Secret: never logged, and error messages do not repeat it. Query parameters are passed to the server as settings (for example `search_path=wardend` to use a schema other than `public`). |
+| `WARDEND_DATABASE_URL` (and `_FILE`) | empty (SQLite) | `postgres://` or `postgresql://` URL, for example `postgresql://wardend:password@db.example.com:5432/wardend`. Any other scheme (including MySQL) is refused at startup. Secret: never logged, and error messages do not repeat it. Other query parameters are passed to the server as session settings (for example `search_path=wardend` to use a schema other than `public`, or a different `lock_timeout`); `default_transaction_isolation` is refused (see below). |
 | `WARDEND_DATABASE_MAX_OPEN_CONNS` | `10` | Maximum open PostgreSQL connections (2 to 1000). SQLite keeps its own fixed pool. |
 | `WARDEND_DATABASE_MAX_IDLE_CONNS` | `5` | Idle PostgreSQL connections kept open (0 to 1000, at most `MAX_OPEN_CONNS`). |
 | `WARDEND_DATABASE_CONN_MAX_LIFETIME` | `30m` | A PostgreSQL connection is closed and replaced after this long (`0s` keeps it). Lets connections move after a failover. |
-| `WARDEND_DATABASE_STARTUP_TIMEOUT` | `2m` | How long startup waits for PostgreSQL to accept connections (a database that starts together with wardend, as on Kubernetes). Each failed attempt is logged with host, database and the reason, never the password, and retried with backoff up to 10s. A wrong password, an unknown role or an unknown database are not retried: the server exits at once. `0s` tries once. |
+| `WARDEND_DATABASE_STARTUP_TIMEOUT` | `2m` | How long startup waits for PostgreSQL to accept connections (a database that starts together with wardend, as on Kubernetes). Each failed attempt is logged with host, database and the reason, never the password, and retried with backoff up to 10s. Errors only a configuration change fixes end the wait at once: a wrong password or role, an unknown database, an invalid setting, a TLS certificate the server does not pass. `0s` tries once. |
+| `WARDEND_DATABASE_IGNORE_SQLITE` | `false` | Start on an empty PostgreSQL database although the data directory holds a SQLite database with accounts (which then stays unused). Only for a deliberate fresh start. |
 
-TLS follows the URL's `sslmode`, as in libpq: `disable` (no TLS), `allow`, `prefer` (the default:
-TLS if the server offers it, unverified), `require` (TLS, certificate not verified), `verify-ca`
-(TLS, certificate signed by a trusted CA) and `verify-full` (also checks the host name). Use
-`verify-full` across any network you do not control. `sslrootcert`, `sslcert` and `sslkey` in the
-URL name the CA and a client certificate; the libpq environment variables `PGSSLMODE`,
-`PGSSLROOTCERT`, `PGSSLCERT` and `PGSSLKEY` supply them when the URL does not (the Helm chart sets
-them for CloudNativePG).
+**TLS** follows `sslmode`, as in libpq, with a safer default: when neither the URL nor
+`PGSSLMODE` sets one, wardend uses `verify-full` (TLS, the certificate must be signed by a trusted
+CA and name the host in the URL), never libpq's `prefer`, which accepts any certificate and falls
+back to plaintext. The weaker modes need to be named: `verify-ca` (trusted CA, any host name),
+`require` (TLS, certificate not verified), `prefer`, `allow` and `disable` (no TLS). With any of
+the last four wardend logs a warning at startup unless the host is the local machine. The trusted
+CAs are the system's, or the one `sslrootcert` (or `PGSSLROOTCERT`) names; `sslcert` and
+`sslkey` (or `PGSSLCERT`, `PGSSLKEY`) give a client certificate. The Helm chart sets these for
+CloudNativePG and for `postgres.external.tls`.
+
+The driver also reads libpq's other environment variables and files when the URL leaves a value
+out: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGOPTIONS`, `PGSERVICE`,
+`~/.pgpass` and service files. Keep them out of wardend's environment unless you mean them.
+
+Connect to PostgreSQL directly, or through a pooler in session mode. A pooler in transaction mode
+(PgBouncer's default for many setups) breaks the session settings below and the per-connection
+statement cache.
+
+Session settings wardend sets on every connection, unless the URL sets them:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `lock_timeout` | `10s` | A write waits at most this long for the writer lock (below), as SQLite's busy timeout. |
+| `idle_in_transaction_session_timeout` | `60s` | A transaction whose client went away (a killed pod, a lost network) holds the writer lock, and with it every write. No wardend transaction is idle that long; the server ends such a session. |
+| `statement_timeout` | `5min` | No request runs a statement that long; migrations lift it. |
+| `tcp_keepalives_idle`, `_interval`, `_count`, `tcp_user_timeout` | `30`, `10`, `3`, `60s` | The server notices a vanished client within about a minute, not the operating system's two hours. wardend's own connections send keepalives on the same schedule. |
+| `default_transaction_isolation` | `read committed` | Always; see below. |
 
 Differences an operator notices on PostgreSQL:
 
 - The admin panel cannot write a backup (it uses SQLite's `VACUUM INTO`); back up with `pg_dump`
   or your operator's backups, and back up the data directory too.
 - One write transaction at a time, as with SQLite: every write takes a transaction-scoped
-  advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most 10 seconds
-  (`lock_timeout`, which a `lock_timeout` parameter in the URL changes). Reads never wait.
+  advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most `lock_timeout`.
+  Transactions always run at READ COMMITTED, whatever the database, role or `PGOPTIONS` default
+  is: under REPEATABLE READ or SERIALIZABLE the lock would not make a transaction see the writes
+  committed before it got the lock. Reads do not wait for the lock, but a request waiting for it
+  holds a pool connection meanwhile, so with all `MAX_OPEN_CONNS` connections waiting, reads queue
+  too (SQLite behaves the same way).
+- Long transactions (a large import or key rotation) issue one statement per item while they hold
+  the lock, so each round trip to the server adds to the time other writes wait: keep the database
+  close to wardend (on the order of a millisecond or less).
 - Still a single instance: rate limits and the websocket hub live in
-  process memory, so a second replica would split them. PostgreSQL does not change that.
+  process memory, so a second replica would split them. PostgreSQL does not change that, and
+  nothing stops a second instance from connecting.
+- Text the database cannot hold (a NUL character, invalid UTF-8) is refused with 400 in any
+  request, on SQLite too.
 
 ## Accounts and signups
 

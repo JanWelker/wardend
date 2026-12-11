@@ -49,6 +49,8 @@ chart="$root/charts/wardend"
 CLUSTER="${CLUSTER:-wardend-e2e}"
 VARIANT="${E2E_VARIANT:-sqlite}"
 CNPG_VERSION="${CNPG_VERSION:-1.30.3}"
+# SHA-256 of the operator manifest of CNPG_VERSION; change both together.
+CNPG_MANIFEST_SHA256="${CNPG_MANIFEST_SHA256:-31b9ff24a7e69de6d2742ffc7f3bfb0363da0a98f5f1495bc625a2ee48177251}"
 CNPG_TIMEOUT="${CNPG_TIMEOUT:-8m}"
 case "$VARIANT" in
   sqlite | cnpg) ;;
@@ -160,9 +162,14 @@ kubectl label namespace "$NS" \
 
 if [ "$VARIANT" = cnpg ]; then
   step "installing the CloudNativePG operator $CNPG_VERSION"
-  # Server-side: the CRDs are too large for the client-side annotation.
-  kubectl apply --server-side -f \
+  manifest="$(mktemp)"
+  curl -fsSL --retry 3 -o "$manifest" \
     "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v${CNPG_VERSION}/cnpg-${CNPG_VERSION}.yaml"
+  echo "$CNPG_MANIFEST_SHA256  $manifest" | sha256sum -c --strict - ||
+    { echo "the CloudNativePG $CNPG_VERSION manifest does not match CNPG_MANIFEST_SHA256" >&2; exit 1; }
+  # Server-side: the CRDs are too large for the client-side annotation.
+  kubectl apply --server-side -f "$manifest"
+  rm -f "$manifest"
   kubectl wait --for=condition=Established --timeout=2m crd/clusters.postgresql.cnpg.io
   kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=3m
 

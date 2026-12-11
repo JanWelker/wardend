@@ -184,7 +184,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   `?` placeholders, `ON CONFLICT`, `RETURNING`, RFC 3339 text times compared as text. Never
   `INSERT OR`, `julianday`/`strftime`, `json_*`, `IS ?`, `rowid`, `PRAGMA`. Time arithmetic goes
   through `s.instant`/`s.instantPlusDays`; genuinely different SQL branches on `s.dialect`.
-  Scan boolean expressions (`EXISTS`) into `bool`, not `int`. On PostgreSQL a failed statement
+  Scan boolean expressions (`EXISTS`) into `bool`, not `int`. A quota, limit or access decision never
+  parses client-supplied JSON in SQL: keep the value in a column the server writes (`sends.file_size`). On PostgreSQL a failed statement
   aborts the transaction: inside `Tx` return the error, never continue after it.
 - **Writer lock.** `Store.Tx` and every write outside a transaction hold the one write lock
   (SQLite `BEGIN IMMEDIATE`; PostgreSQL an advisory lock taken by the driver wrapper in

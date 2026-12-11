@@ -101,8 +101,11 @@ postgres:
     # -- Key of the URL in that Secret.
     key: uri
     # -- `PGSSLMODE` for what the URL does not set (`disable`, `allow`, `prefer`,
-    # `require`, `verify-ca`, `verify-full`); empty leaves the driver default.
-    sslMode: ""
+    # `require`, `verify-ca`, `verify-full`). `verify-full` checks the server's
+    # certificate and name; a weaker mode sends the database password and vault
+    # data unverified or in plaintext (wardend logs a warning). Empty leaves
+    # wardend's default, which is also `verify-full`.
+    sslMode: verify-full
     tls:
       # -- Secret holding the CA certificate that signed the server certificate
       # (mounted, `PGSSLROOTCERT` set). Not together with `configMapName`.

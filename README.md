@@ -29,7 +29,7 @@ Implemented:
   credentials), recovery code. Passkey (WebAuthn) login.
 - Emergency access, with a minimum waiting time and notices to the grantor.
 - Storage in SQLite (default, a file in the data directory) or PostgreSQL 15 or newer
-  (`WARDEND_DATABASE_URL`, see `docs/configuration.md`).
+  (`WARDEND_DATABASE_URL`, see `docs/configuration.md`; TLS verifies the server unless told otherwise).
 - Admin panel at `/admin` (users, organizations, diagnostics, database backup on SQLite, test mail).
 - WebSocket notifications at `/notifications/hub`.
 - Mobile push through Bitwarden's push relay (optional, needs an installation id and key from
@@ -43,7 +43,9 @@ Not implemented:
 
 - Single sign-on (SSO).
 - MySQL and MariaDB.
-- Moving data between databases (SQLite to PostgreSQL, or from vaultwarden).
+- Moving data between databases (SQLite to PostgreSQL, or from vaultwarden). Pointing an
+  existing install at PostgreSQL starts an empty database; wardend refuses to start that way while
+  the data directory still holds a SQLite database with accounts.
 - More than one instance: the websocket hub and the rate limiters live in memory, so even
   with PostgreSQL the server runs as a single process.
 - Editing configuration at runtime from the admin panel. Configuration is environment

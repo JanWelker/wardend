@@ -11,6 +11,7 @@ users, it is listed here. Code comments at the place of the check say the same.
 
 | What | How it differs | Why |
 | --- | --- | --- |
+| NUL and invalid UTF-8 | A JSON or form body with a NUL character (`\u0000`) in any string, or with bytes that are not UTF-8, is refused with 400, on SQLite and PostgreSQL alike. Upstream stores whatever SQL Server accepts. | PostgreSQL text cannot hold either, and its JSON parser refuses `\u0000` where SQLite's accepts it: one rule for both databases keeps a request from storing on one and failing, or being read differently, on the other. Official clients never send them. |
 | Email addresses | The whole address must be ASCII. An internationalised domain is entered in punycode (`xn--...`). Upstream accepts Unicode letters in the domain. Stored addresses are not re-checked. | Look-alike accounts next to a real address, and different salts from different lowercasing. |
 | Encrypted strings | The type header must be decimal digits (upstream also accepts enum names, whitespace and sign forms). The cipher `key` and the legacy private key are checked too, which upstream does not annotate. Checked on write only. | Wrapped key material must not be malformed or MAC-less. |
 | Confirming a member | The role hierarchy applies: Owners confirm everyone, Admins everyone but Owners, Custom members with "manage users" only Users and Custom members. Upstream lets anyone who may manage users confirm any role. | Same rule as every other member action. |

@@ -30,6 +30,14 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: {name: WARDEND_DATABASE_URL_FILE, value: /run/secrets/wardend/database-url}
+  - it: external mode verifies the server by default
+    template: deployment.yaml
+    set:
+      postgres.external.existingSecret: wardend-database
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: PGSSLMODE, value: verify-full}
   - it: external mode mounts the URL and the CA and sets the pool
     template: deployment.yaml
     set:

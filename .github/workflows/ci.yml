@@ -62,6 +62,9 @@ env:
   KUBECTL_VERSION_CNPG: v1.35.8
   # renovate: datasource=github-releases depName=cloudnative-pg/cloudnative-pg extractVersion=^v(?<version>.+)$
   CNPG_VERSION: 1.30.3
+  # SHA-256 of that release's cnpg-<version>.yaml (scripts/chart/e2e.sh checks
+  # it). A version bump fails chart-e2e until this is updated with it.
+  CNPG_MANIFEST_SHA256: 31b9ff24a7e69de6d2742ffc7f3bfb0363da0a98f5f1495bc625a2ee48177251
   # PostgreSQL for test-postgres and e2e-postgres: the newest major and the
   # oldest supported one (docs/configuration.md). Debian images (built with
   # ICU, which the schema needs). renovate.json keeps the oldest on its major.

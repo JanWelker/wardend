@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/JanWelker/wardend/internal/api/sends"
+	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/store"
 	"github.com/JanWelker/wardend/internal/testutil"
@@ -935,9 +936,9 @@ func TestPurgeAndUserDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var after func()
+	var rs app.Removals
 	if err := f.srv.Deps.Store.Tx(t.Context(), func(tx *store.Store) (err error) {
-		after, err = f.srv.Deps.Hooks.BeforeUserDelete(t.Context(), tx, u)
+		rs, err = f.srv.Deps.Hooks.BeforeUserDelete(t.Context(), tx, u)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -945,7 +946,7 @@ func TestPurgeAndUserDeletion(t *testing.T) {
 	if _, err := f.srv.Deps.Files.Size("sends", bs["id"].(string)+"/"+bfid); err != nil {
 		t.Fatal("send file removed before the transaction committed")
 	}
-	after()
+	rs.Done()
 	if _, err := f.srv.Deps.Files.Size("sends", bs["id"].(string)+"/"+bfid); err == nil {
 		t.Fatal("send file survived user deletion hook")
 	}

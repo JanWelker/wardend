@@ -17,7 +17,28 @@ func SetBeforeSendDelete(f func(id string) error) {
 	beforeSendDelete.Store(&f)
 }
 
-// SweepFiles runs the orphan file sweep once with the given grace period.
-func SweepFiles(ctx context.Context, d *app.Deps, grace time.Duration) error {
-	return (&handler{d: d}).sweepSendFiles(ctx, grace)
+// SetBeforePurgeOne installs f (nil removes it) to run in the purge job
+// between listing a send and deleting it.
+func SetBeforePurgeOne(f func(id string)) {
+	if f == nil {
+		beforePurgeOne.Store(nil)
+		return
+	}
+	beforePurgeOne.Store(&f)
+}
+
+// SetAfterUploadTx installs f (nil removes it) to replace the result of an
+// upload's write transaction.
+func SetAfterUploadTx(f func(error) error) {
+	if f == nil {
+		afterUploadTxSeam.Store(nil)
+		return
+	}
+	afterUploadTxSeam.Store(&f)
+}
+
+// SweepRemovals runs the Send file removal sweep once with the given grace
+// period.
+func SweepRemovals(ctx context.Context, d *app.Deps, grace time.Duration) error {
+	return (&handler{d: d}).sweepRemovals(ctx, grace)
 }

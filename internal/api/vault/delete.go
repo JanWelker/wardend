@@ -68,19 +68,24 @@ func (h *handler) deleteCipher(sc scope, soft bool) httpx.HandlerFunc {
 		}
 		var c *model.Cipher
 		var users []string
+		var rm *app.Removal
 		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 			var err error
-			c, users, err = h.deleteOne(ctx, tx, ua, r.PathValue("id"), sc, soft)
+			if c, users, err = h.deleteOne(ctx, tx, ua, r.PathValue("id"), sc, soft); err != nil || soft {
+				return err
+			}
+			rm, err = h.markCipherFiles(c.ID)
 			return err
 		})
 		if err != nil {
+			rm.Cancel()
 			return txError(err)
 		}
+		rm.Done()
 		if soft {
 			h.event(r, evCipherSoftDeleted, c)
 			h.notifyCipher(r, app.SyncCipherUpdate, c, users, nil)
 		} else {
-			h.deleteCipherFiles(c.ID)
 			h.event(r, evCipherDeleted, c)
 			h.notifyCipher(r, app.SyncLoginDelete, c, users, nil)
 		}
@@ -102,24 +107,33 @@ func (h *handler) deleteMany(sc scope, soft bool) httpx.HandlerFunc {
 			return err
 		}
 		var deleted []*model.Cipher
+		var rm *app.Removal
 		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+			var gone []string
 			for _, id := range ids {
 				c, _, err := h.deleteOne(ctx, tx, ua, id, sc, soft)
 				if err != nil {
 					return err
 				}
 				deleted = append(deleted, c)
+				gone = append(gone, c.ID)
 			}
-			return nil
+			if soft {
+				return nil
+			}
+			var err error
+			rm, err = h.markCipherFiles(gone...)
+			return err
 		})
 		if err != nil {
+			rm.Cancel()
 			return txError(err)
 		}
+		rm.Done()
 		for _, c := range deleted {
 			if soft {
 				h.event(r, evCipherSoftDeleted, c)
 			} else {
-				h.deleteCipherFiles(c.ID)
 				h.event(r, evCipherDeleted, c)
 			}
 		}
@@ -383,8 +397,9 @@ func (h *handler) purge(w http.ResponseWriter, r *http.Request) error {
 	if org := r.URL.Query().Get("organizationId"); org != "" {
 		return h.purgeOrg(w, r, u, org)
 	}
-	var ids []string
+	var rm *app.Removal
 	err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		var ids []string
 		cs, err := tx.ListOwnedCiphers(ctx, u.ID)
 		if err != nil {
 			return err
@@ -398,12 +413,17 @@ func (h *handler) purge(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.DeleteAllFolders(ctx, u.ID); err != nil {
 			return err
 		}
-		return tx.TouchUser(ctx, u.ID, h.d.Now())
+		if err := tx.TouchUser(ctx, u.ID, h.d.Now()); err != nil {
+			return err
+		}
+		rm, err = h.markCipherFiles(ids...)
+		return err
 	})
 	if err != nil {
+		rm.Cancel()
 		return txError(err)
 	}
-	h.deleteCipherFiles(ids...)
+	rm.Done()
 	h.notifyUser(r, app.SyncVault, u.ID)
 	return httpx.NoContent(w)
 }
@@ -420,8 +440,10 @@ func (h *handler) purgeOrg(w http.ResponseWriter, r *http.Request, u *model.User
 		}
 		return httpx.NotFound("You don't have permission to purge the organization vault")
 	}
-	var ids, members []string
+	var members []string
+	var rm *app.Removal
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		var ids []string
 		cs, err := tx.ListOrgCiphers(ctx, orgID)
 		if err != nil {
 			return err
@@ -451,12 +473,17 @@ func (h *handler) purgeOrg(w http.ResponseWriter, r *http.Request, u *model.User
 		if members, err = tx.OrgMemberUserIDs(ctx, orgID); err != nil {
 			return err
 		}
-		return h.touch(ctx, tx, members)
+		if err := h.touch(ctx, tx, members); err != nil {
+			return err
+		}
+		rm, err = h.markCipherFiles(ids...)
+		return err
 	})
 	if err != nil {
+		rm.Cancel()
 		return txError(err)
 	}
-	h.deleteCipherFiles(ids...)
+	rm.Done()
 	for _, id := range members {
 		h.d.Notifier.UserUpdate(ctx, app.SyncVault, id, h.d.Now(), deviceID(r))
 	}

@@ -30,7 +30,7 @@ type Hooks struct {
 	registrationAllowed []func(ctx context.Context, email string, emailVerified bool) (bool, error)
 	afterRegister       []func(ctx context.Context, u *model.User, info RegistrationInfo) error
 	beforeUserDelete    []func(ctx context.Context, tx *store.Store, u *model.User) error
-	userDeleteCleanup   []func(ctx context.Context, tx *store.Store, u *model.User) (func(), error)
+	userDeleteCleanup   []func(ctx context.Context, tx *store.Store, u *model.User) (*Removal, error)
 	afterEmailChange    []func(ctx context.Context, u *model.User, oldEmail string) error
 
 	grants       map[string]GrantHandler
@@ -367,11 +367,11 @@ func (h *Hooks) OnBeforeUserDelete(f func(ctx context.Context, tx *store.Store, 
 }
 
 // OnUserDeleteCleanup adds a function run inside the delete transaction,
-// after every OnBeforeUserDelete function accepted. It only reads what it
-// needs (file ids, directories) and returns the cleanup to run once the
-// transaction has committed; the returned function is dropped when the
-// deletion fails. The cleanup logs its own failures: the account is gone.
-func (h *Hooks) OnUserDeleteCleanup(f func(ctx context.Context, tx *store.Store, u *model.User) (func(), error)) {
+// after every OnBeforeUserDelete function accepted. It reads what it needs
+// and returns the file removal to finish once the transaction has
+// committed (Deps.PrepareRemoval; nil for none). The removal is cancelled,
+// files kept, when the deletion fails.
+func (h *Hooks) OnUserDeleteCleanup(f func(ctx context.Context, tx *store.Store, u *model.User) (*Removal, error)) {
 	h.mu.Lock()
 	h.userDeleteCleanup = append(h.userDeleteCleanup, f)
 	h.mu.Unlock()
@@ -379,34 +379,30 @@ func (h *Hooks) OnUserDeleteCleanup(f func(ctx context.Context, tx *store.Store,
 
 // BeforeUserDelete runs the OnBeforeUserDelete functions (stopping at the
 // first error), then the OnUserDeleteCleanup collectors, so everything that
-// can refuse runs before anything is collected. The returned function runs
-// the collected cleanups; call it only after the transaction committed. It
-// is never nil.
-func (h *Hooks) BeforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
+// can refuse runs before anything is collected. The caller runs Done on the
+// returned removals only after the transaction committed, and Cancel on
+// them otherwise (they may be partial when an error is returned).
+func (h *Hooks) BeforeUserDelete(ctx context.Context, tx *store.Store, u *model.User) (Removals, error) {
 	h.mu.RLock()
 	fs := append([]func(context.Context, *store.Store, *model.User) error{}, h.beforeUserDelete...)
-	cs := append([]func(context.Context, *store.Store, *model.User) (func(), error){}, h.userDeleteCleanup...)
+	cs := append([]func(context.Context, *store.Store, *model.User) (*Removal, error){}, h.userDeleteCleanup...)
 	h.mu.RUnlock()
 	for _, f := range fs {
 		if err := f(ctx, tx, u); err != nil {
-			return func() {}, err
+			return nil, err
 		}
 	}
-	var afters []func()
+	var rs Removals
 	for _, f := range cs {
-		a, err := f(ctx, tx, u)
-		if err != nil {
-			return func() {}, err
+		r, err := f(ctx, tx, u)
+		if r != nil {
+			rs = append(rs, r)
 		}
-		if a != nil {
-			afters = append(afters, a)
+		if err != nil {
+			return rs, err
 		}
 	}
-	return func() {
-		for _, a := range afters {
-			a()
-		}
-	}, nil
+	return rs, nil
 }
 
 // OnAfterEmailChange adds a function run after a user changed their email.

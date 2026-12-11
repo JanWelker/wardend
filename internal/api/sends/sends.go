@@ -127,10 +127,10 @@ func (h *handler) syncSection(ctx context.Context, userID string) (any, error) {
 	return out, nil
 }
 
-// userDeleteCleanup collects the user's file sends inside the delete
-// transaction and removes their files after it committed (the rows go with
+// userDeleteCleanup marks the files of the user's file sends inside the
+// delete transaction; they are removed after it committed (the rows go with
 // the user by cascade). A refused or rolled back deletion keeps the files.
-func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
+func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (*app.Removal, error) {
 	list, err := tx.ListSends(ctx, u.ID)
 	if err != nil {
 		return nil, err
@@ -141,40 +141,32 @@ func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *mod
 			ids = append(ids, s.ID)
 		}
 	}
-	return func() {
-		for _, id := range ids {
-			h.deleteSendFiles(id)
-		}
-	}, nil
+	return h.d.PrepareRemoval(storage.Sends, ids...), nil
 }
 
-// deleteSendFiles removes a deleted send's files. Best effort: the row is
-// gone, a leftover directory is wasted space that sweepSendFiles removes.
-func (h *handler) deleteSendFiles(id string) {
-	if err := h.d.Files.DeleteDir(storage.Sends, id); err != nil {
-		h.d.Log.Warn("deleting send files failed", "err", httpx.LogErr(err))
-	}
-}
-
-// beforeSendDelete is a test seam (export_test.go): it runs before the row
-// of removeSend is deleted and may fail it.
+// beforeSendDelete is a test seam (export_test.go): it runs after the files
+// of removeSend were marked, before the row is deleted, and may fail it.
 var beforeSendDelete atomic.Pointer[func(id string) error]
 
 // removeSend deletes a send, its files and notifies the owner's devices. The
 // row goes first: files cannot be restored, so they are removed only once
-// the send is gone.
+// the send is gone (app.Removal).
 func (h *handler) removeSend(ctx context.Context, s *model.Send, actingDevice string) error {
+	var rm *app.Removal
+	if s.Type == typeFile {
+		rm = h.d.PrepareRemoval(storage.Sends, s.ID)
+	}
 	if f := beforeSendDelete.Load(); f != nil {
 		if err := (*f)(s.ID); err != nil {
+			rm.Cancel()
 			return err
 		}
 	}
 	if err := h.d.Store.DeleteSend(ctx, s.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		rm.Cancel()
 		return err
 	}
-	if s.Type == typeFile {
-		h.deleteSendFiles(s.ID)
-	}
+	rm.Done()
 	h.touch(ctx, s, app.SyncSendDelete, actingDevice)
 	return nil
 }
@@ -196,52 +188,59 @@ func (h *handler) purge(ctx context.Context) error {
 	}
 	var errs []error
 	for _, s := range list {
-		if err := h.removeSend(ctx, s, ""); err != nil {
+		if err := h.purgeOne(ctx, s.ID, now); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if err := h.d.Store.DeleteExpiredSendOTPs(ctx, now); err != nil {
 		errs = append(errs, err)
 	}
-	if err := h.sweepSendFiles(ctx, orphanGrace); err != nil {
+	if err := h.sweepRemovals(ctx, app.RemovalGrace); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-// orphanGrace is how old a file directory must be before the sweep may
-// remove it: the legacy upload stores the file before the row exists.
-const orphanGrace = 24 * time.Hour
+// beforePurgeOne is a test seam (export_test.go): it runs in the purge job
+// between listing a send and deleting it.
+var beforePurgeOne atomic.Pointer[func(id string)]
 
-// sweepSendFiles removes Send file directories without a Send row, left by
-// a file removal that failed after the row was deleted.
-func (h *handler) sweepSendFiles(ctx context.Context, grace time.Duration) error {
-	l, ok := h.d.Files.(interface {
-		ListDirs(storage.Area) ([]storage.FileInfo, error)
-	})
-	if !ok {
+// purgeOne deletes the send id if it is still due: the list of the purge job
+// is stale by the time a send is deleted (its deletion date may have been
+// moved, or its upload completed). It holds the send's lock, which uploads
+// and edits hold too, and decides on the row read under it.
+func (h *handler) purgeOne(ctx context.Context, id string, now time.Time) error {
+	if f := beforePurgeOne.Load(); f != nil {
+		(*f)(id)
+	}
+	unlock := h.locks.lock(id)
+	defer unlock()
+	s, err := h.d.Store.GetSend(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
-	dirs, err := l.ListDirs(storage.Sends)
 	if err != nil {
 		return err
 	}
-	for _, dir := range dirs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Since(dir.ModTime) < grace {
-			continue
-		}
-		if _, err := h.d.Store.GetSend(ctx, dir.Name); !errors.Is(err, store.ErrNotFound) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		h.deleteSendFiles(dir.Name)
+	expired := s.DeletionDate.Before(now)
+	stale := s.Type == typeFile && s.CreationDate.Before(now.Add(-unvalidatedMaxAge)) && !fileMetaOf(parseData(s.Data)).Validated
+	if !expired && !stale {
+		return nil
 	}
-	return nil
+	return h.removeSend(ctx, s, "")
+}
+
+// sweepRemovals finishes Send file removals left by a crash or a failed
+// removal (app.Deps.SweepRemovals): only marked directories whose Send is
+// gone are removed.
+func (h *handler) sweepRemovals(ctx context.Context, grace time.Duration) error {
+	return h.d.SweepRemovals(ctx, storage.Sends, grace, func(ctx context.Context, id string) (bool, error) {
+		_, err := h.d.Store.GetSend(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 }
 
 func deviceID(ctx context.Context) string {

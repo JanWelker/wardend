@@ -169,8 +169,8 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		d.Jobs.Every("vault-purge-trash", time.Hour, h.purgeTrash)
 	}
 	d.Jobs.Every("vault-purge-pending-attachments", 15*time.Minute, h.purgePendingAttachments)
-	d.Jobs.Every("vault-sweep-attachment-files", 6*time.Hour, func(ctx context.Context) error {
-		return h.sweepAttachmentFiles(ctx, orphanGrace)
+	d.Jobs.Every("vault-sweep-attachment-removals", 6*time.Hour, func(ctx context.Context) error {
+		return h.sweepRemovals(ctx, app.RemovalGrace)
 	})
 	return nil
 }
@@ -387,14 +387,18 @@ func (h *handler) logEvent(r *http.Request, typ int, orgID, cipherID string) {
 	h.d.Hooks.Events().Log(r.Context(), e)
 }
 
-// deleteCipherFiles removes the attachment files of deleted ciphers. Best
-// effort: the rows are gone already, a leftover file is only wasted space.
-func (h *handler) deleteCipherFiles(ids ...string) {
-	for _, id := range ids {
-		if err := h.d.Files.DeleteDir(storage.Attachments, id); err != nil {
-			h.d.Log.Warn("deleting attachment files failed", "cipher", id, "err", err)
+// markCipherFiles marks the attachment directories of ciphers a
+// transaction is deleting (app.Removal). Call it inside that transaction
+// once nothing can refuse any more; Done after the commit, Cancel on any
+// error. afterCipherFilesMarked lets tests fail the transaction there.
+func (h *handler) markCipherFiles(ids ...string) (*app.Removal, error) {
+	rm := h.d.PrepareRemoval(storage.Attachments, ids...)
+	if f := afterCipherFilesMarked.Load(); f != nil {
+		if err := (*f)(); err != nil {
+			return rm, err
 		}
 	}
+	return rm, nil
 }
 
 // Test seams (set through export_test.go; atomic because requests run on
@@ -405,6 +409,16 @@ func (h *handler) deleteCipherFiles(ids ...string) {
 var (
 	beforeStampCheck     atomic.Pointer[func(tx *store.Store, userID string)]
 	afterRotationListing atomic.Pointer[func(userID string)]
+	// afterCipherFilesMarked runs in a deleting transaction after the
+	// attachment directories were marked and may fail it.
+	afterCipherFilesMarked atomic.Pointer[func() error]
+	// beforeTrashPurge runs in the trash purge job between listing a
+	// cipher and deleting it.
+	beforeTrashPurge atomic.Pointer[func(cipherID string)]
+	// afterUploadTx replaces the result of the legacy upload transaction,
+	// to report a failure for a transaction that committed (a commit whose
+	// outcome is unknown).
+	afterUploadTx atomic.Pointer[func(err error) error]
 )
 
 // requireStamp fails with 401 when the user's security stamp changed since
@@ -441,53 +455,30 @@ func listJSON(data any) map[string]any {
 	return map[string]any{"data": data, "object": "list", "continuationToken": nil}
 }
 
-// userDeleteCleanup collects the ciphers with attachment files of the user's
-// personal vault inside the delete transaction and removes the files after
-// it committed; the rows go with the user through foreign keys. Removing
-// them earlier would lose them for good when the deletion is refused or
-// rolled back.
-func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (func(), error) {
+// userDeleteCleanup marks the attachment directories of the user's
+// personal ciphers inside the delete transaction; they are removed after it
+// committed (the rows go with the user through foreign keys). Removing them
+// earlier would lose them for good when the deletion is refused or rolled
+// back.
+func (h *handler) userDeleteCleanup(ctx context.Context, tx *store.Store, u *model.User) (*app.Removal, error) {
 	ids, err := tx.CipherIDsWithAttachments(ctx, u.ID, "")
 	if err != nil {
 		return nil, fmt.Errorf("list attachment ciphers: %w", err)
 	}
-	return func() { h.deleteCipherFiles(ids...) }, nil
+	return h.d.PrepareRemoval(storage.Attachments, ids...), nil
 }
 
-// orphanGrace is how old an attachment directory must be before the sweep
-// may remove it.
-const orphanGrace = 24 * time.Hour
-
-// sweepAttachmentFiles removes attachment directories whose cipher no longer
-// exists, left by a file removal that failed after the rows were deleted
-// (files are only removed once the deleting transaction committed).
-func (h *handler) sweepAttachmentFiles(ctx context.Context, grace time.Duration) error {
-	l, ok := h.d.Files.(interface {
-		ListDirs(storage.Area) ([]storage.FileInfo, error)
+// sweepRemovals finishes attachment removals left by a crash or a failed
+// removal (app.Deps.SweepRemovals): only marked directories whose cipher
+// is gone are removed.
+func (h *handler) sweepRemovals(ctx context.Context, grace time.Duration) error {
+	return h.d.SweepRemovals(ctx, storage.Attachments, grace, func(ctx context.Context, id string) (bool, error) {
+		_, err := h.d.Store.GetCipher(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
 	})
-	if !ok {
-		return nil
-	}
-	dirs, err := l.ListDirs(storage.Attachments)
-	if err != nil {
-		return err
-	}
-	for _, dir := range dirs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Since(dir.ModTime) < grace {
-			continue
-		}
-		if _, err := h.d.Store.GetCipher(ctx, dir.Name); !errors.Is(err, store.ErrNotFound) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		h.deleteCipherFiles(dir.Name)
-	}
-	return nil
 }
 
 // purgeTrash permanently deletes ciphers that have been in the trash longer
@@ -499,21 +490,40 @@ func (h *handler) purgeTrash(ctx context.Context) error {
 		return err
 	}
 	for _, c := range cs {
-		var users []string
+		if f := beforeTrashPurge.Load(); f != nil {
+			(*f)(c.ID)
+		}
+		var rm *app.Removal
 		err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
-			var err error
-			if users, err = affectedUsers(ctx, tx, c); err != nil {
+			// The list is stale by now: the cipher may have been restored
+			// (or trashed again later) meanwhile. Decide on the current row.
+			cur, err := tx.GetCipher(ctx, c.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
 				return err
 			}
-			if err := tx.DeleteCipher(ctx, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if cur.DeletedAt == nil || !cur.DeletedAt.Before(cutoff) {
+				return nil
+			}
+			users, err := affectedUsers(ctx, tx, cur)
+			if err != nil {
+				return err
+			}
+			if rm, err = h.markCipherFiles(cur.ID); err != nil {
+				return err
+			}
+			if err := tx.DeleteCipher(ctx, cur.ID); err != nil {
 				return err
 			}
 			return tx.TouchUsers(ctx, users, h.d.Now())
 		})
 		if err != nil {
+			rm.Cancel()
 			return err
 		}
-		h.deleteCipherFiles(c.ID)
+		rm.Done()
 	}
 	return nil
 }

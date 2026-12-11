@@ -30,6 +30,11 @@ type Files interface {
 	Size(area storage.Area, name string) (int64, error)
 	Delete(area storage.Area, name string) error
 	DeleteDir(area storage.Area, dir string) error
+	// HasDir and the removal markers serve Removal and SweepRemovals.
+	HasDir(area storage.Area, dir string) (bool, error)
+	MarkRemoval(area storage.Area, dir string) error
+	UnmarkRemoval(area storage.Area, dir string) error
+	ListRemovals(area storage.Area) ([]storage.FileInfo, error)
 }
 
 // Limiters are the shared rate limiters. Keys are httpx.IPKey(ip) or

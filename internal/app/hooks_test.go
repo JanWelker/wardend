@@ -60,9 +60,9 @@ func TestLifecycleHooks(t *testing.T) {
 	h.OnBeforeUserDelete(func(context.Context, *storeT, *model.User) error { return stop })
 	h.OnBeforeUserDelete(func(context.Context, *storeT, *model.User) error { t.Fatal("ran after error"); return nil })
 	collected := 0
-	h.OnUserDeleteCleanup(func(context.Context, *storeT, *model.User) (func(), error) {
+	h.OnUserDeleteCleanup(func(context.Context, *storeT, *model.User) (*Removal, error) {
 		collected++
-		return func() {}, nil
+		return nil, nil
 	})
 	if _, err := h.BeforeUserDelete(ctx, nil, &model.User{}); !errors.Is(err, stop) {
 		t.Fatal(err)

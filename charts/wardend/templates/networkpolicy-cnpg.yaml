@@ -53,6 +53,9 @@ spec:
         - port: 9187
           protocol: TCP
     {{- end }}
+    {{- with $np.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 {{- else if eq .Values.networkPolicy.type "cilium" }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -100,6 +103,9 @@ spec:
         - ports:
             - port: "9187"
               protocol: TCP
+    {{- end }}
+    {{- with $np.extraIngress }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}
 {{- end }}

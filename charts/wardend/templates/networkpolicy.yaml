@@ -136,6 +136,14 @@ spec:
             - port: "8080"
               protocol: TCP
     {{- end }}
+    {{- with .Values.networkPolicy.ingress.fromEndpoints }}
+    - fromEndpoints:
+        {{- toYaml . | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    {{- end }}
     # The helm test pod.
     - fromEndpoints:
         - matchLabels:

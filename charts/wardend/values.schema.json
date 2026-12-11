@@ -206,6 +206,7 @@
               "properties": {
                 "enabled": { "type": "boolean" },
                 "operatorNamespace": { "type": "string", "minLength": 1 },
+                "extraIngress": { "type": "array", "items": { "type": "object" } },
                 "prometheus": {
                   "type": "object",
                   "additionalProperties": false,
@@ -226,7 +227,11 @@
       "properties": {
         "type": { "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "annotations": { "type": "object" }
+        "annotations": { "type": "object" },
+        "externalTrafficPolicy": { "enum": ["", "Cluster", "Local"] },
+        "loadBalancerSourceRanges": { "type": "array", "items": { "type": "string" } },
+        "loadBalancerClass": { "type": "string" },
+        "nodePort": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 }
       }
     },
     "httpRoute": {
@@ -271,7 +276,8 @@
           "additionalProperties": false,
           "properties": {
             "from": { "type": "array", "items": { "type": "object" } },
-            "entities": { "type": "array", "items": { "type": "string" } }
+            "entities": { "type": "array", "items": { "type": "string" } },
+            "fromEndpoints": { "type": "array", "items": { "type": "object" } }
           }
         },
         "egress": {

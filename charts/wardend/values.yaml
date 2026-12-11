@@ -247,6 +247,11 @@ postgres:
       enabled: true
       # -- Namespace of the CloudNativePG operator.
       operatorNamespace: cnpg-system
+      # -- Extra ingress rules for the database pods, appended as written in the
+      # syntax of the `networkPolicy.type` (`NetworkPolicyIngressRule`: `from`,
+      # `ports`; or Cilium `fromEndpoints`/`fromEntities`, `toPorts`). Needed for
+      # `extraSpec.externalClusters` or a replica cluster in another namespace.
+      extraIngress: []
       prometheus:
         # -- Namespace of Prometheus, which scrapes port 9187.
         namespace: monitoring
@@ -260,6 +265,16 @@ service:
   port: 80
   # -- Service annotations.
   annotations: {}
+  # -- `Local` keeps the client address (and so the per-IP rate limits correct)
+  # behind a `LoadBalancer` or `NodePort`; empty leaves the cluster default
+  # (`Cluster`, which hides client addresses behind the node's).
+  externalTrafficPolicy: ""
+  # -- `LoadBalancer` only: restrict the client ranges that may connect.
+  loadBalancerSourceRanges: []
+  # -- `LoadBalancer` only: the load balancer implementation to use.
+  loadBalancerClass: ""
+  # -- `NodePort` or `LoadBalancer`: fixed node port; empty lets Kubernetes choose.
+  nodePort: null
 
 httpRoute:
   # -- Render a Gateway API HTTPRoute.
@@ -305,6 +320,12 @@ networkPolicy:
     # Gateway and Ingress proxy.
     entities:
       - ingress
+    # -- `cilium` type: endpoint selectors (`matchLabels`) of pods allowed to
+    # reach the HTTP port, for a Gateway or ingress controller that runs as
+    # ordinary pods (nginx, Traefik, Envoy Gateway). Add the namespace as the
+    # label `k8s:io.kubernetes.pod.namespace`. `entities: [cluster]` admits
+    # every pod of the cluster instead.
+    fromEndpoints: []
   egress:
     # -- Restrict egress to what is listed here (plus DNS). Off: egress is not
     # limited by this chart.
@@ -375,12 +396,14 @@ resources:
 startupProbe:
   periodSeconds: 5
   failureThreshold: 60
-# -- Liveness probe timing.
+# -- Liveness probe timing (the handler is `GET <prefix>/api/version`, which does
+# not touch the database: a restart does not repair a database outage).
 livenessProbe:
   periodSeconds: 30
   timeoutSeconds: 5
   failureThreshold: 3
-# -- Readiness probe timing.
+# -- Readiness probe timing (`GET <prefix>/alive`, which pings the database: the
+# pod leaves the Service while the database is down).
 readinessProbe:
   periodSeconds: 10
   timeoutSeconds: 5

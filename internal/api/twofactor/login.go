@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync/atomic"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -11,6 +12,10 @@ import (
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/model"
 )
+
+// compareHook is called right before a second factor is compared. Tests set
+// it (export_attempts_test.go) to count and hold comparisons; nil in production.
+var compareHook atomic.Pointer[func()]
 
 // provider implements app.TwoFactor.
 type provider struct{ h *handler }
@@ -92,30 +97,55 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		return h.loginDone(ctx, in)
 	}
 
-	// Wrong codes are charged per user and per IP. The per-user budget is
-	// checked before any code is compared, so an attacker who has the
-	// password cannot keep guessing from many addresses.
+	// Every comparison is paid for BEFORE it happens, never after a failure:
+	// parallel guesses would otherwise all pass a "blocked?" test before the
+	// first failure is counted. A correct code gives the charge back. The
+	// per-user and per-IP buckets are charged first (in memory, so a flood
+	// never reaches the database), then the persistent lockout, a guarded
+	// UPDATE that counts the guess and refuses it once the threshold is spent.
 	userKey := "2fa:" + u.ID
 	ipKey := httpx.IPKey(in.IP)
-	if d.Limits.TwoFactor.Blocked(userKey) || d.Limits.TwoFactor.Blocked(ipKey) {
-		return app.TwoFactorResult{}, httpx.IdentityError(http.StatusTooManyRequests, "invalid_request",
-			"Too many requests, try again later.")
+	tooMany := func() error {
+		return httpx.IdentityError(http.StatusTooManyRequests, "invalid_request", "Too many requests, try again later.")
+	}
+	if !d.Limits.TwoFactor.Allow(userKey) {
+		return app.TwoFactorResult{}, tooMany()
+	}
+	if !d.Limits.TwoFactor.Allow(ipKey) {
+		d.Limits.TwoFactor.Refund(userKey)
+		return app.TwoFactorResult{}, tooMany()
+	}
+	refund := func() {
+		d.Limits.TwoFactor.Refund(userKey)
+		d.Limits.TwoFactor.Refund(ipKey)
 	}
 	// Persistent lockout on top of the in-memory limit: the budget of
 	// guesses is no longer flat over time (WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD failures lock
 	// for the base duration, doubling up to the cap). This step is only
 	// reached after the master password (or an approved auth request)
 	// checked out, so nobody without it can lock a user out. A recovery
-	// code (160 bits, not guessable) still works while locked.
+	// code (160 bits, not guessable) is not counted and still works while
+	// locked.
 	if selected != TypeRecoveryCode {
-		until, err := d.Store.TwoFactorLockedUntil(ctx, u.ID, d.Now())
+		now := d.Now()
+		allowed, err := d.Store.BeginTwoFactorAttempt(ctx, u.ID, now, h.s.lockoutThreshold)
 		if err != nil {
+			refund()
 			return app.TwoFactorResult{}, httpx.Internal(err)
 		}
-		if until != nil {
+		if !allowed {
+			// A refused attempt did not compare anything; do not let it use
+			// up the budget of the owner who is locked out anyway.
+			refund()
+			if err := h.lockIfExhausted(ctx, u, in); err != nil {
+				return app.TwoFactorResult{}, err
+			}
 			return app.TwoFactorResult{}, httpx.IdentityError(http.StatusTooManyRequests, "invalid_request",
 				"Too many failed two-step login attempts, try again later.")
 		}
+	}
+	if hk := compareHook.Load(); hk != nil {
+		(*hk)()
 	}
 	var ok bool
 	switch selected {
@@ -140,27 +170,46 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		return app.TwoFactorResult{}, httpx.IdentityError(http.StatusBadRequest, "invalid_grant", "Invalid two factor provider")
 	}
 	if err != nil {
+		// The provider failed (an outage, a bad stored key): no code was
+		// judged, so the attempt is not held against the user.
+		refund()
+		if selected != TypeRecoveryCode {
+			if rerr := d.Store.RefundTwoFactorAttempt(ctx, u.ID); rerr != nil {
+				d.Log.Error("refunding 2FA attempt", "err", rerr)
+			}
+		}
 		return app.TwoFactorResult{}, httpx.Internal(err)
 	}
 	if !ok {
-		d.Limits.TwoFactor.Allow(userKey)
-		d.Limits.TwoFactor.Allow(ipKey)
 		h.logEvent(ctx, eventUserFailedLogIn2fa, u, dev.Type)
 		d.Log.Info("2fa login failed", "user", u.ID, "provider", selected, "ip", in.IP.String())
-		now := d.Now()
-		until, err := d.Store.RecordTwoFactorFailure(ctx, u.ID, now, h.s.lockoutThreshold, h.s.lockoutBase, h.s.lockoutMax)
-		if err != nil {
-			return app.TwoFactorResult{}, httpx.Internal(err)
-		}
-		if until != nil {
-			d.Log.Warn("two-step login locked after repeated failures", "user", u.ID, "until", until.UTC(), "ip", in.IP.String())
-			if err := d.Mailer.SendTwoFactorLockout(ctx, u.Email, in.IP.String(), now, *until); err != nil {
-				d.Log.Error("sending 2FA lockout mail", "err", err)
+		if selected != TypeRecoveryCode {
+			if err := h.lockIfExhausted(ctx, u, in); err != nil {
+				return app.TwoFactorResult{}, err
 			}
 		}
 		return app.TwoFactorResult{}, invalidToken()
 	}
+	refund()
 	return h.loginDone(ctx, in)
+}
+
+// lockIfExhausted starts the persistent lockout when the guesses of the user
+// are spent and mails the user once, by whichever request starts it.
+func (h *handler) lockIfExhausted(ctx context.Context, u *model.User, in app.TwoFactorLogin) error {
+	d := h.d
+	now := d.Now()
+	until, err := d.Store.LockTwoFactorIfExhausted(ctx, u.ID, now, h.s.lockoutThreshold, h.s.lockoutBase, h.s.lockoutMax)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	if until != nil {
+		d.Log.Warn("two-step login locked after repeated failures", "user", u.ID, "until", until.UTC(), "ip", in.IP.String())
+		if err := d.Mailer.SendTwoFactorLockout(ctx, u.Email, in.IP.String(), now, *until); err != nil {
+			d.Log.Error("sending 2FA lockout mail", "err", err)
+		}
+	}
+	return nil
 }
 
 // Persistent 2FA lockout: every WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD wrong

@@ -104,14 +104,18 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 		m, err := h.d.Store.GetMembershipByEmail(ctx, email, orgID)
 		switch {
 		case err == nil:
-			changed := m.ExternalID == nil || *m.ExternalID != ext
-			m.ExternalID = &ext
+			// Each change is its own narrow write: the import is long, and a
+			// member revoked or changed by an admin meanwhile must stay so.
+			if m.ExternalID == nil || *m.ExternalID != ext {
+				if err := h.d.Store.SetMembershipExternalID(ctx, m.ID, orgID, ext); err != nil {
+					return httpx.Internal(err)
+				}
+			}
 			if im.Deleted {
 				if m.Type != model.MembershipOwner && m.Status != model.MembershipRevoked {
 					if _, err := h.d.Store.RevokeMembership(ctx, m.ID, orgID); err != nil {
 						return httpx.Internal(err)
 					}
-					m.Status = model.MembershipRevoked
 					h.touch(ctx, m.UserID)
 				}
 			} else if m.Type != model.MembershipOwner && m.Status == model.MembershipRevoked {
@@ -119,20 +123,21 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 				if err != nil {
 					return httpx.Internal(err)
 				}
-				prev := m.Status
 				m.Status = st
 				if err := h.checkUserAllowed(ctx, h.d.Store, m, "restore"); err != nil {
 					h.d.Log.Info("import: member not restored", "member", m.ID, "reason", clientMessage(err))
-					m.Status = prev
-				} else {
-					changed = true
-					h.touch(ctx, m.UserID)
+					continue
 				}
-			}
-			if changed {
-				if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
+				memberWriteHook("import-restore", m.ID)
+				ok, err := h.d.Store.RestoreMembership(ctx, m.ID, orgID, m.Type, st)
+				if err != nil {
 					return httpx.Internal(err)
 				}
+				if !ok {
+					h.d.Log.Info("import: member not restored", "member", m.ID, "reason", "changed concurrently")
+					continue
+				}
+				h.touch(ctx, m.UserID)
 			}
 			continue
 		case !errors.Is(err, store.ErrNotFound):

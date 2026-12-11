@@ -1,0 +1,60 @@
+# Everything on: secrets, a path prefix, route, ingress, Cilium egress, extras.
+domain: https://example.com/vault
+config:
+  WARDEND_SIGNUPS_ALLOWED: false
+  WARDEND_TRUSTED_PROXIES: 10.244.0.0/16
+  WARDEND_LOG_LEVEL: debug
+  WARDEND_SMTP_HOST: smtp.example.com
+  WARDEND_SMTP_FROM: vault@example.com
+  WARDEND_RATELIMIT_LOGIN_PER_MINUTE: 20
+secrets:
+  existingSecret: wardend-config
+  keys:
+    adminToken: admin-token
+    smtpPassword: smtp-password
+    hibpApiKey: hibp-api-key
+    pushInstallationKey: push-installation-key
+    duoSecretKey: duo-skey
+    yubicoSecretKey: yubico-secret-key
+extraEnv:
+  - name: TZ
+    value: UTC
+persistence:
+  storageClass: standard
+  size: 10Gi
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: apps-gateway
+      namespace: gateway-system
+      sectionName: https
+  filters:
+    - type: ResponseHeaderModifier
+      responseHeaderModifier:
+        set:
+          - name: X-Content-Type-Options
+            value: nosniff
+  timeouts:
+    request: 0s
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  tls:
+    - secretName: wardend-tls
+      hosts: [example.com]
+networkPolicy:
+  type: cilium
+  egress:
+    enabled: true
+    fqdns:
+      - name: smtp.example.com
+        ports: [587]
+      - pattern: "*.example.org"
+    cidrs:
+      - cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports: [443]

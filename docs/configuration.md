@@ -181,7 +181,7 @@ credentials are set.
 | `WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` | `false` | Accept only the current TOTP time step instead of one step before and after. Stricter, but fails with clocks that are off by more than a few seconds. |
 | `WARDEND_2FA_REMEMBER_LIFETIME` | `720h` | How long "remember this device" skips the two-factor step (1h to 8760h). |
 | `WARDEND_DISABLE_2FA_REMEMBER` | `false` | Never offer "remember this device". |
-| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Wrong second factors (after a correct password) that lock two-step login for a user (3 to 1000). A recovery code still works while locked. |
+| `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD` | `5` | Second-factor guesses (after a correct password) that lock two-step login for a user (3 to 1000). A guess is counted before it is compared, so parallel requests cannot exceed the threshold; a correct code resets the count. A recovery code is not counted and still works while locked. |
 | `WARDEND_TWO_FACTOR_LOCKOUT_BASE` | `15m` | Length of the first lockout; every further lockout without a successful two-step login in between doubles it (1m to 720h). |
 | `WARDEND_TWO_FACTOR_LOCKOUT_MAX` | `24h` | Upper bound for the doubled lockout (1m to 8760h). Must not be shorter than `WARDEND_TWO_FACTOR_LOCKOUT_BASE`. Invalid values stop the server at startup. |
 | `WARDEND_YUBICO_CLIENT_ID` | empty (YubiKey OTP off) | Numeric client id of a YubiCloud API key (get one at `https://upgrade.yubico.com/getapikey/`). Set together with the secret key. |
@@ -202,7 +202,7 @@ credentials are set.
 | `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |
 | `WARDEND_ICON_CACHE_MAX_BYTES` | `268435456` | Total size budget of the icon cache (minimum 1 MiB); oldest entries are evicted first. |
 | `WARDEND_ICON_CACHE_MAX_ENTRIES` | `20000` | Maximum number of cached icons. |
-| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; domains that match are never fetched. |
+| `WARDEND_ICON_DENY_REGEX` | empty | Regular expression; hosts that match are never contacted. It is checked against the requested domain, against every redirect hop and against every icon URL a page links to, at the same place as the private-address check, so an allowed domain cannot lead the server to a denied host. There is no allow list; a match anywhere ends that lookup with "no icon". |
 
 ## WebSocket notifications
 

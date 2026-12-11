@@ -1,0 +1,163 @@
+suite: exposure and network policy
+templates:
+  - httproute.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+  - tests/test-alive.yaml
+tests:
+  - it: nothing is exposed and no policy exists by default
+    asserts:
+      - hasDocuments: {count: 0}
+        template: httproute.yaml
+      - hasDocuments: {count: 0}
+        template: ingress.yaml
+      - hasDocuments: {count: 0}
+        template: networkpolicy.yaml
+  - it: the HTTPRoute defaults host and path from the domain and writes out defaults
+    set:
+      domain: https://example.com/vault
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+          namespace: kube-system
+          sectionName: https
+    asserts:
+      - equal: {path: spec.hostnames, value: [example.com]}
+        template: httproute.yaml
+      - equal:
+          path: "spec.parentRefs[0]"
+          value: {group: gateway.networking.k8s.io, kind: Gateway, name: gw, namespace: kube-system, sectionName: https}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].matches[0].path", value: {type: PathPrefix, value: /vault}}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].backendRefs[0].port", value: 80}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].backendRefs[0].kind", value: Service}
+        template: httproute.yaml
+  - it: the HTTPRoute needs a parent
+    set:
+      httpRoute.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: parentRefs is required
+        template: httproute.yaml
+  - it: HTTPRoute hostnames, filters and timeouts are passed through
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gw}]
+      httpRoute.hostnames: [a.example.com, b.example.com]
+      httpRoute.pathPrefix: /x
+      httpRoute.filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier: {set: [{name: X-Frame-Options, value: SAMEORIGIN}]}
+      httpRoute.timeouts: {request: 0s}
+    asserts:
+      - equal: {path: spec.hostnames, value: [a.example.com, b.example.com]}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].matches[0].path.value", value: /x}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].filters[0].type", value: ResponseHeaderModifier}
+        template: httproute.yaml
+      - equal: {path: "spec.rules[0].timeouts.request", value: 0s}
+        template: httproute.yaml
+  - it: the Ingress defaults host and path from the domain
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.tls: [{secretName: t, hosts: [vault.example.com]}]
+    asserts:
+      - equal: {path: spec.ingressClassName, value: nginx}
+        template: ingress.yaml
+      - equal: {path: "spec.rules[0].host", value: vault.example.com}
+        template: ingress.yaml
+      - equal: {path: "spec.rules[0].http.paths[0].path", value: /}
+        template: ingress.yaml
+      - equal: {path: "spec.rules[0].http.paths[0].backend.service.port.name", value: http}
+        template: ingress.yaml
+      - equal: {path: "spec.tls[0].secretName", value: t}
+        template: ingress.yaml
+  - it: a kubernetes policy limits ingress to the HTTP port and leaves egress alone
+    set:
+      networkPolicy.type: kubernetes
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress]}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.ingress[0].ports[0].port", value: 8080}
+        template: networkpolicy.yaml
+      - notExists: {path: spec.egress}
+        template: networkpolicy.yaml
+  - it: a kubernetes policy with egress allows DNS and the listed ranges
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.cidrs:
+        - {cidr: 0.0.0.0/0, except: [10.0.0.0/8], ports: [443, 587]}
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[0].ports[0].port", value: 53}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[1].to[0].ipBlock.except", value: [10.0.0.0/8]}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[1].ports[1].port", value: 587}
+        template: networkpolicy.yaml
+  - it: a kubernetes policy cannot match host names
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.fqdns: [{name: smtp.example.com}]
+    asserts:
+      - failedTemplate:
+          errorPattern: needs networkPolicy.type cilium
+        template: networkpolicy.yaml
+  - it: a Cilium policy admits the probes, the ingress entity and the test pod
+    set:
+      networkPolicy.type: cilium
+    asserts:
+      - equal: {path: kind, value: CiliumNetworkPolicy}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.ingress[0].fromEntities", value: [host, remote-node]}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.ingress[1].fromEntities", value: [ingress]}
+        template: networkpolicy.yaml
+      - equal: {path: 'spec.ingress[2].fromEndpoints[0].matchLabels["app.kubernetes.io/component"]', value: test}
+        template: networkpolicy.yaml
+      - notExists: {path: spec.egress}
+        template: networkpolicy.yaml
+  - it: a Cilium policy with egress lists names and addresses, DNS optional
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      networkPolicy.egress.fqdns:
+        - {name: smtp.example.com, ports: [587]}
+        - {pattern: "*.example.org"}
+      networkPolicy.egress.cidrs:
+        - {cidr: 192.0.2.0/24}
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: smtp.example.com}
+        template: networkpolicy.yaml
+      - equal: {path: 'spec.egress[0].toPorts[0].ports[0].port', value: "587"}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[1].toFQDNs[0].matchPattern", value: "*.example.org"}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[2].toCIDRSet[0].cidr", value: 192.0.2.0/24}
+        template: networkpolicy.yaml
+  - it: the helm test pod runs the healthcheck against the service below the prefix
+    set:
+      domain: https://example.com/vault
+    asserts:
+      - equal: {path: "spec.containers[0].command", value: [/wardend, healthcheck]}
+        template: tests/test-alive.yaml
+      - contains:
+          path: "spec.containers[0].env"
+          content: {name: WARDEND_LISTEN_ADDR, value: "RELEASE-NAME-wardend:80"}
+        template: tests/test-alive.yaml
+      - contains:
+          path: "spec.containers[0].env"
+          content: {name: WARDEND_DOMAIN, value: "https://example.com/vault"}
+        template: tests/test-alive.yaml
+      - equal: {path: "spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+        template: tests/test-alive.yaml
+      - equal: {path: "metadata.annotations[\"helm.sh/hook\"]", value: test}
+        template: tests/test-alive.yaml

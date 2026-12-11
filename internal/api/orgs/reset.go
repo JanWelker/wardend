@@ -225,11 +225,13 @@ func (h *handler) resetPasswordEnrollment(w http.ResponseWriter, r *http.Request
 			return err
 		}
 	}
+	// Only the recovery key is written, and only while the membership still
+	// has the status the guard admitted: a revoke during the password check
+	// must stay a revoke.
 	m := oc.M
-	m.ResetPasswordKey = key
-	m.V2UpgradeToken = nil
-	if err := h.d.Store.UpdateMembership(ctx, m); err != nil {
-		return httpx.Internal(err)
+	memberWriteHook("reset-password-enrollment", m.ID)
+	if err := guarded(h.d.Store.SetMembershipResetKey(ctx, m.ID, m.OrgID, m.Status, key)); err != nil {
+		return err
 	}
 	ev := evOrgUserResetPasswordEnroll
 	if key == nil {

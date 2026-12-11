@@ -1,0 +1,22 @@
+apiVersion: v2
+name: wardend
+description: >-
+  wardend, a Bitwarden-compatible server: one static Go binary with SQLite
+  storage, run as a single pod with a persistent volume.
+type: application
+# Set by the release workflow (helm package --version/--app-version): the chart
+# and the image share one version. The release also pins the image digest in
+# the packaged values. From a checkout, set image.tag.
+version: 0.0.0
+appVersion: "0.0.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/JanWelker/wardend
+sources:
+  - https://github.com/JanWelker/wardend
+keywords:
+  - wardend
+  - password-manager
+  - bitwarden
+maintainers:
+  - name: JanWelker
+    url: https://github.com/JanWelker

@@ -32,6 +32,23 @@
         "@bitwarden/cli"
       ],
       "automerge": true
+    },
+    {
+      "description": "The CRDs catalog moves daily; one digest bump a week is enough for the chart's schema checks.",
+      "matchDepNames": [
+        "https://github.com/datreeio/CRDs-catalog"
+      ],
+      "schedule": [
+        "* 0-5 * * 1"
+      ]
+    },
+    {
+      "description": "The chart supports Kubernetes 1.29 and later and its install test runs on 1.29, the oldest supported minor (kubeVersion in Chart.yaml, KUBERNETES_VERSION in the Makefile). The kind node image and kubectl stay on that minor; moving it is a decision about the supported range, made by hand.",
+      "matchDepNames": [
+        "kindest/node",
+        "kubernetes/kubernetes"
+      ],
+      "allowedVersions": "/^v?1\\.29\\./"
     }
   ],
   "customManagers": [
@@ -68,6 +85,28 @@
       ],
       "datasourceTemplate": "docker",
       "autoReplaceStringTemplate": "# renovate-docker: depName={{{depName}}}\n  CADDY_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "description": "Commits pinned by env in the workflows, under a `# renovate: datasource=git-refs` comment naming the tracked branch.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>git-refs)\\s+depName=(?<depName>\\S+)\\s+currentValue=(?<currentValue>\\S+)\\s*\\n\\s*[A-Z0-9_]+:\\s*(?<currentDigest>[a-f0-9]{40})"
+      ]
+    },
+    {
+      "description": "The kind node image of the chart install test, pinned by tag and digest in KIND_NODE_IMAGE under a `# renovate-kind-node:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-kind-node:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*KIND_NODE_IMAGE:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-kind-node: depName={{{depName}}}\n  KIND_NODE_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
     }
   ]
 }

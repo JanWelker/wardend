@@ -1,0 +1,38 @@
+# A GitOps cluster: Cilium policies, Gateway API, secrets from External
+# Secrets, DNS granted cluster-wide, the claim kept on prune.
+domain: https://vault.apps.example.com
+config:
+  WARDEND_TRUSTED_PROXIES: 10.244.0.0/16
+  WARDEND_ICON_SERVICE: none
+secrets:
+  existingSecret: wardend-config
+  keys:
+    adminToken: admin-token
+persistence:
+  storageClass: block
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: apps-gateway
+      namespace: kube-system
+      sectionName: https
+  filters:
+    - type: ResponseHeaderModifier
+      responseHeaderModifier:
+        set:
+          - name: Strict-Transport-Security
+            value: max-age=31536000
+          - name: X-Content-Type-Options
+            value: nosniff
+          - name: X-Frame-Options
+            value: SAMEORIGIN
+networkPolicy:
+  type: cilium
+  egress:
+    enabled: true
+    allowDns: false
+    fqdns:
+      - name: smtp.example.com
+        ports: [587]

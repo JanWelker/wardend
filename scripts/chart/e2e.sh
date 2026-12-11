@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# End-to-end test of the Helm chart on a kind cluster, run by `make chart-e2e`
+# and by the chart-e2e job of ci.yml:
+#
+#   scripts/chart/e2e.sh <image>
+#
+# <image> is a repo:tag in the local Docker daemon; it is loaded into the
+# node and used with pullPolicy Never, so the test runs the image built in the
+# same CI run, not a published one. KIND_NODE_IMAGE picks the node image
+# (default: kind's own), KEEP=1 keeps the cluster, CLUSTER names it.
+#
+# The namespace enforces the `restricted` Pod Security Standard, so a pod spec
+# that violates it is refused by the cluster, not by a template assertion.
+#
+# Install 1: default values plus open signups. Ready, `helm test`, the API,
+#   the web vault, the WebSocket negotiate route and the absent admin panel
+#   answer over a port-forward. Then the pod is replaced (Recreate) and must
+#   come back on the same, already initialised volume.
+# Upgrade of install 1: an admin token from an existing Secret turns on the
+#   admin panel, which proves the *_FILE wiring and the Secret mount.
+# Install 2: a path prefix in the domain, no persistence, a NetworkPolicy:
+#   the probes and `helm test` must follow the prefix.
+#
+# Not tested here: Gateway or Ingress routing and the Cilium policy (no
+# controller or CNI for them; kubeconform validates the objects),
+# External Secrets.
+set -euo pipefail
+
+[ "$#" -eq 1 ] && [ -n "$1" ] || {
+  echo "usage: scripts/chart/e2e.sh <image repo:tag>" >&2
+  exit 2
+}
+IMAGE_REF="$1"
+repo="${IMAGE_REF%:*}"
+tag="${IMAGE_REF##*:}"
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+chart="$root/charts/wardend"
+CLUSTER="${CLUSTER:-wardend-e2e}"
+NS=wardend-e2e
+KEEP="${KEEP:-0}"
+work="$(mktemp -d)"
+export KUBECONFIG="$work/kubeconfig"
+created=false
+pf_pid=""
+
+stop_pf() {
+  if [ -n "$pf_pid" ]; then
+    kill "$pf_pid" 2>/dev/null || true
+    wait "$pf_pid" 2>/dev/null || true
+    pf_pid=""
+  fi
+}
+
+cleanup() {
+  local rc=$?
+  stop_pf
+  if [ "$rc" -ne 0 ] && [ "$created" = true ]; then
+    echo "::group::cluster state"
+    kubectl -n "$NS" get all,pvc,secret,networkpolicy -o wide || true
+    kubectl -n "$NS" describe pods || true
+    for p in $(kubectl -n "$NS" get pods -o name 2>/dev/null); do
+      echo "--- logs $p"
+      kubectl -n "$NS" logs "$p" --all-containers --tail=200 || true
+    done
+    kubectl -n "$NS" get events --sort-by=.lastTimestamp | tail -n 60 || true
+    echo "::endgroup::"
+  fi
+  if [ "$KEEP" = 1 ]; then
+    echo "KEEP=1: cluster $CLUSTER and $work are kept; export KUBECONFIG=$KUBECONFIG"
+  else
+    [ "$created" = true ] && kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+    rm -rf "$work"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+step() { printf -- '-- %s\n' "$*"; }
+k() { kubectl -n "$NS" "$@"; }
+
+# install <release> [helm args]: install and wait for the pod to be Ready.
+install() {
+  local rel="$1"
+  shift
+  step "helm upgrade --install $rel"
+  helm upgrade --install "$rel" "$chart" -n "$NS" \
+    --set "image.repository=$repo" --set "image.tag=$tag" --set image.pullPolicy=Never \
+    --wait --timeout 3m "$@"
+}
+
+# http <release> <path> [curl args]: the status code of a request through a
+# port-forward to the Service (a fresh forward per call keeps it simple).
+http() {
+  local rel="$1" path="$2" log="$work/pf.log" port="" i
+  shift 2
+  k port-forward "svc/$rel-wardend" :80 >"$log" 2>&1 &
+  pf_pid=$!
+  for ((i = 0; i < 30; i++)); do
+    port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log" | sed -n 1p)"
+    [ -z "$port" ] || break
+    sleep 1
+  done
+  [ -n "$port" ] || {
+    cat "$log"
+    return 1
+  }
+  curl -sS -o "$work/body" -w '%{http_code}' --max-time 20 "$@" "http://127.0.0.1:$port$path"
+  stop_pf
+}
+
+# expect <release> <path> <status> [curl args]
+expect() {
+  local rel="$1" path="$2" want="$3" got
+  shift 3
+  got="$(http "$rel" "$path" "$@")"
+  if [ "$got" != "$want" ]; then
+    echo "$path: expected HTTP $want, got $got" >&2
+    head -c 400 "$work/body" >&2 || true
+    return 1
+  fi
+  step "$path -> $got"
+}
+
+step "creating kind cluster $CLUSTER"
+kind_args=(create cluster --name "$CLUSTER" --wait 120s)
+[ -z "${KIND_NODE_IMAGE:-}" ] || kind_args+=(--image "$KIND_NODE_IMAGE")
+kind "${kind_args[@]}"
+created=true
+kind load docker-image "$IMAGE_REF" --name "$CLUSTER"
+
+kubectl create namespace "$NS"
+kubectl label namespace "$NS" \
+  pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/enforce-version=latest
+
+# --- install 1
+install one --set config.WARDEND_SIGNUPS_ALLOWED=true
+helm test one -n "$NS" --logs
+expect one /alive 200
+expect one /api/config 200
+# The WebSocket routes exist and want a token (404 would mean a missing route).
+expect one /notifications/hub/negotiate 401 -X POST
+expect one /admin/ 404
+test "$(k get pvc one-wardend -o jsonpath='{.status.phase}')" = Bound
+
+step "replacing the pod: the volume with the keys must be reused"
+old_pod="$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/component=server -o name)"
+k rollout restart deployment/one-wardend
+k rollout status deployment/one-wardend --timeout=3m
+new_pod="$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/component=server -o name)"
+[ "$old_pod" != "$new_pod" ] || {
+  echo "the pod was not replaced" >&2
+  exit 1
+}
+helm test one -n "$NS"
+# The restart left no pod behind that shares the database.
+test "$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/component=server -o name | wc -l)" -eq 1
+
+# --- upgrade with an admin token from an existing Secret
+step "admin token from an existing Secret"
+hash="$(printf '%s\n' 'chart-e2e-not-a-real-password' | docker run --rm -i "$IMAGE_REF" hash)"
+# shellcheck disable=SC2016 # a literal prefix, not an expansion
+[[ "$hash" == '$argon2id$'* ]] || {
+  echo "wardend hash printed no PHC string" >&2
+  exit 1
+}
+k create secret generic wardend-config --from-literal=admin-token="$hash"
+install one --set config.WARDEND_SIGNUPS_ALLOWED=true \
+  --set secrets.existingSecret=wardend-config --set secrets.keys.adminToken=admin-token
+helm test one -n "$NS"
+# With a token the panel exists: it redirects to its login instead of answering 404.
+expect one /admin/ 303
+
+# --- install 2: path prefix, no persistence, plain NetworkPolicy
+install two --set domain=https://vault.example.com/vault \
+  --set persistence.enabled=false --set networkPolicy.type=kubernetes
+helm test two -n "$NS"
+expect two /vault/alive 200
+expect two /alive 404
+
+step "uninstalling"
+helm uninstall one -n "$NS"
+helm uninstall two -n "$NS"
+echo "chart e2e: ok"

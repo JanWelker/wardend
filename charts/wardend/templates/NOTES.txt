@@ -1,0 +1,29 @@
+wardend {{ .Chart.AppVersion }} is installed as {{ include "wardend.fullname" . }}.
+
+Clients use {{ .Values.domain }}.
+{{- if contains "example.com" .Values.domain }}
+
+WARNING: domain is still the placeholder. Set `domain` to the public https URL.
+{{- end }}
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence is off. The vault is lost when the pod restarts.
+{{- end }}
+{{- if not (or .Values.httpRoute.enabled .Values.ingress.enabled) }}
+
+Nothing exposes the server yet. Enable `httpRoute` or `ingress`, or try it with:
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "wardend.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
+{{- if not (hasKey .Values.config "WARDEND_TRUSTED_PROXIES") }}
+
+Behind a proxy, set config.WARDEND_TRUSTED_PROXIES to its address range, or the
+rate limits see every client as the proxy.
+{{- end }}
+
+Accounts: signups are off unless config.WARDEND_SIGNUPS_ALLOWED is true. Turn it
+on, register the first account, then turn it off again.
+
+Check the install:
+
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

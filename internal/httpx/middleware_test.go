@@ -579,11 +579,13 @@ func TestCORS(t *testing.T) {
 			if got := hd.Get("Access-Control-Allow-Headers"); got != tt.wantHeaders {
 				t.Errorf("Allow-Headers = %q want %q", got, tt.wantHeaders)
 			}
-			if tt.wantMethods && hd.Get("Access-Control-Allow-Credentials") != "true" {
-				t.Error("credentials")
+			// Credentials are allowed exactly where the origin is, on preflights
+			// and on actual responses, never with a wildcard origin.
+			if wantCred := tt.wantACAO != ""; (hd.Get("Access-Control-Allow-Credentials") == "true") != wantCred {
+				t.Errorf("Allow-Credentials = %q, origin allowed: %v", hd.Get("Access-Control-Allow-Credentials"), wantCred)
 			}
-			if !tt.wantMethods && hd.Get("Access-Control-Allow-Credentials") != "" {
-				t.Error("credentials without allowed preflight")
+			if hd.Get("Access-Control-Allow-Origin") == "*" {
+				t.Error("wildcard origin")
 			}
 			if nextCalled != tt.wantNext || w.Code != tt.wantCode {
 				t.Errorf("next=%v code=%d", nextCalled, w.Code)

@@ -75,6 +75,8 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("PUT /api/devices/identifier/{id}/token", h.putDeviceToken)
 	unauth.Handle("PUT /api/devices/identifier/{id}/clear-token", h.clearDeviceToken)
 	unauth.Handle("POST /api/devices/identifier/{id}/clear-token", h.clearDeviceToken)
+	a.Handle("DELETE /api/devices/{id}", h.removeDevice)
+	a.Handle("POST /api/devices/{id}/deactivate", h.removeDevice)
 	a.Handle("POST /api/devices/lost-trust", h.deviceLostTrust)
 	a.Handle("POST /api/devices/untrust", h.devicesUntrust)
 
@@ -969,6 +971,27 @@ func (h *handler) clearDeviceToken(w http.ResponseWriter, r *http.Request) error
 	}
 	for _, p := range pushIDs {
 		h.d.PushDevices().UnregisterDevice(ctx, p)
+	}
+	return httpx.NoContent(w)
+}
+
+// removeDevice ends one session: the device row goes, so its access tokens,
+// refresh token and remember token stop working at once (the websocket drops
+// at the next revalidation), its pending login-with-device requests are
+// deleted and its push registration is removed at the relay. Upstream marks
+// the device inactive and clears its trust keys; wardend has no inactive
+// state and a device that logs in again is simply registered again.
+func (h *handler) removeDevice(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	pushID, err := h.d.Store.RemoveDevice(ctx, r.PathValue("id"), auth.User(ctx).ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return httpx.NotFound("No device found")
+		}
+		return httpx.Internal(err)
+	}
+	if pushID != "" {
+		h.d.PushDevices().UnregisterDevice(ctx, pushID)
 	}
 	return httpx.NoContent(w)
 }

@@ -131,9 +131,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		} else if he.Err != nil {
 			lvl = slog.LevelInfo
 		}
-		attrs := []any{"status", he.Status, "method", r.Method, "path", r.URL.Path, "msg", he.Message}
+		attrs := []any{"status", he.Status, "method", r.Method, "route", RouteOf(r), "msg", he.Message}
 		if he.Err != nil {
-			attrs = append(attrs, "err", he.Err.Error())
+			attrs = append(attrs, "err", LogErr(he.Err))
 		}
 		if ip, ok := ClientIP(r.Context()); ok {
 			attrs = append(attrs, "ip", ip.String())

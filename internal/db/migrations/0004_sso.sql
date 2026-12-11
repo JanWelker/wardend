@@ -10,33 +10,30 @@ CREATE TABLE sso_users (
     UNIQUE (issuer, subject)
 );
 
--- Logins in flight, from /identity/connect/authorize to the token grant.
--- Secrets are hashed (state, browser binding, nonce, wardend's one-time
--- code) or sealed (the PKCE verifier and provider tokens, which wardend
--- has to send back). Rows older than ten minutes are dead and purged.
+-- Logins the provider has completed, from wardend's callback to the token
+-- grant. Nothing is stored at /identity/connect/authorize (the pending
+-- login travels sealed in a browser cookie), so a row exists only after a
+-- real login at the provider. The row also makes the provider state single
+-- use. Secrets are hashed (state, wardend's one-time code) or sealed
+-- (provider tokens). Rows older than ten minutes are dead and purged.
 CREATE TABLE sso_auth (
     state_hash                 TEXT    NOT NULL PRIMARY KEY, -- SHA-256 of the state sent to the provider
-    binding_hash               TEXT    NOT NULL,             -- SHA-256 of the browser binding cookie
-    nonce_hash                 TEXT    NOT NULL,             -- SHA-256 of the ID token nonce
-    verifier_sealed            TEXT    NOT NULL,             -- PKCE verifier towards the provider
+    code_hash                  TEXT    NOT NULL UNIQUE,      -- SHA-256 of wardend's one-time code
     client_id                  TEXT    NOT NULL,             -- Bitwarden client: web, browser, desktop, mobile, cli
     redirect_uri               TEXT    NOT NULL,
     client_state               TEXT    NOT NULL,             -- the client's state, handed back unchanged
     client_challenge           TEXT    NOT NULL,             -- the client's PKCE S256 challenge
-    code_hash                  TEXT,                         -- SHA-256 of wardend's one-time code, set at the callback
-    failed                     INTEGER NOT NULL DEFAULT 0,   -- the provider refused or its answer failed validation
-    issuer                     TEXT,
-    subject                    TEXT,
-    email                      TEXT,
+    issuer                     TEXT    NOT NULL,
+    subject                    TEXT    NOT NULL,
+    email                      TEXT    NOT NULL,
     email_verified             INTEGER,                      -- NULL: the provider did not say
-    name                       TEXT,
+    name                       TEXT    NOT NULL,
     provider_refresh_sealed    TEXT,
     provider_access_sealed     TEXT,
     provider_access_expires_at TEXT,
     created_at                 TEXT    NOT NULL,
-    callback_at                TEXT
+    redeemed_at                TEXT                          -- set when the code was exchanged for tokens
 );
-CREATE UNIQUE INDEX idx_sso_auth_code ON sso_auth (code_hash);
 CREATE INDEX idx_sso_auth_created ON sso_auth (created_at);
 
 -- The provider session behind a device's SSO refresh token chain

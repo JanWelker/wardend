@@ -7,9 +7,14 @@ import (
 	"errors"
 )
 
-// PurposeSSOToken keys the encryption of identity provider tokens and the
-// PKCE verifier stored for SSO logins.
+// PurposeSSOToken keys the encryption of identity provider tokens stored
+// for SSO logins and sessions.
 const PurposeSSOToken = "sso-token"
+
+// PurposeSSOPending keys the pending SSO login wardend hands the browser in
+// a cookie between /identity/connect/authorize and the provider's callback.
+// A key of its own: the cookie is held by the client, the tokens are not.
+const PurposeSSOPending = "sso-pending"
 
 // ErrSealed is returned by Open for any value that does not decrypt.
 var ErrSealed = errors.New("crypto: sealed value invalid")

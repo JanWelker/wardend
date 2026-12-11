@@ -67,14 +67,7 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 		d.Log.Warn("sso grant refused: client, redirect uri or code verifier mismatch", "ip", ip.String())
 		return invalidGrant("Invalid code")
 	}
-	if a.Failed || a.Issuer == nil || a.Subject == nil || a.Email == nil {
-		_, _ = d.Store.TakeSSOAuth(ctx, codeHash)
-		return invalidGrant(msgLoginFailed)
-	}
-	id := &identityInfo{issuer: *a.Issuer, subject: *a.Subject, email: *a.Email, verified: a.EmailVerified}
-	if a.Name != nil {
-		id.name = *a.Name
-	}
+	id := &identityInfo{issuer: a.Issuer, subject: a.Subject, email: a.Email, verified: a.EmailVerified, name: a.Name}
 	res, err := h.resolve(ctx, id)
 	if err != nil {
 		var he *httpx.Error
@@ -85,7 +78,7 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 	}
 	if res.refused != "" {
 		d.Log.Warn("sso login refused: "+res.refused, "issuer", httpx.LogSafe(id.issuer), "ip", ip.String())
-		_, _ = d.Store.TakeSSOAuth(ctx, codeHash)
+		_, _ = d.Store.TakeSSOAuth(ctx, codeHash, d.Now())
 		return invalidGrant(msgLoginFailed)
 	}
 
@@ -131,7 +124,7 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 
 	// The login is redeemed once: two requests with the same code cannot
 	// both get tokens.
-	if ok, err := d.Store.TakeSSOAuth(ctx, codeHash); err != nil {
+	if ok, err := d.Store.TakeSSOAuth(ctx, codeHash, d.Now()); err != nil {
 		return httpx.Internal(err)
 	} else if !ok {
 		return invalidGrant("Invalid code")

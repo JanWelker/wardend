@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestValidClientState(t *testing.T) {
@@ -51,14 +53,35 @@ func TestAllowedRedirect(t *testing.T) {
 	}
 }
 
-func TestFlexBool(t *testing.T) {
-	tests := map[string]*bool{`true`: ptr(true), `false`: ptr(false), `"true"`: ptr(true), `"false"`: ptr(false),
-		`null`: nil, `1`: nil, `"yes"`: nil, `{}`: nil}
-	for in, want := range tests {
-		var f flexBool
-		_ = json.Unmarshal([]byte(in), &f)
-		if (f.v == nil) != (want == nil) || (want != nil && *f.v != *want) {
-			t.Errorf("%s: %v", in, f.v)
+func TestClaimsFromMap(t *testing.T) {
+	// email_verified: a boolean or the strings "true"/"false"; anything else
+	// present is false, absent is nil.
+	ev := map[string]*bool{`true`: ptr(true), `false`: ptr(false), `"true"`: ptr(true), `"false"`: ptr(false),
+		`null`: ptr(false), `1`: ptr(false), `"yes"`: ptr(false), `"TRUE"`: ptr(false), `{}`: ptr(false)}
+	for in, want := range ev {
+		mc := jwt.MapClaims{}
+		if err := json.Unmarshal([]byte(`{"email_verified":`+in+`}`), &mc); err != nil {
+			t.Fatal(err)
+		}
+		c, err := claimsFromMap(mc)
+		if err != nil || c.EmailVerified == nil || *c.EmailVerified != *want {
+			t.Errorf("email_verified %s: %v %v", in, c, err)
+		}
+	}
+	c, err := claimsFromMap(jwt.MapClaims{})
+	if err != nil || c.EmailVerified != nil {
+		t.Errorf("absent email_verified: %v %v", c, err)
+	}
+	// Keys match exactly: a custom claim differing in case is not the
+	// standard one (encoding/json would have matched it).
+	c, err = claimsFromMap(jwt.MapClaims{"Email": "victim@example.com", "EMAIL_VERIFIED": true, "Sub": "x"})
+	if err != nil || c.Email != "" || c.EmailVerified != nil || c.Subject != "" {
+		t.Errorf("case-folded claims read: %+v %v", c, err)
+	}
+	// A standard claim of the wrong type is an error, not "absent".
+	for _, mc := range []jwt.MapClaims{{"email": 1}, {"sub": true}, {"nonce": []any{"a"}}, {"aud": 3}, {"iat": "x"}} {
+		if _, err := claimsFromMap(mc); err == nil {
+			t.Errorf("%v accepted", mc)
 		}
 	}
 }
@@ -120,7 +143,10 @@ func FuzzParseJWKS(f *testing.F) {
 func FuzzIDTokenClaims(f *testing.F) {
 	f.Add([]byte(`{"sub":"a","email_verified":"true","aud":["x"]}`))
 	f.Fuzz(func(_ *testing.T, b []byte) {
-		var c idClaims
-		_ = json.Unmarshal(b, &c)
+		mc := jwt.MapClaims{}
+		if json.Unmarshal(b, &mc) != nil {
+			return
+		}
+		_, _ = claimsFromMap(mc)
 	})
 }

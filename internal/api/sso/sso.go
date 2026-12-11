@@ -7,13 +7,19 @@
 //
 //  1. The client opens GET /identity/connect/authorize with its client_id,
 //     redirect_uri (one of the official clients', see allowedRedirect),
-//     state and PKCE challenge. wardend stores the login (sso_auth), sets a
-//     browser binding cookie and redirects to the provider with its own
-//     state, nonce and PKCE verifier.
+//     state and PKCE challenge. wardend stores nothing: the pending login
+//     (its own state, nonce and PKCE verifier towards the provider, and the
+//     client's parameters) goes to the browser sealed in a cookie, and the
+//     browser is redirected to the provider.
 //  2. The provider redirects to GET /identity/connect/oidc-signin. wardend
-//     checks state and cookie, redeems the provider's code, validates the
-//     ID token and redirects to the client's redirect_uri with a one-time
-//     code of its own and the client's state.
+//     opens the cookie, checks the state against it, redeems the provider's
+//     code, validates the ID token, stores the completed login (sso_auth)
+//     and redirects to the client's redirect_uri with a one-time code of its
+//     own and the client's state.
+//
+// A row of sso_auth thus exists only for a login the provider completed:
+// anonymous authorize requests cost wardend no storage, so they cannot fill
+// a table or exhaust a cap that every login depends on.
 //  3. The client redeems that code with its PKCE verifier on the token
 //     endpoint (grant_type=authorization_code, grant.go); wardend links or
 //     creates the account, runs its own two-step login and issues tokens.
@@ -29,6 +35,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -52,16 +59,72 @@ const FakeOrgID = "00000000-01DC-01DC-01DC-000000000000"
 
 const (
 	// authLifetime bounds a login from authorize to the token grant.
-	authLifetime  = 10 * time.Minute
-	bindingCookie = "WARDEND_SSO_BINDING"
-	// maxPending bounds the logins in flight (rows of sso_auth).
-	maxPending = 10_000
+	authLifetime = 10 * time.Minute
+	// pendingCookie carries the sealed pending login from authorize to the
+	// callback. One per browser: a second login started in the same browser
+	// before the first returned replaces it, and the first fails cleanly.
+	pendingCookie = "WARDEND_SSO_PENDING"
 )
 
 type handler struct {
 	d *app.Deps
 	p *provider // nil when SSO is disabled
 	r *refresher
+}
+
+// pendingLogin is a login between authorize and the provider's callback. It
+// lives only in the browser, sealed (AES-256-GCM under its own key), so the
+// browser can neither read the nonce and verifier nor change the client's
+// redirect URI; the state inside binds it to the provider's answer.
+type pendingLogin struct {
+	State       string `json:"s"` // wardend's state towards the provider
+	Nonce       string `json:"n"`
+	Verifier    string `json:"v"` // PKCE verifier towards the provider
+	ClientID    string `json:"c"`
+	RedirectURI string `json:"r"`
+	ClientState string `json:"cs"`
+	Challenge   string `json:"cc"` // the client's PKCE S256 challenge
+	Created     int64  `json:"t"`  // unix seconds
+}
+
+var pendingAAD = []byte("sso pending login")
+
+func (h *handler) sealPending(p *pendingLogin) (string, error) {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return crypto.Seal(h.d.CodeKey, crypto.PurposeSSOPending, b, pendingAAD), nil
+}
+
+// openPending returns the pending login of the cookie if it is wardend's,
+// unexpired and belongs to the provider's state.
+func (h *handler) openPending(r *http.Request, state string, now time.Time) (*pendingLogin, bool) {
+	ck, err := r.Cookie(pendingCookie)
+	if err != nil || len(ck.Value) > 4096 {
+		return nil, false
+	}
+	b, err := crypto.Open(h.d.CodeKey, crypto.PurposeSSOPending, ck.Value, pendingAAD)
+	if err != nil {
+		return nil, false
+	}
+	p := &pendingLogin{}
+	if json.Unmarshal(b, p) != nil || p.State == "" || !crypto.ConstantTimeEqual(p.State, state) {
+		return nil, false
+	}
+	created := time.Unix(p.Created, 0)
+	if now.Sub(created) > authLifetime || created.After(now.Add(time.Minute)) {
+		return nil, false
+	}
+	return p, true
+}
+
+func (h *handler) pendingCookieOf(value string, maxAge int) *http.Cookie {
+	// Lax: the callback is a top-level navigation from the provider's site.
+	return &http.Cookie{ //nolint:gosec // G124: Secure follows the configured scheme (plain-HTTP localhost setups); HttpOnly and SameSite=Lax are always set
+		Name: pendingCookie, Value: value, Path: h.d.Config.DomainPath + "/identity/connect/",
+		MaxAge: maxAge, HttpOnly: true, Secure: h.d.Config.IsHTTPS(), SameSite: http.SameSiteLaxMode,
+	}
 }
 
 // Register adds the SSO routes. They exist whether or not SSO is enabled and
@@ -198,28 +261,21 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) error {
 	if !validClientState(state) {
 		return httpx.BadRequest("Invalid state.")
 	}
-	now := d.Now()
-	if n, err := d.Store.CountSSOAuthSince(ctx, now.Add(-authLifetime)); err != nil {
-		return httpx.Internal(err)
-	} else if n >= maxPending {
-		return &httpx.Error{Status: http.StatusServiceUnavailable, Message: "Too many logins in progress, try again later."}
-	}
 	m, err := h.p.metadata(ctx)
 	if err != nil {
 		d.Log.Error("sso: identity provider unavailable", "err", err)
 		return &httpx.Error{Status: http.StatusServiceUnavailable, Message: "The identity provider is not available, try again later."}
 	}
-	provState, nonce, verifier, binding := crypto.RandomToken(32), crypto.RandomToken(32), crypto.RandomToken(32), crypto.RandomToken(32)
-	stateHash := crypto.HashToken(provState)
-	a := &model.SSOAuth{
-		StateHash: stateHash, BindingHash: crypto.HashToken(binding), NonceHash: crypto.HashToken(nonce),
-		VerifierSealed: crypto.Seal(d.CodeKey, crypto.PurposeSSOToken, []byte(verifier), []byte("verifier|"+stateHash)),
-		ClientID:       clientID, RedirectURI: redirectURI, ClientState: state, ClientChallenge: q.Get("code_challenge"),
-		CreatedAt: now,
+	p := &pendingLogin{
+		State: crypto.RandomToken(32), Nonce: crypto.RandomToken(32), Verifier: crypto.RandomToken(32),
+		ClientID: clientID, RedirectURI: redirectURI, ClientState: state, Challenge: q.Get("code_challenge"),
+		Created: d.Now().Unix(),
 	}
-	if err := d.Store.CreateSSOAuth(ctx, a); err != nil {
+	sealed, err := h.sealPending(p)
+	if err != nil {
 		return httpx.Internal(err)
 	}
+	provState, nonce, verifier := p.State, p.Nonce, p.Verifier
 	u, err := url.Parse(m.AuthorizationEndpoint)
 	if err != nil {
 		return httpx.Internal(err)
@@ -241,21 +297,14 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) error {
 		pq.Set("code_challenge_method", "S256")
 	}
 	u.RawQuery = pq.Encode()
-	// The cookie binds the callback to this browser (login CSRF: an
+	// The cookie also binds the callback to this browser (login CSRF: an
 	// attacker cannot make a victim's browser finish the attacker's login).
-	// Lax: the callback is a top-level navigation from the provider's site.
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure follows the configured scheme (plain-HTTP localhost setups); HttpOnly and SameSite=Lax are always set
-		Name: bindingCookie, Value: binding, Path: d.Config.DomainPath + "/identity/connect/",
-		MaxAge: int(authLifetime.Seconds()), HttpOnly: true, Secure: d.Config.IsHTTPS(), SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, h.pendingCookieOf(sealed, int(authLifetime.Seconds())))
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, u.String(), http.StatusFound)
 	return nil
 }
 
-// callbackFailed is the answer when the callback cannot be tied to a login
-// (unknown or reused state, missing cookie): there is no client to send the
-// user back to.
 // flowHeaders: the redirects of the flow carry state and codes in their
 // URLs, so no Referer leaves them, no other window keeps a handle on them,
 // nothing caches them, and the error page runs nothing.
@@ -267,6 +316,9 @@ func flowHeaders(w http.ResponseWriter) {
 	h.Set("Cache-Control", "no-store")
 }
 
+// callbackFailed is the answer when the callback cannot be tied to a login
+// (no or expired pending cookie, wrong or reused state): there is no client
+// to send the user back to.
 func callbackFailed(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -285,57 +337,53 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) error {
 	d := h.d
 	q := r.URL.Query()
 	now := d.Now()
-	a, err := d.Store.GetSSOAuthByState(ctx, crypto.HashToken(q.Get("state")), now.Add(-authLifetime))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && a.CallbackAt != nil) {
-		d.Log.Info("sso callback refused: unknown, expired or reused state", "ip", httpx.ClientIPString(ctx))
-		return callbackFailed(w)
-	}
-	if err != nil {
-		return httpx.Internal(err)
-	}
-	ck, err := r.Cookie(bindingCookie)
-	if err != nil || !crypto.TokenMatchesHash(ck.Value, a.BindingHash) {
-		d.Log.Warn("sso callback refused: browser binding cookie missing or wrong", "ip", httpx.ClientIPString(ctx))
-		return callbackFailed(w)
-	}
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: as above
-		Name: bindingCookie, Value: "", Path: d.Config.DomainPath + "/identity/connect/",
-		MaxAge: -1, HttpOnly: true, Secure: d.Config.IsHTTPS(), SameSite: http.SameSiteLaxMode})
-
-	res := h.redeemProviderCode(ctx, a, q)
-	code := crypto.RandomToken(32)
-	codeHash := crypto.HashToken(code)
-	res.StateHash, res.CodeHash = a.StateHash, &codeHash
-	ok, err := d.Store.CompleteSSOAuth(ctx, res, now)
-	if err != nil {
-		return httpx.Internal(err)
-	}
+	p, ok := h.openPending(r, q.Get("state"), now)
 	if !ok {
-		return callbackFailed(w) // a concurrent callback with the same state won
+		d.Log.Info("sso callback refused: pending login cookie missing, expired or not for this state", "ip", httpx.ClientIPString(ctx))
+		return callbackFailed(w)
 	}
-	// The client gets wardend's code even when the provider refused: the
-	// clients read only code and state, so the failure surfaces as a refused
-	// token request, with the detail in the log.
-	u, err := url.Parse(a.RedirectURI)
+	http.SetCookie(w, h.pendingCookieOf("", -1))
+	back, err := url.Parse(p.RedirectURI)
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	rq := url.Values{"code": {code}, "state": {a.ClientState}, "scope": {"api offline_access"},
-		"iss": {strings.TrimRight(d.Config.Domain, "/")}}
-	u.RawQuery = rq.Encode()
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, u.String(), http.StatusFound) //nolint:gosec // G710: the redirect URI was checked against the official clients' allowlist at authorize
+	stateHash := crypto.HashToken(p.State)
+	a, ok := h.redeemProviderCode(ctx, p, stateHash, q)
+	if !ok {
+		// Nothing is stored for a failed login (a row per failure would let
+		// anyone with a cookie from authorize fill the table). The client is
+		// sent back with an error as RFC 6749 4.1.2.1; the detail is logged.
+		back.RawQuery = url.Values{"error": {"access_denied"}, "error_description": {msgLoginFailed},
+			"state": {p.ClientState}}.Encode()
+		http.Redirect(w, r, back.String(), http.StatusFound) //nolint:gosec // G710: the redirect URI was checked against the official clients' allowlist at authorize and sealed since
+		return nil
+	}
+	code := crypto.RandomToken(32)
+	a.StateHash, a.CodeHash = stateHash, crypto.HashToken(code)
+	a.ClientID, a.RedirectURI, a.ClientState, a.ClientChallenge = p.ClientID, p.RedirectURI, p.ClientState, p.Challenge
+	a.CreatedAt = now
+	if err := d.Store.CreateSSOAuth(ctx, a); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			// The provider state is single use: a replayed callback.
+			d.Log.Warn("sso callback refused: state already used", "ip", httpx.ClientIPString(ctx))
+			return callbackFailed(w)
+		}
+		return httpx.Internal(err)
+	}
+	back.RawQuery = url.Values{"code": {code}, "state": {p.ClientState}, "scope": {"api offline_access"},
+		"iss": {strings.TrimRight(d.Config.Domain, "/")}}.Encode()
+	http.Redirect(w, r, back.String(), http.StatusFound) //nolint:gosec // G710: as above
 	return nil
 }
 
 // redeemProviderCode exchanges the provider's code and validates the
-// answer. The returned row carries the result; Failed is set on any error.
-func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q url.Values) *model.SSOAuth {
+// answer. The returned row carries the identity and the sealed provider
+// tokens; false on any error (logged).
+func (h *handler) redeemProviderCode(ctx context.Context, p *pendingLogin, stateHash string, q url.Values) (*model.SSOAuth, bool) {
 	d := h.d
-	out := &model.SSOAuth{Failed: true}
-	fail := func(msg string, args ...any) *model.SSOAuth {
+	fail := func(msg string, args ...any) (*model.SSOAuth, bool) {
 		d.Log.Warn("sso login failed: "+msg, append(args, "ip", httpx.ClientIPString(ctx))...)
-		return out
+		return nil, false
 	}
 	if e := q.Get("error"); e != "" {
 		return fail("the provider answered with an error", "error", httpx.LogSafe(httpSafe(e)),
@@ -356,19 +404,15 @@ func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q ur
 			return fail("iss parameter missing or not the configured issuer")
 		}
 	}
-	verifier, err := crypto.Open(d.CodeKey, crypto.PurposeSSOToken, a.VerifierSealed, []byte("verifier|"+a.StateHash))
-	if err != nil {
-		return fail("pkce verifier unreadable")
-	}
-	tok, err := h.p.exchangeCode(ctx, m, code, string(verifier))
+	tok, err := h.p.exchangeCode(ctx, m, code, p.Verifier)
 	if err != nil {
 		return fail("code exchange", "err", err)
 	}
-	c, err := h.p.verifyIDToken(ctx, m, tok.IDToken, a.NonceHash, tok.AccessToken)
+	c, err := h.p.verifyIDToken(ctx, m, tok.IDToken, p.Nonce, tok.AccessToken)
 	if err != nil {
 		return fail("id token", "err", err)
 	}
-	email, name, verified := c.Email, c.PreferredUsername, c.EmailVerified.v
+	email, name, verified := c.Email, c.PreferredUsername, c.EmailVerified
 	if m.UserinfoEndpoint != "" {
 		info, err := h.p.userinfo(ctx, m, tok.AccessToken)
 		if err != nil {
@@ -381,8 +425,8 @@ func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q ur
 		if email == "" {
 			email, _ = info["email"].(string)
 		}
-		if verified == nil {
-			verified = claimBool(info["email_verified"])
+		if v, has := info["email_verified"]; verified == nil && has {
+			verified = claimBool(v)
 		}
 		if name == "" {
 			name, _ = info["preferred_username"].(string)
@@ -395,13 +439,10 @@ func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q ur
 	if name == "" {
 		name = c.Name
 	}
-	name = truncateRunes(strings.TrimSpace(name), 50)
-	out.Issuer, out.Subject, out.Email, out.EmailVerified = &c.Issuer, &c.Subject, &email, verified
-	if name != "" {
-		out.Name = &name
-	}
+	out := &model.SSOAuth{Issuer: c.Issuer, Subject: c.Subject, Email: email, EmailVerified: verified,
+		Name: truncateRunes(strings.TrimSpace(name), 50)}
 	if !d.Config.SSO.AuthOnlyNotSession {
-		aad := []byte("provider|" + a.StateHash)
+		aad := []byte("provider|" + stateHash)
 		if tok.RefreshToken != "" {
 			s := crypto.Seal(d.CodeKey, crypto.PurposeSSOToken, []byte(tok.RefreshToken), aad)
 			out.ProviderRefreshSealed = &s
@@ -416,8 +457,7 @@ func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q ur
 		s := crypto.Seal(d.CodeKey, crypto.PurposeSSOToken, []byte(tok.AccessToken), aad)
 		out.ProviderAccessSealed = &s
 	}
-	out.Failed = false
-	return out
+	return out, true
 }
 
 func truncateRunes(s string, n int) string {

@@ -57,6 +57,7 @@ type SSOLogin struct {
 	ClientID, RedirectURI string
 	State, Verifier       string
 	Code                  string // wardend's one-time code, "" when the flow did not reach the client
+	Error                 string // the error wardend sent the client back with (RFC 6749 4.1.2.1)
 	ReturnedState         string
 	Final                 *http.Response // the last response of the browser part (body closed)
 	Jar                   http.CookieJar
@@ -130,7 +131,7 @@ func (c *Client) Browse(l *SSOLogin, u string) *SSOLogin {
 	resp.Body.Close()
 	l.Final = resp
 	if loc, err := resp.Location(); err == nil && strings.HasPrefix(loc.String(), l.RedirectURI) {
-		l.Code, l.ReturnedState = loc.Query().Get("code"), loc.Query().Get("state")
+		l.Code, l.Error, l.ReturnedState = loc.Query().Get("code"), loc.Query().Get("error"), loc.Query().Get("state")
 	}
 	return l
 }

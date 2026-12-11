@@ -52,6 +52,31 @@ func ssoFails(t *testing.T, c *testutil.Client) {
 	}
 }
 
+// providerFails runs a login the provider side of which fails (refusal,
+// bad ID token, ...): the client is sent back with an error and its state,
+// no code, and nothing is stored.
+func providerFails(t *testing.T, c *testutil.Client) {
+	t.Helper()
+	_ = ssoAuthRows(t, c.Srv) // earlier logins of the test
+	l := c.SSOAuthorize("web")
+	if l.Code != "" || l.Error != "access_denied" || l.ReturnedState != l.State {
+		t.Fatalf("want an error redirect, got %d %s", l.Final.StatusCode, l.Final.Header.Get("Location"))
+	}
+	if n := ssoAuthRows(t, c.Srv); n != 0 {
+		t.Fatalf("%d sso_auth rows after a failed login", n)
+	}
+}
+
+// ssoAuthRows counts (and removes) the rows of sso_auth.
+func ssoAuthRows(t *testing.T, srv *testutil.Server) int64 {
+	t.Helper()
+	n, err := srv.Deps.Store.PurgeSSOAuth(t.Context(), srv.Clock.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func TestNewUserThenReturningUser(t *testing.T) {
 	s := newSSO(t)
 	s.Provider.SetUser(user("sub-1", "Alice@Example.com"))
@@ -309,7 +334,7 @@ func TestIDTokenValidation(t *testing.T) {
 			s.Provider.Mutate(tc.m)
 			c := s.NewClient("alice@example.com")
 			if !tc.ok {
-				ssoFails(t, c)
+				providerFails(t, c)
 				return
 			}
 			c.MustSSOLogin()
@@ -341,8 +366,8 @@ func TestKeyRotation(t *testing.T) {
 	}
 	// Unknown kids do not make wardend fetch the keys on every login.
 	s.Provider.Mutate(func(h, _ map[string]any) { h["kid"] = "nope" })
-	ssoFails(t, c)
-	ssoFails(t, c)
+	providerFails(t, c)
+	providerFails(t, c)
 	if got := s.Provider.JWKSFetches.Load(); got > fetches+2 {
 		t.Fatalf("jwks fetched %d times for unknown kids", got-fetches-1)
 	}
@@ -352,13 +377,13 @@ func TestProviderErrors(t *testing.T) {
 	t.Run("authorization refused", func(t *testing.T) {
 		s := newSSO(t)
 		s.Provider.SetAuthError("access_denied")
-		ssoFails(t, s.NewClient("alice@example.com"))
+		providerFails(t, s.NewClient("alice@example.com"))
 	})
 	t.Run("wrong iss parameter", func(t *testing.T) {
 		s := newSSO(t)
 		s.Provider.SetUser(user("sub-1", "alice@example.com"))
 		s.Provider.SetISSParameter(true, true)
-		ssoFails(t, s.NewClient("alice@example.com"))
+		providerFails(t, s.NewClient("alice@example.com"))
 	})
 	t.Run("right iss parameter", func(t *testing.T) {
 		s := newSSO(t)
@@ -529,6 +554,15 @@ func TestSSOOnlyRefusesBypasses(t *testing.T) {
 	// The password set through SSO does not open a password login.
 	if st, _ := alice.Login(); st != http.StatusBadRequest {
 		t.Fatalf("password login of an SSO account: %d", st)
+	}
+	// Nor does its personal API key: a long-lived credential the provider
+	// never sees would outlive a revocation there and an unlink.
+	var k struct{ APIKey string }
+	alice.MustPostJSON("/api/accounts/api-key", map[string]any{"masterPasswordHash": alice.PasswordHash()}, &k)
+	if st, out := alice.Token(url.Values{"grant_type": {"client_credentials"}, "scope": {"api"},
+		"client_id": {"user." + alice.UserID}, "client_secret": {k.APIKey}, "deviceType": {"8"},
+		"deviceIdentifier": {alice.DeviceID}, "deviceName": {"cli"}}); st != http.StatusBadRequest || out["error"] != "invalid_grant" {
+		t.Fatalf("api key login under SSO-only: %d %v", st, out)
 	}
 	// Nor can the account create a passkey.
 	if st := alice.PostJSON("/api/webauthn/attestation-options", map[string]any{"masterPasswordHash": alice.PasswordHash()}, nil); st/100 == 2 {

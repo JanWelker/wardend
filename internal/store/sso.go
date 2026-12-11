@@ -75,86 +75,59 @@ func (s *Store) UnlinkSSOIdentity(ctx context.Context, userID string) (bool, err
 
 // ---- sso_auth: logins in flight ----
 
-const ssoAuthCols = `state_hash, binding_hash, nonce_hash, verifier_sealed, client_id, redirect_uri, client_state,
-	client_challenge, code_hash, failed, issuer, subject, email, email_verified, name, provider_refresh_sealed,
-	provider_access_sealed, provider_access_expires_at, created_at, callback_at`
+const ssoAuthCols = `state_hash, code_hash, client_id, redirect_uri, client_state, client_challenge, issuer,
+	subject, email, email_verified, name, provider_refresh_sealed, provider_access_sealed, provider_access_expires_at,
+	created_at, redeemed_at`
 
 func scanSSOAuth(r rowScanner) (*model.SSOAuth, error) {
 	a := &model.SSOAuth{}
-	err := r.Scan(&a.StateHash, &a.BindingHash, &a.NonceHash, &a.VerifierSealed, &a.ClientID, &a.RedirectURI,
-		&a.ClientState, &a.ClientChallenge, &a.CodeHash, &a.Failed, &a.Issuer, &a.Subject, &a.Email, &a.EmailVerified,
-		&a.Name, &a.ProviderRefreshSealed, &a.ProviderAccessSealed, nts(&a.ProviderAccessExpiresAt), ts(&a.CreatedAt),
-		nts(&a.CallbackAt))
+	err := r.Scan(&a.StateHash, &a.CodeHash, &a.ClientID, &a.RedirectURI, &a.ClientState, &a.ClientChallenge,
+		&a.Issuer, &a.Subject, &a.Email, &a.EmailVerified, &a.Name, &a.ProviderRefreshSealed, &a.ProviderAccessSealed,
+		nts(&a.ProviderAccessExpiresAt), ts(&a.CreatedAt), nts(&a.RedeemedAt))
 	if err != nil {
 		return nil, notFound(err)
 	}
 	return a, nil
 }
 
-// CreateSSOAuth stores a login started at /identity/connect/authorize.
+// CreateSSOAuth stores a login the provider completed. ErrConflict when a
+// row with the same state exists: the provider state is single use.
 func (s *Store) CreateSSOAuth(ctx context.Context, a *model.SSOAuth) error {
-	_, err := s.exec(ctx, `INSERT INTO sso_auth (state_hash, binding_hash, nonce_hash, verifier_sealed, client_id,
-		redirect_uri, client_state, client_challenge, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-		a.StateHash, a.BindingHash, a.NonceHash, a.VerifierSealed, a.ClientID, a.RedirectURI, a.ClientState,
-		a.ClientChallenge, tv(a.CreatedAt))
+	_, err := s.exec(ctx, `INSERT INTO sso_auth (`+ssoAuthCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.StateHash, a.CodeHash, a.ClientID, a.RedirectURI, a.ClientState, a.ClientChallenge, a.Issuer, a.Subject,
+		a.Email, a.EmailVerified, a.Name, a.ProviderRefreshSealed, a.ProviderAccessSealed, ntv(a.ProviderAccessExpiresAt),
+		tv(a.CreatedAt), ntv(a.RedeemedAt))
 	if err != nil {
 		return fmt.Errorf("create sso auth: %w", err)
 	}
 	return nil
 }
 
-// GetSSOAuthByState returns the login whose provider state hashes to
-// stateHash, if it started after notBefore.
-func (s *Store) GetSSOAuthByState(ctx context.Context, stateHash string, notBefore time.Time) (*model.SSOAuth, error) {
-	return scanSSOAuth(s.q.QueryRowContext(ctx, `SELECT `+ssoAuthCols+` FROM sso_auth WHERE state_hash=? AND created_at>=?`,
-		stateHash, tv(notBefore)))
-}
-
-// GetSSOAuthByCode returns the login that wardend's one-time code (hashed)
-// belongs to, if it started after notBefore.
+// GetSSOAuthByCode returns the unredeemed login that wardend's one-time code
+// (hashed) belongs to, if it was completed after notBefore.
 func (s *Store) GetSSOAuthByCode(ctx context.Context, codeHash string, notBefore time.Time) (*model.SSOAuth, error) {
 	if codeHash == "" {
 		return nil, ErrNotFound
 	}
-	return scanSSOAuth(s.q.QueryRowContext(ctx, `SELECT `+ssoAuthCols+` FROM sso_auth WHERE code_hash=? AND created_at>=?`,
-		codeHash, tv(notBefore)))
+	return scanSSOAuth(s.q.QueryRowContext(ctx, `SELECT `+ssoAuthCols+` FROM sso_auth
+		WHERE code_hash=? AND created_at>=? AND redeemed_at IS NULL`, codeHash, tv(notBefore)))
 }
 
-// CompleteSSOAuth records the provider's answer for a login and the hash of
-// the one-time code handed to the client. It succeeds once per login: the
-// state is single use. a carries the result fields (Failed, Issuer, ...).
-func (s *Store) CompleteSSOAuth(ctx context.Context, a *model.SSOAuth, now time.Time) (bool, error) {
-	n, err := s.exec(ctx, `UPDATE sso_auth SET code_hash=?, failed=?, issuer=?, subject=?, email=?, email_verified=?,
-		name=?, provider_refresh_sealed=?, provider_access_sealed=?, provider_access_expires_at=?, callback_at=?
-		WHERE state_hash=? AND callback_at IS NULL`,
-		a.CodeHash, a.Failed, a.Issuer, a.Subject, a.Email, a.EmailVerified, a.Name, a.ProviderRefreshSealed,
-		a.ProviderAccessSealed, ntv(a.ProviderAccessExpiresAt), tv(now), a.StateHash)
-	if err != nil {
-		return false, fmt.Errorf("complete sso auth: %w", err)
-	}
-	return n == 1, nil
-}
-
-// TakeSSOAuth deletes the login of a one-time code; false when another
-// request took it first. A login is redeemed once.
-func (s *Store) TakeSSOAuth(ctx context.Context, codeHash string) (bool, error) {
-	n, err := s.exec(ctx, `DELETE FROM sso_auth WHERE code_hash=?`, codeHash)
+// TakeSSOAuth marks the login of a one-time code redeemed and drops its
+// provider tokens; false when another request took it first. The row stays
+// until it is purged, so its state stays used.
+func (s *Store) TakeSSOAuth(ctx context.Context, codeHash string, now time.Time) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE sso_auth SET redeemed_at=?, provider_refresh_sealed=NULL, provider_access_sealed=NULL
+		WHERE code_hash=? AND redeemed_at IS NULL`, tv(now), codeHash)
 	if err != nil {
 		return false, fmt.Errorf("take sso auth: %w", err)
 	}
 	return n == 1, nil
 }
 
-// PurgeSSOAuth deletes logins started before t.
+// PurgeSSOAuth deletes logins completed before t.
 func (s *Store) PurgeSSOAuth(ctx context.Context, t time.Time) (int64, error) {
 	return s.exec(ctx, `DELETE FROM sso_auth WHERE created_at<?`, tv(t))
-}
-
-// CountSSOAuthSince counts the logins started at or after t (bounds the table).
-func (s *Store) CountSSOAuthSince(ctx context.Context, t time.Time) (int, error) {
-	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sso_auth WHERE created_at>=?`, tv(t)).Scan(&n)
-	return n, err
 }
 
 // ---- sso_sessions: provider sessions behind refresh token chains ----

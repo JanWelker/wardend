@@ -6,15 +6,12 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-
-	"github.com/JanWelker/wardend/internal/crypto"
 )
 
 const (
@@ -25,45 +22,77 @@ const (
 	maxIDTokenAge = 10 * time.Minute
 )
 
-// idClaims are the ID token claims wardend reads.
+// idClaims are the ID token claims wardend reads. They are taken from the
+// payload by exact key (claimsFromMap): encoding/json would match "Email" or
+// "EMAIL_VERIFIED" too, and a custom claim must not stand in for a standard
+// one.
 type idClaims struct {
-	jwt.RegisteredClaims
-	Nonce             string   `json:"nonce"`
-	ATHash            string   `json:"at_hash"`
-	AZP               string   `json:"azp"`
-	Email             string   `json:"email"`
-	EmailVerified     flexBool `json:"email_verified"`
-	PreferredUsername string   `json:"preferred_username"`
-	Name              string   `json:"name"`
+	Issuer, Subject   string
+	Audience          []string
+	IssuedAt          time.Time
+	Nonce             string
+	ATHash            string
+	AZP               string
+	Email             string
+	EmailVerified     *bool // nil: absent; an unreadable value is false
+	PreferredUsername string
+	Name              string
 }
 
-// flexBool is a boolean claim some providers send as a string ("true").
-// nil means absent.
-type flexBool struct{ v *bool }
-
-func (f *flexBool) UnmarshalJSON(b []byte) error {
-	var x any
-	if err := json.Unmarshal(b, &x); err != nil {
-		return err
+// claimsFromMap reads the claims wardend uses from a verified payload.
+// A standard claim of the wrong type is an error, not "absent".
+func claimsFromMap(mc jwt.MapClaims) (*idClaims, error) {
+	c := &idClaims{}
+	str := func(k string, dst *string) error {
+		v, ok := mc[k]
+		if !ok || v == nil {
+			return nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("claim %s is not a string", k)
+		}
+		*dst = s
+		return nil
 	}
-	f.v = claimBool(x)
-	return nil
+	for k, dst := range map[string]*string{"iss": &c.Issuer, "sub": &c.Subject, "nonce": &c.Nonce, "at_hash": &c.ATHash,
+		"azp": &c.AZP, "email": &c.Email, "preferred_username": &c.PreferredUsername, "name": &c.Name} {
+		if err := str(k, dst); err != nil {
+			return nil, err
+		}
+	}
+	aud, err := mc.GetAudience()
+	if err != nil {
+		return nil, err
+	}
+	c.Audience = aud
+	iat, err := mc.GetIssuedAt()
+	if err != nil {
+		return nil, err
+	}
+	if iat != nil {
+		c.IssuedAt = iat.Time
+	}
+	if v, ok := mc["email_verified"]; ok {
+		c.EmailVerified = claimBool(v)
+	}
+	return c, nil
 }
 
+// claimBool reads email_verified: a boolean, or the strings "true" and
+// "false" some providers send. Anything else present counts as false: a
+// claim the provider sent but wardend cannot read is not "not stated".
 func claimBool(x any) *bool {
 	t, fl := true, false
 	switch v := x.(type) {
 	case bool:
 		return &v
 	case string:
-		switch strings.ToLower(v) {
-		case "true":
+		if v == "true" {
 			return &t
-		case "false":
-			return &fl
 		}
 	}
-	return nil
+	return &fl
 }
 
 // errIDToken wraps every ID token rejection; the detail is for the log.
@@ -74,7 +103,7 @@ var errIDToken = errors.New("id token rejected")
 // client secret for HS*), iss, aud (client id; other audiences only if
 // trusted), azp, exp, iat, nonce, sub, and at_hash when the provider sends
 // one (it binds the access token used for userinfo to this ID token).
-func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHash, accessToken string) (*idClaims, error) {
+func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonce, accessToken string) (*idClaims, error) {
 	if raw == "" || len(raw) > maxIDTokenLen {
 		return nil, fmt.Errorf("%w: missing or oversized", errIDToken)
 	}
@@ -91,8 +120,13 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHas
 		jwt.WithLeeway(clockLeeway),
 		jwt.WithTimeFunc(func() time.Time { return now }),
 	)
-	c := &idClaims{}
-	tok, err := parser.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
+	mc := jwt.MapClaims{}
+	tok, err := parser.ParseWithClaims(raw, mc, func(t *jwt.Token) (any, error) {
+		// RFC 7515 4.1.11: wardend understands no extension header, so any
+		// critical one is refused.
+		if _, has := t.Header["crit"]; has {
+			return nil, errors.New("crit header")
+		}
 		alg := t.Method.Alg()
 		if strings.HasPrefix(alg, "HS") {
 			if !p.cfg.HMACIDTokens {
@@ -110,19 +144,23 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHas
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errIDToken, err)
 	}
-	if c.IssuedAt == nil || now.Sub(c.IssuedAt.Time) > maxIDTokenAge {
+	c, err := claimsFromMap(mc)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errIDToken, err)
+	}
+	if c.IssuedAt.IsZero() || now.Sub(c.IssuedAt) > maxIDTokenAge {
 		return nil, fmt.Errorf("%w: iat missing or too old", errIDToken)
 	}
 	if !p.audienceOK(c.Audience) {
-		return nil, fmt.Errorf("%w: audience %q not accepted", errIDToken, []string(c.Audience))
+		return nil, fmt.Errorf("%w: audience %q not accepted", errIDToken, c.Audience)
 	}
 	if c.AZP != "" && c.AZP != p.cfg.ClientID {
 		return nil, fmt.Errorf("%w: azp %q is not the client id", errIDToken, httpSafe(c.AZP))
 	}
-	if c.Nonce == "" || !crypto.TokenMatchesHash(c.Nonce, nonceHash) {
+	if c.Nonce == "" || subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1 {
 		return nil, fmt.Errorf("%w: nonce mismatch", errIDToken)
 	}
-	if c.Subject == "" || len(c.Subject) > 255 {
+	if c.Subject == "" || len(c.Subject) > 255 || strings.IndexFunc(c.Subject, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
 		return nil, fmt.Errorf("%w: sub missing or too long", errIDToken)
 	}
 	if c.ATHash != "" {
@@ -157,7 +195,7 @@ func atHash(alg, accessToken string) (string, bool) {
 
 // audienceOK: the client id must be an audience, and every other audience
 // must match WARDEND_SSO_AUDIENCE_TRUSTED.
-func (p *provider) audienceOK(aud jwt.ClaimStrings) bool {
+func (p *provider) audienceOK(aud []string) bool {
 	mine := false
 	for _, a := range aud {
 		switch {

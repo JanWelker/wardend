@@ -108,7 +108,7 @@ func TestRenderAllKinds(t *testing.T) {
 		{"OrgInviteConfirmed", func() error { return m.SendOrgInviteConfirmed(ctx, "a@example.com", hostile) }, ""},
 		{"TwoFactorRemovedFromOrg", func() error { return m.SendTwoFactorRemovedFromOrg(ctx, "a@example.com", hostile) }, ""},
 		{"SingleOrgRemovedFromOrg", func() error { return m.SendSingleOrgRemovedFromOrg(ctx, "a@example.com", hostile) }, ""},
-		{"AdminResetPassword", func() error { return m.SendAdminResetPassword(ctx, "a@example.com", hostile, hostile) }, "/#/settings/account"},
+		{"AdminResetPassword", func() error { return m.SendAdminResetPassword(ctx, "a@example.com", hostile, hostile, true, true) }, "/#/settings/account"},
 		{"EmergencyInvite", func() error {
 			return m.SendEmergencyInvite(ctx, "a@example.com", "u", "e1", hostile, hostile, "tok")
 		}, "/#/accept-emergency/?email=a%40example.com&id=e1&name=%3Cscript%3E"},

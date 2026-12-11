@@ -40,7 +40,7 @@ type Mailer interface {
 	SendOrgInviteConfirmed(ctx context.Context, to, orgName string) error
 	SendTwoFactorRemovedFromOrg(ctx context.Context, to, orgName string) error
 	SendSingleOrgRemovedFromOrg(ctx context.Context, to, orgName string) error
-	SendAdminResetPassword(ctx context.Context, to, userName, orgName string) error
+	SendAdminResetPassword(ctx context.Context, to, userName, orgName string, resetPassword, resetTwoFactor bool) error
 
 	// Emergency access
 	SendEmergencyInvite(ctx context.Context, to, userID, emergencyID, grantorName, grantorEmail, token string) error
@@ -201,8 +201,8 @@ func (m *RecordingMailer) SendTwoFactorRemovedFromOrg(_ context.Context, to, org
 func (m *RecordingMailer) SendSingleOrgRemovedFromOrg(_ context.Context, to, org string) error {
 	return m.rec("SingleOrgRemovedFromOrg", to, "orgName", org)
 }
-func (m *RecordingMailer) SendAdminResetPassword(_ context.Context, to, user, org string) error {
-	return m.rec("AdminResetPassword", to, "userName", user, "orgName", org)
+func (m *RecordingMailer) SendAdminResetPassword(_ context.Context, to, user, org string, resetPassword, resetTwoFactor bool) error {
+	return m.rec("AdminResetPassword", to, "userName", user, "orgName", org, "resetMasterPassword", resetPassword, "resetTwoFactor", resetTwoFactor)
 }
 func (m *RecordingMailer) SendEmergencyInvite(_ context.Context, to, userID, emerID, grantorName, grantorEmail, token string) error {
 	return m.rec("EmergencyInvite", to, "userID", userID, "emergencyID", emerID, "grantorName", grantorName,

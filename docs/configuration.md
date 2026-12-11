@@ -40,7 +40,7 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
 | `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, attachments and send files. The container image sets `/data`. Must be writable by the server user. |
-| `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. |
+| `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
 | `WARDEND_WEB_VAULT_DIR` | `web-vault` | Directory with the web vault files. The container image sets `/web-vault`. |
 | `WARDEND_ALLOWED_IFRAME_ANCESTORS` | empty | Extra `frame-ancestors` sources for the web vault CSP, space separated. May not contain `;`, `,`, quotes or newlines. |
@@ -95,8 +95,9 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_MAX_SEND_FILE_SIZE` | `104857600` (100 MiB) | Largest single file Send, in bytes. |
 | `WARDEND_USER_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per user; `0` is unlimited. |
 | `WARDEND_USER_SEND_LIMIT` | `0` | Total Send file bytes per user; `0` is unlimited. |
-| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send per minute, after the burst. |
-| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE` | `3` | Password or email-code attempts per Send and client address per minute, after the burst. One client's wrong guesses never block other addresses. |
+| `WARDEND_SEND_ACCESS_ATTEMPTS_BURST` | `5` | Burst of password or email-code attempts per Send and client address. |
+| `WARDEND_SEND_ACCESS_SEND_ATTEMPTS_PER_HOUR` | `300` | Password or email-code attempts per Send (per Send and address for codes) over all clients together, after a burst of 60. Bounds guessing from many addresses; keep it above what one address can spend (`PER_MINUTE` x 60) so a single client cannot exhaust it. |
 | `WARDEND_INVITE_RATE_LIMIT_PER_HOUR` | `20` | Invitation mails one user may trigger per hour (organization and emergency access count separately); `0` disables the limit. |
 | `WARDEND_MAX_JSON_BODY` | `4194304` (4 MiB) | Largest JSON or form request body, in bytes (65536 to 536870912). |
 | `WARDEND_MAX_IMPORT_BODY` | `67108864` (64 MiB) | Largest body for import, share and key rotation requests (65536 to 1073741824). Raised to `WARDEND_MAX_JSON_BODY` if that is larger. |
@@ -137,7 +138,7 @@ does not edit configuration.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_ADMIN_TOKEN` (and `_FILE`) | empty (panel disabled) | Argon2id PHC string, for example `$argon2id$v=19$m=...`. Plain-text tokens are refused. Create one with `echo 'a long password' \| wardend hash` (12 characters or more). |
-| `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). |
+| `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). Sessions are kept in memory on the server: logging out ends the session even for a copied cookie, and a restart or a changed `WARDEND_ADMIN_TOKEN` ends all of them. |
 
 ## SMTP
 

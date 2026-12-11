@@ -77,10 +77,9 @@ type credentials struct {
 }
 
 // authorize checks the send's protection against cred. Every password or
-// code attempt is charged to a per-send limiter before it is checked and
-// refused outright once the limiter runs dry, so a short password cannot be
-// guessed at line speed, not even with parallel requests. Successful
-// attempts are charged too (the limiter has no refund).
+// code attempt is charged (see guess) before it is checked and refused once
+// the budget runs dry, so a short password cannot be guessed at line speed,
+// not even with parallel requests. A correct attempt is refunded.
 func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials, allowEmail bool) failKind {
 	if s.AuthType == authEmail {
 		if !allowEmail || s.Emails == nil || *s.Emails == "" || !h.d.Config.MailEnabled() {
@@ -91,7 +90,8 @@ func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials
 	if len(s.PasswordHash) == 0 {
 		return failNone
 	}
-	if h.passwords.Blocked(s.ID) {
+	g := h.passwordGuard(ctx, s.ID)
+	if g.blocked() {
 		return failRateLimited
 	}
 	if cred.password == nil {
@@ -99,19 +99,72 @@ func (h *handler) authorize(ctx context.Context, s *model.Send, cred credentials
 	}
 	// Charge the attempt before the (slow) check, so parallel guesses cannot
 	// all pass an empty-bucket check before the first failure is charged.
-	if !h.passwords.Allow(s.ID) {
+	if !g.allow() {
 		return failRateLimited
 	}
 	if !checkPassword(s, *cred.password) {
 		return failPasswordInvalid
 	}
-	h.passwords.Refund(s.ID) // a correct password does not use up the guess budget
+	g.refund() // a correct password does not use up the guess budget
 	return failNone
 }
 
 // otpMaxAttempts is how many guesses one emailed code allows, like the
 // e-mail two-step login and protected-action codes.
 const otpMaxAttempts = 3
+
+// guess charges the attempts to open one Send. Two budgets apply to every
+// attempt: a small one per Send and client address, so a stranger who holds
+// the link can only exhaust their own, and a larger one per Send over all
+// addresses that refills slowly (the long window), which still bounds
+// guessing by an attacker with many addresses. The second one can be spent by
+// many addresses together, so it is sized well above what the recipient
+// needs and an attacker pays one wrong guess per token.
+type guess struct {
+	perClient, all    *httpx.Limiter
+	clientKey, allKey string
+	// charged is set once the per-Send budget took a token, so a refund does
+	// not give back one that was never taken.
+	chargedAll bool
+}
+
+func (h *handler) passwordGuard(ctx context.Context, sendID string) *guess {
+	return &guess{perClient: h.passwords, all: h.passwordsAll, clientKey: sendID + "|" + clientKey(ctx), allKey: sendID}
+}
+
+func (h *handler) otpGuard(ctx context.Context, sendID, email string) *guess {
+	k := sendID + ":" + email
+	return &guess{perClient: h.otps, all: h.otpsAll, clientKey: k + "|" + clientKey(ctx), allKey: k}
+}
+
+func clientKey(ctx context.Context) string {
+	ip, _ := httpx.ClientIP(ctx)
+	return httpx.IPKey(ip)
+}
+
+// blocked reports whether this client has used up its own budget.
+func (g *guess) blocked() bool { return g.perClient.Blocked(g.clientKey) }
+
+// allow charges one attempt to both budgets before the secret is checked.
+func (g *guess) allow() bool {
+	if !g.perClient.Allow(g.clientKey) {
+		return false
+	}
+	if !g.all.Allow(g.allKey) {
+		g.perClient.Refund(g.clientKey)
+		return false
+	}
+	g.chargedAll = true
+	return true
+}
+
+// refund returns the charge of an attempt whose secret was correct.
+func (g *guess) refund() {
+	g.perClient.Refund(g.clientKey)
+	if g.chargedAll {
+		g.all.Refund(g.allKey)
+	}
+}
 
 func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred credentials) failKind {
 	email := strings.ToLower(strings.TrimSpace(cred.email))
@@ -145,7 +198,8 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 	}
 	// Charged before the check, like passwords; only listed addresses of an
 	// existing email-protected send get a bucket.
-	if !h.otps.Allow(s.ID + ":" + email) {
+	g := h.otpGuard(ctx, s.ID, email)
+	if !g.allow() {
 		return failRateLimited
 	}
 	cur, err := h.d.Store.GetSendOTP(ctx, s.ID, email)
@@ -154,7 +208,8 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 	}
 	// Each code allows otpMaxAttempts guesses, counted before the compare
 	// (parallel guesses cannot exceed it); after that the code is void and
-	// the visitor has to ask for a new one. The rate limiter above stays.
+	// the visitor has to ask for a new one. The two rate budgets above stay;
+	// a wrong guess is charged once to each of them and once to the code.
 	if ok, err := h.d.Store.ChargeSendOTPAttempt(ctx, s.ID, email, otpMaxAttempts); err != nil {
 		h.d.Log.Error("charge send otp attempt", "err", err)
 		return failUnavailable
@@ -170,7 +225,7 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 	if ok, err := h.d.Store.ConsumeSendOTP(ctx, s.ID, email); err != nil || !ok {
 		return failOTPRequired // lost a race with a parallel request: the code is single use
 	}
-	h.otps.Refund(s.ID + ":" + email)
+	g.refund()
 	return failNone
 }
 

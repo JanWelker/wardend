@@ -62,6 +62,9 @@ type handler struct {
 	// evict their buckets, and buckets are only created for existing,
 	// protected sends.
 	passwords, otps *httpx.Limiter
+	// Per-send ceilings: a larger budget over all clients of one send (and
+	// address), refilling slowly. See guess.
+	passwordsAll, otpsAll *httpx.Limiter
 	// locks serialise uploads of one send.
 	locks keyedMutex
 }
@@ -71,12 +74,16 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	cr := config.NewReader(d.Config.Lookup)
 	perMinute := cr.Int("WARDEND_SEND_ACCESS_ATTEMPTS_PER_MINUTE", 3, 1, 1000)
 	burst := cr.Int("WARDEND_SEND_ACCESS_ATTEMPTS_BURST", 5, 1, 1000)
+	const ceilingBurst = 60 // guesses over all clients of one Send before the hourly rate applies
+	perHour := cr.Int("WARDEND_SEND_ACCESS_SEND_ATTEMPTS_PER_HOUR", 300, 1, 100000)
 	if err := cr.Err(); err != nil {
 		return err
 	}
 	h := &handler{d: d,
-		passwords: httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
-		otps:      httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		passwordsAll: httpx.NewLimiter(float64(perHour)/60, ceilingBurst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		otpsAll:      httpx.NewLimiter(float64(perHour)/60, ceilingBurst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		passwords:    httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
+		otps:         httpx.NewLimiter(float64(perMinute), burst, d.Config.RateLimitMaxKeys, d.Clock.Now),
 	}
 	a := r.With(d.RequireAuth())
 	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))

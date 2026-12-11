@@ -175,6 +175,7 @@ func pkceS256(verifier string) string {
 }
 
 func (h *handler) authorize(w http.ResponseWriter, r *http.Request) error {
+	flowHeaders(w)
 	if !h.enabled() {
 		return errNotAvailable
 	}
@@ -255,6 +256,17 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) error {
 // callbackFailed is the answer when the callback cannot be tied to a login
 // (unknown or reused state, missing cookie): there is no client to send the
 // user back to.
+// flowHeaders: the redirects of the flow carry state and codes in their
+// URLs, so no Referer leaves them, no other window keeps a handle on them,
+// nothing caches them, and the error page runs nothing.
+func flowHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Cache-Control", "no-store")
+}
+
 func callbackFailed(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -265,6 +277,7 @@ func callbackFailed(w http.ResponseWriter) error {
 }
 
 func (h *handler) callback(w http.ResponseWriter, r *http.Request) error {
+	flowHeaders(w)
 	if !h.enabled() {
 		return errNotAvailable
 	}
@@ -351,7 +364,7 @@ func (h *handler) redeemProviderCode(ctx context.Context, a *model.SSOAuth, q ur
 	if err != nil {
 		return fail("code exchange", "err", err)
 	}
-	c, err := h.p.verifyIDToken(ctx, m, tok.IDToken, a.NonceHash)
+	c, err := h.p.verifyIDToken(ctx, m, tok.IDToken, a.NonceHash, tok.AccessToken)
 	if err != nil {
 		return fail("id token", "err", err)
 	}

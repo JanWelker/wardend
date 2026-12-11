@@ -2,6 +2,10 @@ package sso
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +29,7 @@ const (
 type idClaims struct {
 	jwt.RegisteredClaims
 	Nonce             string   `json:"nonce"`
+	ATHash            string   `json:"at_hash"`
 	AZP               string   `json:"azp"`
 	Email             string   `json:"email"`
 	EmailVerified     flexBool `json:"email_verified"`
@@ -67,8 +72,9 @@ var errIDToken = errors.New("id token rejected")
 // verifyIDToken checks an ID token from the token endpoint: signature with
 // an allowed algorithm and the provider's key (or, only when configured, the
 // client secret for HS*), iss, aud (client id; other audiences only if
-// trusted), azp, exp, iat, nonce and sub.
-func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHash string) (*idClaims, error) {
+// trusted), azp, exp, iat, nonce, sub, and at_hash when the provider sends
+// one (it binds the access token used for userinfo to this ID token).
+func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHash, accessToken string) (*idClaims, error) {
 	if raw == "" || len(raw) > maxIDTokenLen {
 		return nil, fmt.Errorf("%w: missing or oversized", errIDToken)
 	}
@@ -86,7 +92,7 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHas
 		jwt.WithTimeFunc(func() time.Time { return now }),
 	)
 	c := &idClaims{}
-	_, err := parser.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
+	tok, err := parser.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
 		alg := t.Method.Alg()
 		if strings.HasPrefix(alg, "HS") {
 			if !p.cfg.HMACIDTokens {
@@ -119,7 +125,34 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonceHas
 	if c.Subject == "" || len(c.Subject) > 255 {
 		return nil, fmt.Errorf("%w: sub missing or too long", errIDToken)
 	}
+	if c.ATHash != "" {
+		want, ok := atHash(tok.Method.Alg(), accessToken)
+		if !ok || subtle.ConstantTimeCompare([]byte(want), []byte(c.ATHash)) != 1 {
+			return nil, fmt.Errorf("%w: at_hash does not match the access token", errIDToken)
+		}
+	}
 	return c, nil
+}
+
+// atHash is OIDC Core 3.1.3.6: the left half of the access token's hash
+// with the hash function of the ID token's algorithm (SHA-512 for EdDSA),
+// base64url without padding.
+func atHash(alg, accessToken string) (string, bool) {
+	var sum []byte
+	switch {
+	case alg == "EdDSA" || strings.HasSuffix(alg, "512"):
+		s := sha512.Sum512([]byte(accessToken))
+		sum = s[:]
+	case strings.HasSuffix(alg, "384"):
+		s := sha512.Sum384([]byte(accessToken))
+		sum = s[:]
+	case strings.HasSuffix(alg, "256"):
+		s := sha256.Sum256([]byte(accessToken))
+		sum = s[:]
+	default:
+		return "", false
+	}
+	return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2]), true
 }
 
 // audienceOK: the client id must be an audience, and every other audience

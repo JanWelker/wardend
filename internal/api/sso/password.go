@@ -61,7 +61,7 @@ func (h *handler) setPassword(w http.ResponseWriter, r *http.Request) error {
 	if err := httpx.DecodeJSON(w, r, d.Config.MaxJSONBody, &req); err != nil {
 		return err
 	}
-	if u.HasMasterPassword() || u.PrivateKey != nil {
+	if u.HasMasterPassword() || u.PrivateKey != nil || u.AKey != "" {
 		return httpx.BadRequest("Account already initialized, cannot set password")
 	}
 	if _, err := d.Store.GetSSOIdentityByUser(ctx, u.ID); errors.Is(err, store.ErrNotFound) {
@@ -122,7 +122,7 @@ func (h *handler) setPassword(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if cur.HasMasterPassword() || cur.PrivateKey != nil {
+		if cur.HasMasterPassword() || cur.PrivateKey != nil || cur.AKey != "" {
 			return httpx.BadRequest("Account already initialized, cannot set password")
 		}
 		now := d.Now()
@@ -150,10 +150,14 @@ func (h *handler) setPassword(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpx.Internal(err)
 	}
-	// Like a registration: pending organization and emergency invitations
-	// of this address are accepted (orgIdentifier names wardend's one
-	// provider, not an organization to join).
-	info := app.RegistrationInfo{InvitationTaken: true, EmailVerified: u.VerifiedAt != nil}
+	// Like a registration, but pending organization invitations are not
+	// accepted here (InvitationTaken false): joining an organization needs
+	// the user's own acceptance through the invitation, not a login at the
+	// provider. vaultwarden accepts them. Emergency access invitations are
+	// linked as on any registration (the address is verified only when the
+	// provider said so). orgIdentifier names wardend's one provider, not an
+	// organization to join.
+	info := app.RegistrationInfo{EmailVerified: u.VerifiedAt != nil}
 	if err := d.Hooks.AfterRegister(ctx, u, info); err != nil {
 		d.Log.Error("sso set-password: after-register hooks", "user", u.ID, "err", err)
 	}

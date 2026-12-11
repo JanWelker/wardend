@@ -385,12 +385,13 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		idt, err := p.idToken(g)
+		at := randomString(24)
+		idt, err := p.idToken(g, at)
 		if err != nil {
 			tokenError(w, http.StatusInternalServerError, "server_error")
 			return
 		}
-		p.issueTokens(w, g.user, idt)
+		p.issueTokens(w, g.user, at, idt)
 	case "refresh_token":
 		p.RefreshCalls.Add(1)
 		rt := r.PostForm.Get("refresh_token")
@@ -402,15 +403,14 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) {
 		if p.rotateRefresh {
 			delete(p.refresh, rt)
 		}
-		p.issueTokens(w, u, "")
+		p.issueTokens(w, u, randomString(24), "")
 	default:
 		tokenError(w, http.StatusBadRequest, "unsupported_grant_type")
 	}
 }
 
 // issueTokens writes a token response; the caller holds p.mu.
-func (p *Provider) issueTokens(w http.ResponseWriter, u User, idToken string) {
-	at := randomString(24)
+func (p *Provider) issueTokens(w http.ResponseWriter, u User, at, idToken string) {
 	p.access[at] = u
 	out := map[string]any{"access_token": at, "token_type": "Bearer"}
 	if !p.noExpiresIn {
@@ -427,14 +427,19 @@ func (p *Provider) issueTokens(w http.ResponseWriter, u User, idToken string) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// idToken signs the ID token of a grant; the caller holds p.mu.
-func (p *Provider) idToken(g *grant) (string, error) {
+// idToken signs the ID token of a grant, with at_hash of accessToken;
+// the caller holds p.mu.
+func (p *Provider) idToken(g *grant, accessToken string) (string, error) {
 	now := p.now()
 	k := p.keys[0]
 	header := map[string]any{"alg": k.alg, "kid": k.kid, "typ": "JWT"}
 	claims := map[string]any{
 		"iss": p.issuer, "sub": g.user.Subject, "aud": ClientID, "azp": ClientID,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": g.nonce,
+	}
+	if k.alg == "RS256" || k.alg == "ES256" {
+		sum := sha256.Sum256([]byte(accessToken))
+		claims["at_hash"] = b64(sum[:16])
 	}
 	if g.user.Name != "" {
 		claims["preferred_username"] = g.user.Name

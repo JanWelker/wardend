@@ -480,6 +480,10 @@ func TestEmailOTP(t *testing.T) {
 	k := testutil.NewSymmetricKey()
 	s := f.createText(alice, k, "for bob", map[string]any{"authType": 0, "emails": " Bob@Example.com, bob@example.com ,carol@example.com"})
 	aid := s["accessId"].(string)
+	// A look-alike address in the list is refused at creation.
+	if st := alice.PostJSON("/api/sends", f.textBody(alice, k, "bad", map[string]any{"authType": 0, "emails": "bob@example.com,аlice@example.com"}), nil); st != 400 {
+		t.Fatalf("non-ASCII address in the email list: %d", st)
+	}
 	if s["emails"] != "bob@example.com,carol@example.com" {
 		t.Fatalf("emails: %v", s["emails"])
 	}

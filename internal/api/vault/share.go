@@ -118,7 +118,7 @@ func (h *handler) shareInto(ctx context.Context, tx *store.Store, ua *userAccess
 				return nil, httpx.BadRequest("No rights to modify the collection")
 			}
 			// "Edit any collection" does not reach into another member's My Items.
-			if col.DefaultUserID != nil && *col.DefaultUserID != u.ID {
+			if !ua.collectionAssignable(org, col) {
 				return nil, httpx.BadRequest("You do not have permissions to edit this.")
 			}
 			if err := checkMyItemsAssignment(col, current, myItems); err != nil {

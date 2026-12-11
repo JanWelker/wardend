@@ -275,6 +275,13 @@ func (ua *userAccess) collectionWritable(orgID string, col *model.Collection) bo
 	return col != nil && col.OrgID == orgID && ua.Members[orgID].Writable(col)
 }
 
+// collectionAssignable: col is not another member's My Items collection
+// (store.MemberAccess.MayAssignInto).
+func (ua *userAccess) collectionAssignable(orgID string, col *model.Collection) bool {
+	m := ua.Members[orgID]
+	return m != nil && m.MayAssignInto(col)
+}
+
 // collectionManageable: the user has the manage option on the collection
 // (organization import). The owner of a My Items collection manages it.
 func (ua *userAccess) collectionManageable(orgID string, col *model.Collection) bool {

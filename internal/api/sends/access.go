@@ -55,7 +55,7 @@ func accessible(s *model.Send, now time.Time) bool {
 	if s.MaxAccessCount != nil && s.AccessCount >= *s.MaxAccessCount {
 		return false
 	}
-	if s.Type == typeFile && !fileMetaOf(parseData(s.Data)).Validated {
+	if s.Type == typeFile && s.FilePending {
 		return false
 	}
 	return true

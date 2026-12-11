@@ -223,7 +223,8 @@ func (h *handler) purgeOne(ctx context.Context, id string, now time.Time) error 
 		return err
 	}
 	expired := s.DeletionDate.Before(now)
-	stale := s.Type == typeFile && s.CreationDate.Before(now.Add(-unvalidatedMaxAge)) && !fileMetaOf(parseData(s.Data)).Validated
+	// Pending is the server-written column, not the data JSON (store.ListSendsToPurge).
+	stale := s.Type == typeFile && s.CreationDate.Before(now.Add(-unvalidatedMaxAge)) && s.FilePending
 	if !expired && !stale {
 		return nil
 	}

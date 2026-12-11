@@ -154,7 +154,7 @@ func (h *handler) renewUpload(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	meta := fileMetaOf(parseData(s.Data))
-	if s.Type != typeFile || meta.ID != r.PathValue("file_id") || meta.Validated {
+	if s.Type != typeFile || meta.ID != r.PathValue("file_id") || meta.Validated || !s.FilePending {
 		return errNotFound
 	}
 	return httpx.JSON(w, uploadResponse(s, meta.ID))
@@ -283,7 +283,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		// The file goes only when the send certainly does not record it as
 		// uploaded: after a commit with an unknown outcome it may.
 		cur, gerr := h.d.Store.GetSend(ctx, s.ID)
-		if errors.Is(gerr, store.ErrNotFound) || (gerr == nil && !fileMetaOf(parseData(cur.Data)).Validated) {
+		if errors.Is(gerr, store.ErrNotFound) || (gerr == nil && cur.FilePending) {
 			_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
 		}
 		return httpx.Internal(err)

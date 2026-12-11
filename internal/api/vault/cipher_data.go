@@ -375,11 +375,53 @@ func nullableDate(t *time.Time) any {
 
 // validateDate normalizes a client date like upstream validate_and_format_date.
 func validateDate(s string) string {
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
+	t, ok := parseDate(s)
+	if !ok {
 		return "1970-01-01T00:00:00.000000Z"
 	}
 	return formatDate(t)
+}
+
+// dateOrNil renders a stored date member: a valid date string normalised,
+// anything else null. Rows written before typed members were validated may
+// hold other values, and a client that parses them fails for every member
+// the cipher is shared with.
+func dateOrNil(v any) any {
+	s, ok := v.(string)
+	if !ok {
+		return nil
+	}
+	if _, ok := parseDate(s); !ok {
+		return nil
+	}
+	return validateDate(s)
+}
+
+// boolOrNil keeps a stored boolean and renders anything else as null.
+func boolOrNil(v any) any {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return nil
+}
+
+// enumOrNil renders a stored enum or integer as a number in min..max (old
+// clients sent numeric strings), anything else as null.
+func enumOrNil(v any, min, max int64) any {
+	var n int64
+	var err error
+	switch x := v.(type) {
+	case json.Number:
+		n, err = strconv.ParseInt(string(x), 10, 64)
+	case string:
+		n, err = strconv.ParseInt(x, 10, 64)
+	default:
+		return nil
+	}
+	if err != nil || n < min || n > max {
+		return nil
+	}
+	return n
 }
 
 // lcaseFirstKeys lowercases the first letter of every object key, recursively.
@@ -463,20 +505,28 @@ func typeDataJSON(c *model.Cipher) any {
 				if !ok {
 					continue
 				}
-				if s, ok := um["match"].(string); ok {
-					if n, err := strconv.ParseUint(s, 10, 8); err == nil {
-						um["match"] = n
-					} else {
-						um["match"] = nil
-					}
-				}
+				um["match"] = enumOrNil(um["match"], 0, 5)
 			}
 			if first, ok := uris[0].(map[string]any); ok {
 				m["uri"] = first["uri"]
 			}
 		}
-		if s, ok := m["passwordRevisionDate"].(string); ok {
-			m["passwordRevisionDate"] = validateDate(s)
+		if v, ok := m["passwordRevisionDate"]; ok {
+			m["passwordRevisionDate"] = dateOrNil(v)
+		}
+		for _, k := range []string{"autofillOnPageLoad", "httpAuthenticationEnabled"} {
+			if v, ok := m[k]; ok {
+				m[k] = boolOrNil(v)
+			}
+		}
+		if creds, ok := m["fido2Credentials"].([]any); ok {
+			for _, c := range creds {
+				if cm, ok := c.(map[string]any); ok {
+					if v, ok := cm["creationDate"]; ok {
+						cm["creationDate"] = dateOrNil(v)
+					}
+				}
+			}
 		}
 	case typeSecureNote:
 		if _, ok := m["type"].(json.Number); !ok {
@@ -509,16 +559,13 @@ func fieldsJSON(c *model.Cipher) any {
 		}
 		// A string type breaks some clients; unknown types fall back to the
 		// hidden type 1 so nothing is shown by accident.
-		switch t := fm["type"].(type) {
-		case json.Number:
-		case string:
-			if n, err := strconv.ParseUint(t, 10, 8); err == nil {
-				fm["type"] = n
-			} else {
-				fm["type"] = 1
-			}
-		default:
-			fm["type"] = 1
+		if t := enumOrNil(fm["type"], 0, 3); t != nil {
+			fm["type"] = t
+		} else {
+			fm["type"] = int64(1)
+		}
+		if v, ok := fm["linkedId"]; ok {
+			fm["linkedId"] = enumOrNil(v, math.MinInt32, math.MaxInt32)
 		}
 		out = append(out, fm)
 	}
@@ -543,8 +590,8 @@ func passwordHistoryJSON(c *model.Cipher) any {
 		if _, ok := em["password"].(string); !ok {
 			continue
 		}
-		if s, ok := em["lastUsedDate"].(string); ok {
-			em["lastUsedDate"] = validateDate(s)
+		if d := dateOrNil(em["lastUsedDate"]); d != nil {
+			em["lastUsedDate"] = d
 		} else {
 			em["lastUsedDate"] = "1970-01-01T00:00:00.000000Z"
 		}

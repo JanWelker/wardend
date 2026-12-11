@@ -72,6 +72,9 @@ func TestEmergencyUniqueMigrationDeduplicates(t *testing.T) {
 		}
 		got = append(got, id)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{"e2", "l2", "p2"}; !slices.Equal(got, want) {
 		t.Fatalf("remaining grants %v, want %v", got, want)
 	}

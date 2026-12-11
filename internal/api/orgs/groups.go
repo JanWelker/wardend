@@ -124,6 +124,9 @@ func (h *handler) validateGroupReq(ctx context.Context, r *http.Request, cur *mo
 		return httpx.BadRequest("Too many collections or users.")
 	}
 	for _, c := range req.Collections {
+		if err := c.check(); err != nil {
+			return err
+		}
 		if !crypto.IsUUID(c.ID) {
 			return httpx.BadRequest("Invalid collection")
 		}

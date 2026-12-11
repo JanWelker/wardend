@@ -11,6 +11,8 @@ import (
 	"sync"
 	ttmpl "text/template"
 	"time"
+
+	"github.com/JanWelker/wardend/internal/httpx"
 )
 
 //go:embed templates/*.tmpl
@@ -178,22 +180,22 @@ func (m *Mailer) deliver(j queued) {
 		return
 	}
 	j.attempts++
-	// The error text may contain server replies; the recipient and body
-	// are never logged.
+	// The error text may contain server replies that echo the recipient;
+	// LogErr masks addresses. The recipient and body are never logged.
 	err := m.snd.send(m.baseCtx, m.s.From, j.to, j.raw)
 	if err == nil {
 		return
 	}
 	if !transient(err) || j.attempts >= m.s.RetryAttempts {
-		m.log.Warn("sending mail failed", "kind", j.kind, "attempts", j.attempts, "err", err)
+		m.log.Warn("sending mail failed", "kind", j.kind, "attempts", j.attempts, "err", httpx.LogErr(err))
 		return
 	}
 	delay := m.s.retryDelay(j.attempts)
 	if age+delay > m.s.maxAge(j.kind) {
-		m.log.Warn("sending mail failed, too old to retry", "kind", j.kind, "attempts", j.attempts, "err", err)
+		m.log.Warn("sending mail failed, too old to retry", "kind", j.kind, "attempts", j.attempts, "err", httpx.LogErr(err))
 		return
 	}
-	m.log.Info("sending mail failed, will retry", "kind", j.kind, "attempts", j.attempts, "in", delay, "err", err)
+	m.log.Info("sending mail failed, will retry", "kind", j.kind, "attempts", j.attempts, "in", delay, "err", httpx.LogErr(err))
 	m.schedule(j, delay, delay)
 }
 

@@ -416,6 +416,9 @@ func (h *handler) result(w http.ResponseWriter, s *session, status int, title, m
 }
 
 func (h *handler) audit(r *http.Request, action, target string) {
+	if strings.Contains(target, "@") {
+		target = "email:" + httpx.HashForLog(target) // an invitee's address stays out of the log
+	}
 	h.d.Log.Info("admin action", "action", httpx.LogSafe(action), "target", httpx.LogSafe(target), "ip", httpx.LogSafe(app.ClientIP(r)))
 }
 

@@ -116,7 +116,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
 - Outbound HTTP to user-supplied hosts (icons) goes through the SSRF-safe client that rejects
   private, loopback, link-local and metadata addresses at dial time, after DNS resolution.
 - Errors returned to clients are generic; details go to the log. Never log tokens, password
-  hashes, keys or request bodies.
+  hashes, keys, request bodies, or request-supplied vault metadata (icon domains, Send ids, e-mail
+  addresses) at info or above: log the route pattern (`httpx.RouteOf`), `httpx.LogErr` for errors.
 - Rate limits apply to login, 2FA, registration, password hint and admin login. Anything that
   verifies a secret charges its limiter **before** the check, never after a failure: parallel
   guesses otherwise all pass the "is it blocked" test first.

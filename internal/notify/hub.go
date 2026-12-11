@@ -43,6 +43,12 @@ type Hub struct {
 	opt   HubOptions
 	next  app.Notifier // the notifier that was replaced; still told about everything
 	clock func() time.Time
+	// owners resolves the users that own a device identifier. ContextId (the
+	// acting device) goes only to the owners of that device: the identifier
+	// is a capability (login-with-device requests, push token clearing), so
+	// other recipients of an organization-wide change get null. Without a
+	// resolver no frame carries one.
+	owners func(ctx context.Context, deviceID string) []string
 
 	mu        sync.Mutex
 	closed    bool
@@ -67,6 +73,29 @@ func NewHub(log *slog.Logger, opt HubOptions, next app.Notifier, now func() time
 }
 
 var _ app.Notifier = (*Hub)(nil)
+
+// SetDeviceOwners installs the device owner lookup; call before serving.
+func (h *Hub) SetDeviceOwners(f func(ctx context.Context, deviceID string) []string) { h.owners = f }
+
+// contextFor returns, for an acting device, a function giving the ContextId a
+// recipient may see: the device identifier for its owner, "" for anyone else.
+// Clients only use ContextId to skip their own change, and treat null as "not
+// mine", so withholding it never breaks a client.
+func (h *Hub) contextFor(ctx context.Context, acting string) func(userID string) string {
+	if acting == "" || h.owners == nil {
+		return func(string) string { return "" }
+	}
+	owned := map[string]bool{}
+	for _, u := range h.owners(ctx, acting) {
+		owned[u] = true
+	}
+	return func(userID string) string {
+		if owned[userID] {
+			return acting
+		}
+		return ""
+	}
+}
 
 // conn is one websocket connection.
 type conn struct {
@@ -301,14 +330,14 @@ func (h *Hub) Logout(ctx context.Context, userID, acting string) {
 	if h.next != nil {
 		h.next.Logout(ctx, userID, acting)
 	}
-	h.sendUser(userID, invocation(acting, app.LogOut, userDatePayload(userID, h.clock())), true)
+	h.sendUser(userID, invocation(h.contextFor(ctx, acting)(userID), app.LogOut, userDatePayload(userID, h.clock())), true)
 }
 
 func (h *Hub) FolderUpdate(ctx context.Context, t app.UpdateType, folderID, userID string, revision time.Time, acting string) {
 	if h.next != nil {
 		h.next.FolderUpdate(ctx, t, folderID, userID, revision, acting)
 	}
-	h.sendUser(userID, invocation(acting, t, idUserDatePayload(folderID, userID, revision)), false)
+	h.sendUser(userID, invocation(h.contextFor(ctx, acting)(userID), t, idUserDatePayload(folderID, userID, revision)), false)
 }
 
 func (h *Hub) CipherUpdate(ctx context.Context, t app.UpdateType, cipherID string, userIDs []string, orgID string, collectionIDs []string, revision time.Time, acting string) {
@@ -325,30 +354,38 @@ func (h *Hub) CipherUpdate(ctx context.Context, t app.UpdateType, cipherID strin
 	if len(collectionIDs) > 0 {
 		personal, revision = "", h.clock()
 	}
-	frame := invocation(acting, t, func(e *mpEncoder) {
-		e.MapHeader(5).KeyStr("Id", cipherID)
-		if personal == "" {
-			e.KeyNil("UserId")
-		} else {
-			e.KeyStr("UserId", personal)
-		}
-		if orgID == "" {
-			e.KeyNil("OrganizationId")
-		} else {
-			e.KeyStr("OrganizationId", orgID)
-		}
-		if len(collectionIDs) == 0 {
-			e.KeyNil("CollectionIds")
-		} else {
-			e.Str("CollectionIds").ArrayHeader(len(collectionIDs))
-			for _, id := range collectionIDs {
-				e.Str(id)
+	build := func(contextID string) []byte {
+		return invocation(contextID, t, func(e *mpEncoder) {
+			e.MapHeader(5).KeyStr("Id", cipherID)
+			if personal == "" {
+				e.KeyNil("UserId")
+			} else {
+				e.KeyStr("UserId", personal)
 			}
-		}
-		e.KeyTime("RevisionDate", revision)
-	})
+			if orgID == "" {
+				e.KeyNil("OrganizationId")
+			} else {
+				e.KeyStr("OrganizationId", orgID)
+			}
+			if len(collectionIDs) == 0 {
+				e.KeyNil("CollectionIds")
+			} else {
+				e.Str("CollectionIds").ArrayHeader(len(collectionIDs))
+				for _, id := range collectionIDs {
+					e.Str(id)
+				}
+			}
+			e.KeyTime("RevisionDate", revision)
+		})
+	}
+	own := h.contextFor(ctx, acting)
+	frames := map[string][]byte{}
 	for _, u := range userIDs {
-		h.sendUser(u, frame, false)
+		c := own(u)
+		if frames[c] == nil {
+			frames[c] = build(c)
+		}
+		h.sendUser(u, frames[c], false)
 	}
 }
 
@@ -363,7 +400,7 @@ func (h *Hub) AuthRequest(ctx context.Context, userID, id, acting string) {
 	if h.next != nil {
 		h.next.AuthRequest(ctx, userID, id, acting)
 	}
-	h.sendUser(userID, invocation(acting, app.AuthRequest, idUserPayload(id, userID)), false)
+	h.sendUser(userID, invocation(h.contextFor(ctx, acting)(userID), app.AuthRequest, idUserPayload(id, userID)), false)
 }
 
 // AuthResponse tells the user's devices and the (anonymous) requesting
@@ -372,6 +409,6 @@ func (h *Hub) AuthResponse(ctx context.Context, userID, id, acting string) {
 	if h.next != nil {
 		h.next.AuthResponse(ctx, userID, id, acting)
 	}
-	h.sendUser(userID, invocation(acting, app.AuthRequestResponse, idUserPayload(id, userID)), false)
+	h.sendUser(userID, invocation(h.contextFor(ctx, acting)(userID), app.AuthRequestResponse, idUserPayload(id, userID)), false)
 	h.sendAnon(id, anonymousInvocation(app.AuthRequestResponse, userID, id))
 }

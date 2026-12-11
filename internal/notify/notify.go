@@ -40,10 +40,14 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		return err
 	}
 
+	// connected reports live hub connections of a device; without the hub
+	// only the refresh token signal is available.
+	connected := func(string, string) bool { return false }
 	if enabled {
 		// The previous notifier keeps receiving every call (it is the
 		// recording no-op by default).
 		hub := NewHub(d.Log, opt, d.Notifier, d.Now)
+		connected = hub.DeviceConnected
 		d.Notifier = hub
 		(&wsAPI{d: d, hub: hub}).register(r)
 		d.Jobs.Service("websocket-hub", func(ctx context.Context) {
@@ -52,8 +56,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		})
 	}
 
-	(&authRequestAPI{d: d}).register(r)
-	d.Hooks.SetAuthRequests(loginVerifier{d: d})
+	g := &liveGuard{d: d, connected: connected}
+	(&authRequestAPI{d: d, live: g, approvals: newApprovalLimiter(d)}).register(r)
+	d.Hooks.SetAuthRequests(loginVerifier{d: d, live: g})
 	d.Jobs.Every("purge-auth-requests", 5*time.Minute, purgeJob(d))
 	return nil
 }

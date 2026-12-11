@@ -118,6 +118,22 @@ func (m *Mailer) SendNewDeviceLoggedIn(_ context.Context, to, ip string, at time
 	})
 }
 
+func (m *Mailer) SendAuthRequestLogin(_ context.Context, to, ip string, at time.Time, name string, typ int, approver string, approverType int) error {
+	details := deviceDetails(ip, at, name, typ)
+	if approver != "" || approverType >= 0 {
+		details = append(details, detail{"Approved by:", cleanText(approver) + " (" + model.DeviceTypeName(approverType) + ")"})
+	}
+	return m.enqueue("AuthRequestLogin", to, content{
+		Subject: "A device was approved to log in", Title: "Device logged in with approval",
+		Paras: []string{"A device logged in to your account without the master password, after another of your " +
+			"logged-in devices approved its login request (log in with device)."},
+		Details: details,
+		Footer: "If you did not approve this, someone may be using one of your sessions. Change your master password " +
+			"and deauthorize your sessions in the web vault under Settings, My account.",
+		ActionLabel: "Open the web vault", ActionURL: m.s.baseURL(),
+	})
+}
+
 func (m *Mailer) SendTwoFactorEmail(_ context.Context, to, token string) error {
 	return m.enqueue("TwoFactorEmail", to, content{
 		Subject: "Your login verification code", Title: "Login verification code",

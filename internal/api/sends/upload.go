@@ -106,6 +106,18 @@ func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, uploadResponse(s, fileID))
 }
 
+// afterUploadTxSeam is a test seam (export_test.go): it replaces the result
+// of an upload's write transaction, to report a failure for a transaction
+// that committed (a commit whose outcome is unknown).
+var afterUploadTxSeam atomic.Pointer[func(err error) error]
+
+func afterUploadTx(err error) error {
+	if f := afterUploadTxSeam.Load(); f != nil {
+		return (*f)(err)
+	}
+	return err
+}
+
 // beforeStampCheck is a test seam (export_test.go): it runs inside the write
 // transaction right before the stamp check, to change the stamp "after
 // authentication".
@@ -257,6 +269,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		}
 		return tx.CompleteSendFile(ctx, s.ID, s.UserID, data, n, h.d.Now())
 	})
+	err = afterUploadTx(err)
 	if errors.Is(err, errQuotaExceeded) {
 		_ = h.removeSend(ctx, s, deviceID(ctx))
 		return errQuotaExceeded
@@ -267,7 +280,12 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return httpx.BadRequest("File has already been uploaded.")
 	}
 	if err != nil {
-		_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
+		// The file goes only when the send certainly does not record it as
+		// uploaded: after a commit with an unknown outcome it may.
+		cur, gerr := h.d.Store.GetSend(ctx, s.ID)
+		if errors.Is(gerr, store.ErrNotFound) || (gerr == nil && !fileMetaOf(parseData(cur.Data)).Validated) {
+			_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
+		}
 		return httpx.Internal(err)
 	}
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
@@ -346,8 +364,12 @@ func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error
 		}
 		return tx.CreateSend(ctx, s)
 	})
-	if err != nil {
-		cleanup()
+	if err = afterUploadTx(err); err != nil {
+		// Only a file whose send certainly does not exist is removed: after
+		// a commit with an unknown outcome the send may be there.
+		if _, gerr := h.d.Store.GetSend(ctx, s.ID); errors.Is(gerr, store.ErrNotFound) {
+			cleanup()
+		}
 		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))

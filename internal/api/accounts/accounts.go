@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
@@ -716,6 +717,11 @@ func (h *handler) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 	return httpx.NoContent(w)
 }
 
+// beforeUserRowDelete is a test seam (export_test.go): it runs in the
+// delete transaction after the hooks, right before the user row goes, and
+// may fail the deletion.
+var beforeUserRowDelete atomic.Pointer[func() error]
+
 // DeleteUser runs the before-delete hooks and deletes the user in one
 // transaction; foreign keys remove everything the user owns. Used by the
 // admin module too.
@@ -726,12 +732,27 @@ func DeleteUser(ctx context.Context, d *app.Deps, u *model.User) error {
 	if derr != nil {
 		d.Log.Warn("listing devices before user delete", "err", derr)
 	}
+	// Files on disk cannot be rolled back: the hooks only mark what to
+	// remove, and it is removed once the transaction has committed. A failed
+	// or refused deletion, or one whose commit result is unknown, keeps them.
+	var rs app.Removals
 	err := d.Store.Tx(ctx, func(tx *store.Store) error {
-		if err := d.Hooks.BeforeUserDelete(ctx, tx, u); err != nil {
+		var err error
+		if rs, err = d.Hooks.BeforeUserDelete(ctx, tx, u); err != nil {
 			return err
+		}
+		if f := beforeUserRowDelete.Load(); f != nil {
+			if err := (*f)(); err != nil {
+				return err
+			}
 		}
 		return tx.DeleteUser(ctx, u.ID)
 	})
+	if err != nil {
+		rs.Cancel()
+	} else {
+		rs.Done()
+	}
 	if err != nil {
 		var he *httpx.Error
 		if errors.As(err, &he) {

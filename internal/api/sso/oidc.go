@@ -62,13 +62,36 @@ type provider struct {
 	clk   clock.Clock
 	log   *slog.Logger
 
+	// mu guards the cache fields; it is never held across a request to the
+	// provider. A fetch runs once at a time (metaCall, keysCall); callers
+	// that arrive meanwhile get the cached value when there is one, and
+	// wait for the fetch only when there is none.
 	mu           sync.Mutex
 	meta         *metadata
 	metaAt       time.Time
 	metaFailedAt time.Time
+	metaCall     *fetchCall
 	keys         []*jwk
 	keysAt       time.Time
 	keysFetchAt  time.Time // last JWKS fetch attempt
+	keysCall     *fetchCall
+}
+
+// fetchCall is a fetch from the provider in progress; done is closed when
+// it ended, err is then its result.
+type fetchCall struct {
+	done chan struct{}
+	err  error
+}
+
+// wait blocks until the fetch ended or ctx is done.
+func (c *fetchCall) wait(ctx context.Context) error {
+	select {
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", errUnavailable, ctx.Err())
+	}
 }
 
 func newProvider(cfg *config.SSO, redirect string, clk clock.Clock, log *slog.Logger) *provider {
@@ -103,18 +126,47 @@ func discoveryURL(issuer string) string {
 // older than the cache expiration.
 func (p *provider) metadata(ctx context.Context) (*metadata, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	now := p.clk.Now()
 	if p.meta != nil && now.Sub(p.metaAt) < p.cfg.CacheExpiration {
+		defer p.mu.Unlock()
+		return p.meta, nil
+	}
+	if c := p.metaCall; c != nil {
+		// Another request is fetching: the stale document now, or wait.
+		stale := p.meta
+		p.mu.Unlock()
+		if stale != nil {
+			return stale, nil
+		}
+		if err := c.wait(ctx); err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.meta == nil {
+			return nil, fmt.Errorf("%w: discovery failed", errUnavailable)
+		}
 		return p.meta, nil
 	}
 	if !p.metaFailedAt.IsZero() && now.Sub(p.metaFailedAt) < minRefetch {
+		defer p.mu.Unlock()
 		if p.meta != nil {
 			return p.meta, nil // stale beats hammering a failing provider
 		}
 		return nil, fmt.Errorf("%w: discovery failed recently", errUnavailable)
 	}
-	m, err := p.fetchMetadata(ctx)
+	c := &fetchCall{done: make(chan struct{})}
+	p.metaCall = c
+	p.mu.Unlock()
+
+	// Not bound to this request: the result serves every caller.
+	m, err := p.fetchMetadata(context.WithoutCancel(ctx))
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.metaCall = nil
+	c.err = err // before done is closed: waiters read it after
+	close(c.done)
 	if err != nil {
 		p.metaFailedAt = now
 		if p.meta != nil {
@@ -212,35 +264,68 @@ func (p *provider) algs(m *metadata) []string {
 // refetches the JWKS (key rotation), at most once per minRefetch.
 func (p *provider) key(ctx context.Context, m *metadata, kid, alg string) (*jwk, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	now := p.clk.Now()
 	stale := p.keys == nil || now.Sub(p.keysAt) >= p.cfg.CacheExpiration
 	if !stale {
 		if k := pickKey(p.keys, kid, alg); k != nil {
+			p.mu.Unlock()
 			return k, nil
 		}
 	}
+	if c := p.keysCall; c != nil {
+		// Another request is fetching: a cached key that fits now, or
+		// wait for the fetch.
+		if k := pickKey(p.keys, kid, alg); k != nil {
+			p.mu.Unlock()
+			return k, nil
+		}
+		p.mu.Unlock()
+		if err := c.wait(ctx); err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if k := pickKey(p.keys, kid, alg); k != nil {
+			return k, nil
+		}
+		return nil, errors.New("no matching provider key")
+	}
 	if !p.keysFetchAt.IsZero() && now.Sub(p.keysFetchAt) < minRefetch {
+		defer p.mu.Unlock()
 		if k := pickKey(p.keys, kid, alg); k != nil {
 			return k, nil
 		}
 		return nil, errors.New("no matching provider key (JWKS fetched recently)")
 	}
 	p.keysFetchAt = now
+	c := &fetchCall{done: make(chan struct{})}
+	p.keysCall = c
+	p.mu.Unlock()
+
 	var raw json.RawMessage
-	if err := p.getJSON(ctx, m.JWKSURI, "", &raw); err != nil {
-		if k := pickKey(p.keys, kid, alg); k != nil {
-			return k, nil
+	err := p.getJSON(context.WithoutCancel(ctx), m.JWKSURI, "", &raw)
+	var keys []*jwk
+	if err == nil {
+		if keys, err = parseJWKS(raw); err != nil {
+			err = fmt.Errorf("%w: %w", errUnavailable, err)
 		}
-		return nil, fmt.Errorf("jwks: %w", err)
+	} else {
+		err = fmt.Errorf("jwks: %w", err)
 	}
-	keys, err := parseJWKS(raw)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keysCall = nil
+	if err == nil {
+		p.keys, p.keysAt = keys, now
+	}
+	c.err = err // before done is closed: waiters read it after
+	close(c.done)
+	if k := pickKey(p.keys, kid, alg); k != nil {
+		return k, nil // on a failed fetch: a cached key that fits
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
-	}
-	p.keys, p.keysAt = keys, now
-	if k := pickKey(keys, kid, alg); k != nil {
-		return k, nil
+		return nil, err
 	}
 	return nil, errors.New("no matching provider key")
 }

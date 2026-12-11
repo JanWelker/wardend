@@ -199,15 +199,27 @@ func (h *handler) deleteOrg(w http.ResponseWriter, r *http.Request) error {
 // be empty) is the device that is not notified. store.ErrNotFound when the
 // organization does not exist.
 func DeleteOrganization(ctx context.Context, d *app.Deps, orgID, actingDeviceID string) error {
-	files, members, err := d.Store.DeleteOrganization(ctx, orgID)
+	var members []string
+	var rm *app.Removal
+	// store.DeleteOrganization joins this transaction, so the attachment
+	// directories are marked for removal before it commits (app.Removal).
+	err := d.Store.Tx(ctx, func(tx *store.Store) error {
+		files, ms, err := tx.DeleteOrganization(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		members = ms
+		rm = d.PrepareRemoval(storage.Attachments, files...)
+		if f := afterOrgFilesMarked.Load(); f != nil {
+			return (*f)()
+		}
+		return nil
+	})
 	if err != nil {
+		rm.Cancel()
 		return err
 	}
-	for _, id := range files {
-		if err := d.Files.DeleteDir(storage.Attachments, id); err != nil {
-			d.Log.Error("delete attachment files", "cipher", id, "err", err)
-		}
-	}
+	rm.Done()
 	now := d.Now()
 	if err := d.Store.TouchUsers(ctx, members, now); err != nil {
 		d.Log.Error("touch users", "err", err)

@@ -28,9 +28,11 @@ const (
 	Sends       Area = "sends"       // <sendID>/<fileID>
 	IconCache   Area = "icon_cache"  // <name>
 	Temp        Area = "tmp"
+	// Removals holds the removal markers (see MarkRemoval): <area>/<dir>.
+	Removals Area = "removals"
 )
 
-var areas = []Area{Attachments, Sends, IconCache, Temp}
+var areas = []Area{Attachments, Sends, IconCache, Temp, Removals}
 
 // ErrTooLarge is returned by Put when the content exceeds maxSize.
 var ErrTooLarge = errors.New("file too large")
@@ -222,6 +224,105 @@ type FileInfo struct {
 	Name    string
 	Size    int64
 	ModTime time.Time
+}
+
+// Removal markers record that a directory of Attachments or Sends is to be
+// removed: the row it belonged to is being deleted. A marker is written
+// before the deleting transaction commits and removed once the directory is
+// gone (or the deletion failed), so a marker that is left over names a
+// directory whose removal did not finish. The sweeps only ever remove a
+// directory that has a marker and whose row is gone; a directory without a
+// marker is never removed by a sweep, whatever the database says (an empty
+// or older database next to the files must not erase them).
+
+// markerName returns the marker path below Removals for area/dir.
+func markerName(area Area, dir string) (string, error) {
+	if area != Attachments && area != Sends {
+		return "", fmt.Errorf("%w: no removal markers in area %q", ErrInvalidName, area)
+	}
+	if _, err := rel(area, dir); err != nil || strings.Contains(dir, "/") {
+		return "", ErrInvalidName
+	}
+	return path.Join(string(Removals), string(area), dir), nil
+}
+
+// HasDir reports whether area/dir exists.
+func (f *Files) HasDir(area Area, dir string) (bool, error) {
+	p, err := rel(area, dir)
+	if err != nil {
+		return false, err
+	}
+	st, err := f.root.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.IsDir(), nil
+}
+
+// MarkRemoval writes the removal marker of area/dir. It is not synced: a
+// marker lost in a crash only leaves an orphan directory behind.
+func (f *Files) MarkRemoval(area Area, dir string) error {
+	p, err := markerName(area, dir)
+	if err != nil {
+		return err
+	}
+	if err := f.root.MkdirAll(path.Dir(p), 0o700); err != nil {
+		return fmt.Errorf("create marker dir: %w", err)
+	}
+	w, err := f.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create removal marker: %w", err)
+	}
+	return w.Close()
+}
+
+// UnmarkRemoval removes the removal marker of area/dir; a missing marker is
+// not an error.
+func (f *Files) UnmarkRemoval(area Area, dir string) error {
+	p, err := markerName(area, dir)
+	if err != nil {
+		return err
+	}
+	if err := f.root.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ListRemovals returns the removal markers of area (Name is the directory
+// the marker stands for, ModTime when it was written).
+func (f *Files) ListRemovals(area Area) ([]FileInfo, error) {
+	p, err := markerName(area, "x")
+	if err != nil {
+		return nil, err
+	}
+	d, err := f.root.Open(path.Dir(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	ents, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var out []FileInfo
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, FileInfo{Name: e.Name(), ModTime: fi.ModTime()})
+	}
+	return out, nil
 }
 
 // List returns the regular files directly inside area (no recursion). It is

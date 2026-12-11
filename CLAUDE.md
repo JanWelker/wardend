@@ -218,7 +218,7 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   (login with device), `RegisterGrant` (extra grant types on /identity/connect/token; finish
   with `identity.CompleteLogin`), `OnRegistrationAllowed`, `OnAfterRegister`,
   `SetSSOSessions` (provider session check at the refresh of SSO logins),
-  `OnBeforeUserDelete` (runs in the delete transaction; refuse or clean up files),
+  `OnBeforeUserDelete` (runs in the delete transaction; refuse or clean up rows only), `OnUserDeleteCleanup` (returns a `d.PrepareRemoval` for the user's files),
   `OnAfterEmailChange`, `RegisterSyncSection` (sends/orgs contribute their fields of
   /api/sync), `SetEvents` + `Events().Log` (org audit events). Background work: `d.Jobs.Every(name, interval, fn)`.
 - **Mail/push.** `d.Mailer` and `d.Notifier` always exist (recording no-ops until the mail and
@@ -227,7 +227,12 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   configured ("mail enabled") and still read the mails. Every security-stamp rotation calls
   `d.Notifier.Logout`. Shutdown order (`server.Shutdown`): HTTP, jobs/hub, mail queue, database.
 - **Files.** `d.Files.Put(ctx, storage.Attachments, cipherID+"/"+attID, body, limit)`; names are
-  validated server-generated ids.
+  validated server-generated ids. Files cannot be rolled back: nothing outside the database (files,
+  mail, push) happens inside a transaction or before a decision that can still fail. A delete of
+  rows with file directories marks them with `rm := d.PrepareRemoval(area, ids...)` inside the
+  transaction, then `rm.Done()` after the commit and `rm.Cancel()` on any error (an unknown commit
+  outcome included); the sweeps (`d.SweepRemovals`) only remove marked directories whose row is gone.
+  A cleanup after a failed write removes a file only after re-reading that its row does not exist.
 - **Tests.** `srv := testutil.NewServer(t)`, `alice := srv.NewUser("alice@example.com")`, then
   `alice.PostJSON/GetJSON/PutJSON/Delete`; `alice.UserKey.EncryptString(...)` makes real
   EncStrings; `srv.Mailer.Last(kind, email)` returns mailed tokens; `srv.Clock.Advance` expires

@@ -8,6 +8,21 @@ WARNING: domain is still the placeholder. Set `domain` to the public https URL.
 {{- if not .Values.persistence.enabled }}
 
 WARNING: persistence is off. The vault is lost when the pod restarts.
+{{- else }}
+
+Data volume: {{ include "wardend.claimName" . }}.
+{{- if and .Values.persistence.keep (not .Values.persistence.existingClaim) }} It is kept when the release is
+uninstalled (persistence.keep); delete it by hand to remove the data. A changed
+release name or fullnameOverride creates a new, empty volume: set
+persistence.existingClaim to this one to keep using it.
+{{- end }}
+The chart configures no backup of it: take volume snapshots or backups yourself.
+{{- end }}
+{{- if and (eq (include "wardend.pgMode" .) "cnpg") (not (include "wardend.cnpgBackupConfigured" .)) }}
+
+WARNING: the CloudNativePG cluster {{ include "wardend.cnpgName" . }} has no backup configured. Set
+postgres.cnpg.backup or postgres.cnpg.plugins and postgres.cnpg.scheduledBackup,
+or the database cannot be restored. See "Restore from a backup" in the chart README.
 {{- end }}
 {{- if not (or .Values.httpRoute.enabled .Values.ingress.enabled) }}
 

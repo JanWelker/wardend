@@ -124,7 +124,8 @@ extraVolumeMounts: []
 
 persistence:
   # -- Keep `/data` on a PersistentVolumeClaim. With `false` it is an
-  # `emptyDir` and the vault is lost when the pod restarts: tests only.
+  # `emptyDir` and the vault is lost when the pod restarts: SQLite tests only;
+  # the render fails together with `postgres.external` or `postgres.cnpg`.
   enabled: true
   # -- Use this existing PersistentVolumeClaim; the chart then creates none.
   existingClaim: ""
@@ -135,6 +136,12 @@ persistence:
     - ReadWriteOnce
   # -- Size of the created claim.
   size: 5Gi
+  # -- Keep the created claim when the release is uninstalled
+  # (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with
+  # PostgreSQL the signing keys and attachments. A reinstall under another
+  # name does not find it: point `existingClaim` at it. Set `false` for
+  # throwaway installs.
+  keep: true
   # -- Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`).
   annotations: {}
 
@@ -213,6 +220,8 @@ postgres:
     plugins: []
     # -- Anything else of `spec`, merged over what the chart renders (for example
     # `externalClusters`, `inheritedMetadata`, `walStorage`). Keys set here win.
+    # `bootstrap` replaces the chart's `initdb`; set `bootstrap.recovery` to
+    # restore from a backup (README, "Restore from a backup").
     extraSpec: {}
     # -- Annotations of the Cluster (for example Argo CD `argocd.argoproj.io/sync-wave`
     # and `sync-options`). `helm.sh/resource-policy: keep` is always added.
@@ -228,7 +237,7 @@ postgres:
       # -- Extra labels of the PodMonitor (for example the `release` label your Prometheus selects on).
       labels: {}
     scheduledBackup:
-      # -- Render a `ScheduledBackup` (needs `backup` or `plugins` configured).
+      # -- Render a `ScheduledBackup`. Needs `backup` or `plugins`; the render fails without.
       enabled: false
       # -- Schedule, six fields with seconds (CloudNativePG cron).
       schedule: "0 0 2 * * *"

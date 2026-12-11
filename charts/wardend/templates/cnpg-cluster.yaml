@@ -9,7 +9,27 @@
 {{- if $c.affinity }}{{- $_ := set $spec "affinity" $c.affinity }}{{- end }}
 {{- if $c.backup }}{{- $_ := set $spec "backup" $c.backup }}{{- end }}
 {{- if $c.plugins }}{{- $_ := set $spec "plugins" $c.plugins }}{{- end }}
-{{- $spec = mergeOverwrite $spec (deepCopy $c.extraSpec) }}
+{{- $extra := deepCopy $c.extraSpec }}
+{{- /*
+  extraSpec.bootstrap replaces the chart's initdb bootstrap: CloudNativePG takes
+  exactly one method, so merging a recovery over initdb would render both.
+  A recovery defaults to the database and owner wardend expects, because the
+  operator builds the `<cluster>-app` Secret from them.
+*/}}
+{{- if $extra.bootstrap }}
+{{- $methods := list }}
+{{- range $m := list "initdb" "recovery" "pg_basebackup" }}{{- if get $extra.bootstrap $m }}{{- $methods = append $methods $m }}{{- end }}{{- end }}
+{{- if gt (len $methods) 1 }}{{- fail (printf "postgres.cnpg.extraSpec.bootstrap sets %s: CloudNativePG accepts one bootstrap method" (join " and " $methods)) }}{{- end }}
+{{- $_ := unset $spec "bootstrap" }}
+{{- range $m := list "recovery" "pg_basebackup" }}
+{{- if kindIs "map" (get $extra.bootstrap $m) }}
+{{- $b := get $extra.bootstrap $m }}
+{{- if not (hasKey $b "database") }}{{- $_ := set $b "database" $c.database }}{{- end }}
+{{- if not (hasKey $b "owner") }}{{- $_ := set $b "owner" $c.owner }}{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $spec = mergeOverwrite $spec $extra }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

@@ -1,5 +1,8 @@
 {{- if and (eq (include "wardend.pgMode" .) "cnpg") .Values.postgres.cnpg.scheduledBackup.enabled }}
 {{- $sb := .Values.postgres.cnpg.scheduledBackup }}
+{{- if not (include "wardend.cnpgBackupConfigured" .) }}
+{{- fail "postgres.cnpg.scheduledBackup.enabled needs a backup configuration: set postgres.cnpg.backup or postgres.cnpg.plugins" }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:

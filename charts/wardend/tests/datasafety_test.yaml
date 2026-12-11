@@ -1,0 +1,132 @@
+suite: data safety
+templates:
+  - deployment.yaml
+  - persistentvolumeclaim.yaml
+  - cnpg-cluster.yaml
+  - cnpg-scheduledbackup.yaml
+  - NOTES.txt
+tests:
+  - it: the created claim survives helm uninstall by default
+    template: persistentvolumeclaim.yaml
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+  - it: the claim keeps user annotations next to the policy
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.annotations:
+        argocd.argoproj.io/sync-options: Prune=false
+    asserts:
+      - equal: {path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep}
+      - equal: {path: 'metadata.annotations["argocd.argoproj.io/sync-options"]', value: Prune=false}
+  - it: persistence.keep=false leaves the claim to helm
+    template: persistentvolumeclaim.yaml
+    set:
+      persistence.keep: false
+    asserts:
+      - notExists: {path: metadata.annotations}
+  - it: PostgreSQL with persistence off is refused
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+      postgres.cnpg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "emptyDir loses"
+  - it: external PostgreSQL with persistence off is refused
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+      postgres.external.existingSecret: db
+    asserts:
+      - failedTemplate:
+          errorPattern: "emptyDir loses"
+  - it: SQLite without persistence still renders (tests only)
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+    asserts:
+      - equal: {path: "spec.template.spec.volumes[0].emptyDir", value: {}}
+  - it: a recovery bootstrap replaces initdb and defaults database and owner
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.extraSpec:
+        bootstrap:
+          recovery:
+            source: origin
+        externalClusters:
+          - name: origin
+            plugin:
+              name: barman-cloud.cloudnative-pg.io
+              parameters: {barmanObjectName: wardend-backups, serverName: old-db}
+    asserts:
+      - notExists: {path: spec.bootstrap.initdb}
+      - equal: {path: spec.bootstrap.recovery.source, value: origin}
+      - equal: {path: spec.bootstrap.recovery.database, value: wardend}
+      - equal: {path: spec.bootstrap.recovery.owner, value: wardend}
+      - equal: {path: "spec.externalClusters[0].name", value: origin}
+  - it: a recovery keeps the database and owner it names
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.extraSpec.bootstrap.recovery:
+        source: origin
+        database: other
+        owner: someone
+    asserts:
+      - equal: {path: spec.bootstrap.recovery.database, value: other}
+      - equal: {path: spec.bootstrap.recovery.owner, value: someone}
+  - it: two bootstrap methods are refused
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.extraSpec.bootstrap:
+        initdb: {database: x}
+        recovery: {source: origin}
+    asserts:
+      - failedTemplate:
+          errorPattern: "one bootstrap method"
+  - it: without extraSpec.bootstrap the chart's initdb stays
+    template: cnpg-cluster.yaml
+    set:
+      postgres.cnpg.enabled: true
+    asserts:
+      - equal: {path: spec.bootstrap.initdb, value: {database: wardend, owner: wardend}}
+      - notExists: {path: spec.bootstrap.recovery}
+  - it: a ScheduledBackup without a backup configuration is refused
+    template: cnpg-scheduledbackup.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.scheduledBackup.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs a backup configuration"
+  - it: a ScheduledBackup renders with backup configured
+    template: cnpg-scheduledbackup.yaml
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.scheduledBackup.enabled: true
+      postgres.cnpg.backup.retentionPolicy: 30d
+    asserts:
+      - hasDocuments: {count: 1}
+  - it: NOTES warns about a CloudNativePG cluster without backups
+    template: NOTES.txt
+    set:
+      postgres.cnpg.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "has no backup configured"
+  - it: NOTES stays quiet about backups when plugins are set
+    template: NOTES.txt
+    set:
+      postgres.cnpg.enabled: true
+      postgres.cnpg.plugins:
+        - name: barman-cloud.cloudnative-pg.io
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "has no backup configured"
+  - it: NOTES names the kept data volume
+    template: NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "Data volume: RELEASE-NAME-wardend(.|\\n)*kept when the release is"

@@ -135,6 +135,10 @@ jobs:
       # renovate: datasource=repology depName=ubuntu_24_04/bubblewrap versioning=loose
       BWRAP_APT_VERSION: "0.9.0-1ubuntu0.3"
       # The Bun version claude-code-action pins (action.yml, setup-bun step) and the asset digest.
+      # Deliberately not under a Renovate comment: Renovate would move it to the newest Bun,
+      # which the action was not tested with. When a claude-code-action bump changes its
+      # setup-bun version, update both lines by hand (the digest of bun-linux-x64.zip is on
+      # the release page).
       BUN_VERSION: "1.4.4"
       BUN_SHA256: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
     steps:

@@ -70,6 +70,9 @@ env:
   CHART_REGISTRY: oci://ghcr.io/janwelker/charts
   # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.3
+  # The BuildKit container that builds the release image, by tag and digest.
+  # renovate-buildkit: depName=moby/buildkit
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
   # cosign errors worth another signing attempt: the transparency log or the
   # network failing for a moment.
   TRANSIENT: '\[5[0-9]{2}\]|status code:? 5[0-9]{2}|internal server error|bad gateway|service unavailable|gateway timeout|deadline exceeded|i/o timeout|handshake timeout|connection reset|connection refused|unexpected EOF|code = Unavailable'
@@ -204,6 +207,27 @@ jobs:
             echo "| --- | --- | --- | --- | --- | --- |"
             echo "| ${EVENT} | ${version} | ${last:-none} | ${skip} | ${dry} | ${recover} |"
           } >> "$GITHUB_STEP_SUMMARY"
+      # The changelog part of the release notes (not needed in recovery).
+      # Written here, read-only, so git-cliff never runs in the job that
+      # signs and publishes.
+      - name: Write the changelog
+        if: steps.next.outputs.skip != 'true' && steps.next.outputs.recover != 'true'
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+          LAST: ${{ steps.next.outputs.last }}
+        run: |
+          if [ -n "$LAST" ]; then
+            git-cliff --tag "$VERSION" --strip all "${LAST}..${GITHUB_SHA}" > changelog.md
+          else
+            git-cliff --tag "$VERSION" --strip all "${GITHUB_SHA}" > changelog.md
+          fi
+          cat changelog.md
+      - if: steps.next.outputs.skip != 'true' && steps.next.outputs.recover != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changelog
+          path: changelog.md
+          retention-days: 7
 
   # The same gate as CI, on the exact commit that is about to ship. Skipped in
   # recovery, and with it every job that builds.
@@ -262,14 +286,85 @@ jobs:
           name="wardend_${VERSION}_linux_${GOARCH}"
           mkdir -p "dist/$name"
           cp bin/wardend LICENSE "dist/$name/"
+          # Licence texts of the Go standard library and of every module
+          # compiled into the binary: the same set the Dockerfile's build
+          # stage puts into the image's /licenses (keep the two in step).
+          lic="dist/$name/licenses"
+          mkdir -p "$lic/go"
+          cp "$(go env GOROOT)/LICENSE" "$(go env GOROOT)/PATENTS" "$lic/go/"
+          go list -mod=readonly -deps \
+            -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/wardend \
+            | sort -u > "$RUNNER_TEMP/modules"
+          test -s "$RUNNER_TEMP/modules"
+          while read -r mod dir; do
+            mkdir -p "$lic/modules/$mod"
+            for f in "$dir"/*; do
+              case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
+                licen[cs]e*|copying*|notice*|patents*|authors*) cp -R "$f" "$lic/modules/$mod/" ;;
+              esac
+            done
+            if [ -z "$(ls -A "$lic/modules/$mod")" ]; then
+              echo "::error::no licence file in module ${mod}"
+              exit 1
+            fi
+          done < "$RUNNER_TEMP/modules"
           tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
             -C dist -cf - "$name" | gzip -n > "dist/${name}.tar.gz"
           rm -r "dist/$name"
           ls -l dist
+
+      # SPDX SBOM of what the release ships: the Go modules and the standard
+      # library compiled into the binary, read from the binary itself (both
+      # architectures have the same module set), plus the web vault bundle of
+      # the image. Built here, without the publish job's permissions.
+      - if: matrix.goarch == 'amd64'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          file: bin/wardend
+          format: spdx-json
+          output-file: dist/wardend_${{ needs.plan.outputs.version }}_sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - if: matrix.goarch == 'amd64'
+        name: Add the web vault to the SBOM
+        env:
+          SBOM: dist/wardend_${{ needs.plan.outputs.version }}_sbom.spdx.json
+        run: |
+          version="$(sed -n 's/^ARG WEB_VAULT_VERSION=//p' Dockerfile)"
+          sha="$(sed -n 's/^ARG WEB_VAULT_SHA256=//p' Dockerfile)"
+          if [[ ! "$version" =~ ^v[0-9.]+$ ]] || [[ ! "$sha" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::cannot read the web vault version and checksum from the Dockerfile"
+            exit 1
+          fi
+          jq --arg v "$version" --arg sha "$sha" '
+            .packages += [{
+              name: "web-vault",
+              SPDXID: "SPDXRef-Package-web-vault",
+              versionInfo: $v,
+              supplier: "Organization: dani-garcia/bw_web_builds",
+              downloadLocation: ("https://github.com/dani-garcia/bw_web_builds/releases/download/" + $v + "/bw_web_" + $v + ".tar.gz"),
+              filesAnalyzed: false,
+              checksums: [{algorithm: "SHA256", checksumValue: $sha}],
+              licenseConcluded: "NOASSERTION",
+              licenseDeclared: "GPL-3.0-only",
+              copyrightText: "NOASSERTION",
+              externalRefs: [{referenceCategory: "PACKAGE-MANAGER", referenceType: "purl",
+                referenceLocator: ("pkg:github/dani-garcia/bw_web_builds@" + $v)}],
+              comment: "Pre-built Bitwarden web client served from /web-vault in the container image; not part of the binary archives. The JavaScript libraries bundled in it are not listed."
+            }]
+            | .relationships += [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES",
+                relatedSpdxElement: "SPDXRef-Package-web-vault"}]
+          ' "$SBOM" > "$RUNNER_TEMP/sbom.json"
+          mv "$RUNNER_TEMP/sbom.json" "$SBOM"
+          jq -r '.packages[] | "\(.name) \(.versionInfo)"' "$SBOM"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.goarch }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
           retention-days: 7
 
   # One multi-platform build. The Dockerfile cross-compiles on the build
@@ -284,6 +379,7 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      tags-json: ${{ steps.meta.outputs.json }}
     # Push only for a real release from main. A dry run or a run on another
     # ref builds the image without pushing it, so nothing reaches GHCR.
     env:
@@ -292,7 +388,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The builder container is pinned like the base images: the action's
+      # default is the floating moby/buildkit:buildx-stable-1 tag.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+      # The image tags publish sets after signing, computed and shown here so
+      # that a dry run prints them. Below 1.0 a breaking change bumps the
+      # minor (cliff.toml), so a major tag `0` would carry breaking releases:
+      # it is set only from 1.0 on. `0.1` follows the patch releases of 0.1,
+      # `latest` the newest release, breaking or not.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          # The version comes from the plan job, not from a git tag: the tag
+          # is created last.
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
+            type=semver,pattern={{major}},value=${{ needs.plan.outputs.version }},enable=${{ !startsWith(needs.plan.outputs.version, '0.') }}
+            type=raw,value=latest,enable=${{ !contains(needs.plan.outputs.version, '-') }}
       - if: env.PUSH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -311,6 +428,12 @@ jobs:
             VERSION=${{ needs.plan.outputs.version }}
             COMMIT=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ needs.plan.outputs.source-date-epoch }}
+          # GHCR takes the repository link, description and licence of a
+          # multi-platform package from the index, not from the image labels.
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/JanWelker/wardend
+            index:org.opencontainers.image.description=Bitwarden-compatible server in Go, one static binary with SQLite or PostgreSQL storage
+            index:org.opencontainers.image.licenses=AGPL-3.0-only
           provenance: mode=max
           sbom: true
           # No cache-from/cache-to: the release image is built from scratch,
@@ -372,7 +495,6 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      LAST: ${{ needs.plan.outputs.last }}
       DIGEST: ${{ needs.image.outputs.digest }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -389,16 +511,6 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Install git-cliff
-        run: |
-          bin="$RUNNER_TEMP/bin" && mkdir -p "$bin" && echo "$bin" >> "$GITHUB_PATH"
-          v="${GIT_CLIFF_VERSION#v}"
-          asset="git-cliff-${v}-x86_64-unknown-linux-gnu.tar.gz"
-          gh release download "$GIT_CLIFF_VERSION" -R orhun/git-cliff -p "$asset" -D "$RUNNER_TEMP" --clobber
-          want="$(gh api "repos/orhun/git-cliff/releases/tags/$GIT_CLIFF_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
-          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
-          tar -xz -C "$bin" --strip-components=1 -f "$RUNNER_TEMP/$asset" "git-cliff-${v}/git-cliff"
-
       - name: Sign the image
         run: |
           if cosign verify --certificate-identity "$CERT_IDENTITY" \
@@ -442,19 +554,6 @@ jobs:
           subject-digest: ${{ needs.image.outputs.digest }}
           push-to-registry: true
 
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ env.IMAGE }}
-          flavor: latest=false
-          # The version comes from the plan job, not from a git tag: the tag
-          # is created last. {{major}} is omitted by the action while it is 0.
-          tags: |
-            type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
-            type=semver,pattern={{major}},value=${{ needs.plan.outputs.version }}
-            type=raw,value=latest,enable=${{ !contains(needs.plan.outputs.version, '-') }}
-
       # A re-run of an older failed run after a newer release must not hand
       # `latest`, the floating image tags or GitHub's latest release back to
       # the older version.
@@ -464,9 +563,10 @@ jobs:
           newest="$({ git tag --list; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
           if [ "$newest" = "$VERSION" ]; then echo "newest=true"; else echo "newest=false"; fi | tee -a "$GITHUB_OUTPUT"
 
+      # The tags were computed by the image job (metadata-action).
       - name: Tag the image
         env:
-          TAGS_JSON: ${{ steps.meta.outputs.json }}
+          TAGS_JSON: ${{ needs.image.outputs.tags-json }}
           NEWEST: ${{ steps.order.outputs.newest }}
         run: |
           # A published version tag is never moved: a re-run of all jobs
@@ -495,21 +595,16 @@ jobs:
             echo "tagged: ${t} -> ${DIGEST}"
           done
 
+      # The archives and the SBOM (binaries job), and the changelog (plan).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: binary-*
           merge-multiple: true
           path: dist
-
-      # SPDX SBOM of the module graph the binaries are built from.
-      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: .
-          format: spdx-json
-          output-file: dist/wardend_${{ needs.plan.outputs.version }}_sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-          dependency-snapshot: false
+          name: changelog
+          path: changelog
 
       - name: Checksums
         working-directory: dist
@@ -538,11 +633,7 @@ jobs:
       - name: Write the release notes
         run: |
           {
-            if [ -n "$LAST" ]; then
-              git-cliff --tag "$VERSION" --strip all "${LAST}..${GITHUB_SHA}"
-            else
-              git-cliff --tag "$VERSION" --strip all "${GITHUB_SHA}"
-            fi
+            cat changelog/changelog.md
             echo
             echo "## Artifacts"
             echo

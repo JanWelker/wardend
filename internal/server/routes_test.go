@@ -48,6 +48,8 @@ var unauthenticatedRoutes = map[string]string{
 	"GET /icons/{domain}/icon.png":                                "website icons (SSRF-safe client)",
 	"GET /alive":                                                  "liveness",
 	"GET /api/alive":                                              "liveness",
+	"GET /livez":                                                  "orchestrator liveness: empty 200, no database, no work",
+	"GET /readyz":                                                 "orchestrator readiness: database ping at most once a second, empty 200 or generic 503",
 	"GET /api/now":                                                "server time",
 	"GET /api/version":                                            "server version",
 	"GET /api/config":                                             "client configuration",

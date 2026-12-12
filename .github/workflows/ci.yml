@@ -826,7 +826,8 @@ jobs:
 
   # The Helm chart: lint, schema, render every ci/*-values.yaml and validate
   # it with kubeconform (HTTPRoute and CiliumNetworkPolicy schemas from the
-  # CRDs catalog), the helm-unittest suites, and the generated chart README.
+  # CRDs catalog), the helm-unittest suites, the generated chart README, and a
+  # trivy scan of the renderings against the Restricted Pod Security Standard.
   # No cluster; the install is tested by chart-e2e.
   chart:
     runs-on: ubuntu-24.04
@@ -870,6 +871,21 @@ jobs:
           helm plugin list
       - if: steps.paths.outputs.match == 'true'
         run: make chart
+      - name: Install trivy
+        if: steps.paths.outputs.match == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${TRIVY_VERSION#v}"
+          asset="trivy_${v}_Linux-64bit.tar.gz"
+          gh release download "$TRIVY_VERSION" -R aquasecurity/trivy -p "$asset" -D "$RUNNER_TEMP" --clobber
+          want="$(gh api "repos/aquasecurity/trivy/releases/tags/$TRIVY_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
+          echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
+          tar -xz -C "$RUNNER_TEMP/bin" -f "$RUNNER_TEMP/$asset" trivy
+      # Fails when a rendering leaves the Restricted Pod Security Standard.
+      - name: Chart policy scan
+        if: steps.paths.outputs.match == 'true'
+        run: make chart-scan
 
   # Installs the chart on a kind cluster with the image built in this run
   # (loaded into the node, pullPolicy Never) in a namespace that enforces the

@@ -25,6 +25,7 @@ make check                           # the PR gate without Docker: fmt vet lint 
 make fuzz                            # every Fuzz* target, 20s each
 .claude/skills/bw-e2e/scripts/run.sh  # official bw CLI against a local build (skill bw-e2e)
 make chart                           # Helm chart: lint, kubeconform, helm-unittest, README check (needs helm, the unittest plugin, helm-docs, kubeconform)
+make chart-scan                      # trivy: every chart rendering must stay within the Restricted Pod Security Standard (needs trivy, jq)
 make chart-docs                      # regenerate charts/wardend/README.md after editing values.yaml
 make chart-e2e                       # install on a kind cluster with a local image, helm test (needs docker and kind)
 ```

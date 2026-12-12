@@ -2,10 +2,25 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "definitions": {
+    "probeTiming": {
+      "description": "The timing fields of a probe; the chart sets the handler.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
+        "periodSeconds": { "type": "integer", "minimum": 1 },
+        "timeoutSeconds": { "type": "integer", "minimum": 1 },
+        "successThreshold": { "type": "integer", "minimum": 1 },
+        "failureThreshold": { "type": "integer", "minimum": 1 },
+        "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
   "properties": {
     "domain": {
       "type": "string",
-      "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+      "pattern": "^(https://[^/?#@\\s]+|http://(localhost|[^/?#@\\s]*\\.localhost|127(\\.[0-9]+){3}|\\[::1\\])(:[0-9]+)?)(/[^?#\\s]*)?$"
     },
     "image": {
       "type": "object",
@@ -99,7 +114,19 @@
         }
       }
     },
-    "extraEnv": { "type": "array", "items": { "type": "object" } },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "value": { "type": "string" },
+          "valueFrom": { "type": "object" }
+        }
+      }
+    },
     "extraEnvFrom": { "type": "array", "items": { "type": "object" } },
     "extraVolumes": { "type": "array", "items": { "type": "object" } },
     "extraVolumeMounts": { "type": "array", "items": { "type": "object" } },
@@ -347,17 +374,68 @@
     },
     "podAnnotations": { "type": "object" },
     "podLabels": { "type": "object" },
-    "podSecurityContext": { "type": "object" },
-    "securityContext": { "type": "object" },
-    "resources": { "type": "object" },
-    "startupProbe": { "type": "object" },
-    "livenessProbe": { "type": "object" },
-    "readinessProbe": { "type": "object" },
+    "podSecurityContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "appArmorProfile": { "type": "object" },
+        "fsGroup": { "type": "integer" },
+        "fsGroupChangePolicy": { "enum": ["OnRootMismatch", "Always"] },
+        "runAsGroup": { "type": "integer" },
+        "runAsNonRoot": { "type": "boolean" },
+        "runAsUser": { "type": "integer" },
+        "seLinuxChangePolicy": { "type": "string" },
+        "seLinuxOptions": { "type": "object" },
+        "seccompProfile": { "type": "object" },
+        "supplementalGroups": { "type": "array", "items": { "type": "integer" } },
+        "supplementalGroupsPolicy": { "type": "string" },
+        "sysctls": { "type": "array", "items": { "type": "object" } },
+        "windowsOptions": { "type": "object" }
+      }
+    },
+    "securityContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowPrivilegeEscalation": { "type": "boolean" },
+        "appArmorProfile": { "type": "object" },
+        "capabilities": { "type": "object" },
+        "privileged": { "type": "boolean" },
+        "procMount": { "type": "string" },
+        "readOnlyRootFilesystem": { "type": "boolean" },
+        "runAsGroup": { "type": "integer" },
+        "runAsNonRoot": { "type": "boolean" },
+        "runAsUser": { "type": "integer" },
+        "seLinuxOptions": { "type": "object" },
+        "seccompProfile": { "type": "object" },
+        "windowsOptions": { "type": "object" }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "claims": { "type": "array", "items": { "type": "object" } },
+        "limits": { "type": "object" },
+        "requests": { "type": "object" }
+      }
+    },
+    "startupProbe": { "$ref": "#/definitions/probeTiming" },
+    "livenessProbe": { "$ref": "#/definitions/probeTiming" },
+    "readinessProbe": { "$ref": "#/definitions/probeTiming" },
     "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0 },
     "priorityClassName": { "type": "string" },
     "nodeSelector": { "type": "object" },
     "tolerations": { "type": "array", "items": { "type": "object" } },
-    "affinity": { "type": "object" },
+    "affinity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeAffinity": { "type": "object" },
+        "podAffinity": { "type": "object" },
+        "podAntiAffinity": { "type": "object" }
+      }
+    },
     "deploymentAnnotations": { "type": "object" }
   }
 }

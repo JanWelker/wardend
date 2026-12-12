@@ -4,4 +4,5 @@
 /tests/
 /README.md.gotmpl
 *.tgz
+/icon.svg
 .DS_Store

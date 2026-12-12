@@ -1,5 +1,6 @@
 # -- Public base URL clients use (`WARDEND_DOMAIN`): an absolute `https://` URL
-# without credentials, query or fragment (`http` only for localhost). A path
+# without credentials, query or fragment (`http` only for localhost, `*.localhost`
+# and loopback addresses; the server refuses any other `http` domain). A path
 # prefix is supported (`https://example.com/vault`) and is used for the probes
 # and the default route path. Replace the placeholder.
 domain: https://vault.example.com

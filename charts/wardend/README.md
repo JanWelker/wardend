@@ -1,6 +1,6 @@
 # wardend Helm chart
 
-wardend, a Bitwarden-compatible server: one static Go binary with SQLite storage, run as a single pod with a persistent volume.
+wardend, a Bitwarden-compatible server: one static Go binary with SQLite or PostgreSQL (external or CloudNativePG) storage, run as a single pod with a persistent volume.
 
 wardend keeps its SQLite database, attachments, Send files and key material
 (the JWT signing key `rsa_key.pem` and `code.key`) in one data directory. The
@@ -15,6 +15,45 @@ chart version; the pod is replaced (`Recreate`), so there is a short outage, and
 database migrations at startup. Back up the volume first. Secrets come only from an existing
 Secret, never from values. `image.tag` is empty by default and the image is the chart's
 `appVersion`; a released chart pins the image digest, which wins over the tag.
+
+## Upgrading
+
+The chart and the image share one version number, and a chart-only change is
+released with the next server release. Below 1.0 a **minor** bump (0.x to
+0.y) may contain breaking chart changes: renamed values, new render failures,
+changed names. Before pinning a new `--version`, read the
+[release notes](https://github.com/JanWelker/wardend/releases) of every release
+in between: they are built from commit subjects, so a chart change may not be
+flagged as breaking there; this section is the authoritative list. `helm template` with your values against the new chart shows what changes.
+This section lists the changes that need an operator's attention, newest first.
+
+- **Probes** (data-safety and network follow-ups): the liveness probe now
+  requests `<prefix>/api/version` instead of `/alive`, so the pod is replaced
+  once on upgrade. A database outage no longer restarts wardend; readiness
+  still follows the database.
+- **PostgreSQL needs persistence.** `persistence.enabled: false` together with
+  `postgres.external` or `postgres.cnpg` now fails the render, because the data
+  directory holds the signing keys, attachments and Send files. Enable
+  persistence before upgrading; a release that ran this way has lost its
+  attachments at every restart already.
+- **`scheduledBackup.enabled` needs `backup` or `plugins`.** Without either the
+  render fails; add the backup configuration or turn the ScheduledBackup off.
+- **`extraSpec.bootstrap` replaces the chart's `initdb`** instead of being
+  merged into it (see "Restore from a backup"). After a restore, remove it
+  again.
+- **The data volume claim is kept on uninstall** (`persistence.keep`, default
+  `true`). On an upgrade the annotation is added to the live claim in place;
+  nothing is recreated. `helm uninstall` then leaves the claim, and a
+  reinstall under the same name needs it deleted or named in
+  `persistence.existingClaim`. Set `persistence.keep: false` for the old
+  behaviour.
+- **New opt-in values, no action needed:** `networkPolicy.ingress.fromEndpoints`,
+  `postgres.cnpg.networkPolicy.extraIngress`, `service.externalTrafficPolicy`,
+  `loadBalancerSourceRanges`, `loadBalancerClass`, `nodePort`.
+- **Stricter values schema:** a typo in `securityContext`, `podSecurityContext`,
+  `resources`, `affinity` or a probe, an `extraEnv` entry without `name`, and an
+  `http://` `domain` that is not localhost now fail `helm lint` and
+  `helm template` instead of at install or at start-up.
 
 ## Install
 
@@ -440,7 +479,7 @@ Kubernetes: `>=1.29.0-0`
 | affinity | object | `{}` | Affinity. |
 | config | object | `{}` | `WARDEND_*` settings, keyed by variable name (see docs/configuration.md in the repository). Values may be strings, numbers or booleans. Not allowed here: `WARDEND_DOMAIN`, `WARDEND_DATA_DIR`, `WARDEND_LISTEN_ADDR` (the chart owns them) and the secret settings of `secrets.keys`. |
 | deploymentAnnotations | object | `{}` | Annotations of the Deployment. |
-| domain | string | `"https://vault.example.com"` | Public base URL clients use (`WARDEND_DOMAIN`): an absolute `https://` URL without credentials, query or fragment (`http` only for localhost). A path prefix is supported (`https://example.com/vault`) and is used for the probes and the default route path. Replace the placeholder. |
+| domain | string | `"https://vault.example.com"` | Public base URL clients use (`WARDEND_DOMAIN`): an absolute `https://` URL without credentials, query or fragment (`http` only for localhost, `*.localhost` and loopback addresses; the server refuses any other `http` domain). A path prefix is supported (`https://example.com/vault`) and is used for the probes and the default route path. Replace the placeholder. |
 | extraEnv | list | `[]` | Extra environment variables for the container (a list of `name`/`value` or `valueFrom` entries). Prefer `config` and `secrets`. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources (ConfigMaps or Secrets) for the container. |
 | extraVolumeMounts | list | `[]` | Extra volume mounts for the container. |

@@ -1,8 +1,9 @@
 apiVersion: v2
 name: wardend
 description: >-
-  wardend, a Bitwarden-compatible server: one static Go binary with SQLite
-  storage, run as a single pod with a persistent volume.
+  wardend, a Bitwarden-compatible server: one static Go binary with SQLite or
+  PostgreSQL (external or CloudNativePG) storage, run as a single pod with a
+  persistent volume.
 type: application
 # Set by the release workflow (helm package --version/--app-version): the chart
 # and the image share one version. The release also pins the image digest in
@@ -11,12 +12,26 @@ version: 0.0.0
 appVersion: "0.0.0"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/JanWelker/wardend
+icon: https://raw.githubusercontent.com/JanWelker/wardend/main/charts/wardend/icon.svg
 sources:
   - https://github.com/JanWelker/wardend
 keywords:
   - wardend
   - password-manager
   - bitwarden
+# Artifact Hub reads these from the OCI chart. `artifacthub.io/changes` is left
+# out: this file keeps placeholder versions, so a changelog here would go stale;
+# the release notes are linked instead.
+annotations:
+  artifacthub.io/license: AGPL-3.0-only
+  artifacthub.io/category: security
+  artifacthub.io/links: |
+    - name: Release notes and breaking chart changes
+      url: https://github.com/JanWelker/wardend/releases
+    - name: Documentation
+      url: https://github.com/JanWelker/wardend/tree/main/docs
+    - name: Support
+      url: https://github.com/JanWelker/wardend/issues
 maintainers:
   - name: JanWelker
     url: https://github.com/JanWelker

@@ -19,12 +19,12 @@ type Jobs struct {
 	after func(time.Duration) <-chan time.Time
 }
 
-// Restart backoff of a panicking service: doubles from serviceRestartMin up
-// to serviceRestartMax, so a service that panics on every start costs one
+// Restart backoff of a panicking service: doubles from serviceRestartFirst up
+// to serviceRestartCap, so a service that panics on every start costs one
 // log line a minute, not a busy loop.
 const (
-	serviceRestartMin = time.Second
-	serviceRestartMax = time.Minute
+	serviceRestartFirst = time.Second
+	serviceRestartCap   = time.Minute
 )
 
 type service struct {
@@ -111,7 +111,7 @@ func (j *Jobs) runService(ctx context.Context, log *slog.Logger, x service) {
 	if after == nil {
 		after = time.After
 	}
-	delay := serviceRestartMin
+	delay := serviceRestartFirst
 	for {
 		if !Protect(log, "service "+x.name, func() { x.fn(ctx) }) || ctx.Err() != nil {
 			return
@@ -122,7 +122,7 @@ func (j *Jobs) runService(ctx context.Context, log *slog.Logger, x service) {
 			return
 		case <-after(delay):
 		}
-		delay = min(2*delay, serviceRestartMax)
+		delay = min(2*delay, serviceRestartCap)
 	}
 }
 

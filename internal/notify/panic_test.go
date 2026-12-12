@@ -47,14 +47,18 @@ func TestWriterPanicEndsConnectionOnly(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c := newConn(h.ctx, ws, 4, time.Now())
-		h.run(c, func(context.Context) bool { panic("revalidate bug") })
+		c := newConn(h.ctx, ws, 4, time.Now())                           //nolint:contextcheck // connections live on the hub's context, as in serveHub
+		h.run(c, func(context.Context) bool { panic("revalidate bug") }) //nolint:contextcheck // same
+
 	}))
 	defer ts.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	ws, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

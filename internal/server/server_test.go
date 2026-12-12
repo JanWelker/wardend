@@ -207,7 +207,7 @@ func TestShutdownJobsOverrunKeepsDatabase(t *testing.T) {
 func TestDrainHTTPClosesAfterBudget(t *testing.T) {
 	inHandler, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
-	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hs := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		close(inHandler)
 		<-release
 	})}

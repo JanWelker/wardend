@@ -50,12 +50,11 @@ func TestProtectLogsStackAndMasks(t *testing.T) {
 	}
 }
 
-func TestGoRecovers(t *testing.T) {
+func TestGoRecovers(_ *testing.T) {
 	done := make(chan struct{})
 	Go(slog.New(slog.DiscardHandler), "test", func() {
 		defer close(done)
-		var m map[string]int
-		m["x"] = 1 // nil map write panics
+		panic("background bug")
 	})
 	<-done // the test binary would have died without the recover
 }

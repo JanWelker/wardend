@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/textproto"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,14 +24,53 @@ func retrySettings(f *fakeSMTP, attempts int, backoff time.Duration) Settings {
 	return s
 }
 
+// logBuf collects the mailer's log. Every way a delivery can end (final
+// failure, too old, dropped retry) writes one line, so a test that must show
+// "nothing more happens" waits for that line instead of sleeping.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) has(sub string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Contains(l.b.String(), sub)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func newRetryMailer(t *testing.T, s Settings, now func() time.Time) *Mailer {
 	t.Helper()
-	m, err := New(s, quietLog(), now)
+	m, _ := newLoggedMailer(t, s, now)
+	return m
+}
+
+func newLoggedMailer(t *testing.T, s Settings, now func() time.Time) (*Mailer, *logBuf) {
+	t.Helper()
+	lb := &logBuf{}
+	m, err := New(s, slog.New(slog.NewTextHandler(lb, nil)), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close(context.Background()) })
-	return m
+	return m, lb
+}
+
+func (m *Mailer) pendingRetries() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.retries)
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -51,14 +93,19 @@ func TestRetryAfter4xx(t *testing.T) {
 		}
 		return ""
 	})
-	m := newRetryMailer(t, retrySettings(f, 4, 10*time.Millisecond), nil)
+	m, lb := newLoggedMailer(t, retrySettings(f, 4, 10*time.Millisecond), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	msgs := f.wait(t, 1)
-	time.Sleep(100 * time.Millisecond)
-	if got := len(f.messages()); got != 1 || len(msgs) != 1 {
-		t.Fatalf("delivered %d times", got)
+	// Close returns when the workers are done; a retry that was wrongly
+	// scheduled after the success either already ran (second message) or is
+	// stopped now and logged.
+	if err := m.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.messages()); got != 1 || len(msgs) != 1 || lb.has("dropped at shutdown") {
+		t.Fatalf("delivered %d times, log:\n%s", got, lb.String())
 	}
 	if got := f.rcpts.Load(); got != 3 {
 		t.Fatalf("attempts = %d, want 3", got)
@@ -113,14 +160,14 @@ func TestNoRetryAfter5xx(t *testing.T) {
 		t.Run(reply[:3], func(t *testing.T) {
 			f := newFake(t, nil, false, false)
 			f.setRcptReply(func(int) string { return reply })
-			m := newRetryMailer(t, retrySettings(f, 5, 5*time.Millisecond), nil)
+			m, lb := newLoggedMailer(t, retrySettings(f, 5, 5*time.Millisecond), nil)
 			if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "first attempt", func() bool { return f.rcpts.Load() >= 1 })
-			time.Sleep(150 * time.Millisecond)
-			if got := f.rcpts.Load(); got != 1 {
-				t.Fatalf("attempts = %d, want 1", got)
+			// The final-failure line is written instead of scheduling a retry.
+			waitFor(t, "the final failure", func() bool { return lb.has("sending mail failed") })
+			if got, pending := f.rcpts.Load(), m.pendingRetries(); got != 1 || pending != 0 {
+				t.Fatalf("attempts = %d, pending retries %d, want 1 and 0", got, pending)
 			}
 			if len(f.messages()) != 0 {
 				t.Fatal("mail delivered")
@@ -133,14 +180,13 @@ func TestNoRetryAfter5xx(t *testing.T) {
 func TestAttemptCap(t *testing.T) {
 	f := newFake(t, nil, false, false)
 	f.setRcptReply(func(int) string { return "451 busy" })
-	m := newRetryMailer(t, retrySettings(f, 3, 5*time.Millisecond), nil)
+	m, lb := newLoggedMailer(t, retrySettings(f, 3, 5*time.Millisecond), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "three attempts", func() bool { return f.rcpts.Load() >= 3 })
-	time.Sleep(200 * time.Millisecond)
-	if got := f.rcpts.Load(); got != 3 {
-		t.Fatalf("attempts = %d, want 3", got)
+	waitFor(t, "the final failure", func() bool { return lb.has("attempts=3") })
+	if got, pending := f.rcpts.Load(), m.pendingRetries(); got != 3 || pending != 0 {
+		t.Fatalf("attempts = %d, pending retries %d, want 3 and 0", got, pending)
 	}
 }
 
@@ -148,14 +194,13 @@ func TestAttemptCap(t *testing.T) {
 func TestRetriesOffByDefault(t *testing.T) {
 	f := newFake(t, nil, false, false)
 	f.setRcptReply(func(int) string { return "451 busy" })
-	m := newRetryMailer(t, baseSettings(f, "off"), nil)
+	m, lb := newLoggedMailer(t, baseSettings(f, "off"), nil)
 	if err := m.SendWelcome(context.Background(), "a@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "first attempt", func() bool { return f.rcpts.Load() >= 1 })
-	time.Sleep(100 * time.Millisecond)
-	if got := f.rcpts.Load(); got != 1 {
-		t.Fatalf("attempts = %d", got)
+	waitFor(t, "the final failure", func() bool { return lb.has("sending mail failed") })
+	if got, pending := f.rcpts.Load(), m.pendingRetries(); got != 1 || pending != 0 {
+		t.Fatalf("attempts = %d, pending retries %d, want 1 and 0", got, pending)
 	}
 }
 
@@ -172,15 +217,12 @@ func TestStaleCodeNotDelivered(t *testing.T) {
 		})
 		s := retrySettings(f, 4, 5*time.Second)
 		s.CodeExpiry = time.Second
-		m := newRetryMailer(t, s, nil)
+		m, lb := newLoggedMailer(t, s, nil)
 		if err := m.SendTwoFactorEmail(context.Background(), "a@example.com", "123456"); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "first attempt", func() bool { return f.rcpts.Load() >= 1 })
-		time.Sleep(200 * time.Millisecond)
-		m.mu.RLock()
-		pending := len(m.retries)
-		m.mu.RUnlock()
+		waitFor(t, "the refusal to retry", func() bool { return lb.has("too old to retry") })
+		pending := m.pendingRetries()
 		if pending != 0 || len(f.messages()) != 0 {
 			t.Fatalf("pending retries %d, messages %d", pending, len(f.messages()))
 		}
@@ -198,13 +240,13 @@ func TestStaleCodeNotDelivered(t *testing.T) {
 		now := func() time.Time { return base.Add(time.Duration(offset.Load())) }
 		s := retrySettings(f, 4, 300*time.Millisecond)
 		s.CodeExpiry = 10 * time.Minute
-		m := newRetryMailer(t, s, now)
+		m, lb := newLoggedMailer(t, s, now)
 		if err := m.SendProtectedActionToken(context.Background(), "a@example.com", "654321"); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "first attempt", func() bool { return f.rcpts.Load() >= 1 })
+		waitFor(t, "a scheduled retry", func() bool { return m.pendingRetries() == 1 })
 		offset.Store(int64(11 * time.Minute)) // the retry is due after the code expired
-		time.Sleep(700 * time.Millisecond)
+		waitFor(t, "the stale retry to be dropped", func() bool { return lb.has("too old to deliver") })
 		if got := f.rcpts.Load(); got != 1 || len(f.messages()) != 0 {
 			t.Fatalf("attempts %d, messages %d: stale code delivered", got, len(f.messages()))
 		}
@@ -216,12 +258,12 @@ func TestStaleCodeNotDelivered(t *testing.T) {
 		now := func() time.Time { return base.Add(time.Duration(offset.Load())) }
 		s := baseSettings(f, "off")
 		s.Workers = 1
-		m := newRetryMailer(t, s, now)
+		m, lb := newLoggedMailer(t, s, now)
 		// A mail that was queued 11 minutes ago, as after a long backlog.
 		m.mu.RLock()
 		m.pq <- queued{kind: "TwoFactorEmail", to: "a@example.com", raw: []byte("Subject: x\r\n\r\nx\r\n"), at: now().Add(-11 * time.Minute)}
 		m.mu.RUnlock()
-		time.Sleep(200 * time.Millisecond)
+		waitFor(t, "the stale mail to be dropped", func() bool { return lb.has("too old to deliver") })
 		if len(f.messages()) != 0 || f.conns.Load() != 0 {
 			t.Fatal("expired code delivered")
 		}

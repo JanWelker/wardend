@@ -48,6 +48,7 @@ func quotaRace(t *testing.T, d *sql.DB) int {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	errs := make(chan error, 4)
+	overlap := rendezvous(4, 100*time.Millisecond)
 	for _, id := range []string{"a", "b", "c", "d"} {
 		wg.Add(1)
 		go func() {
@@ -63,7 +64,7 @@ func quotaRace(t *testing.T, d *sql.DB) int {
 				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM quota_probe WHERE owner=?`, "alice").Scan(&n); err != nil {
 					return err
 				}
-				time.Sleep(100 * time.Millisecond)
+				overlap() // see rendezvous: all four between count and insert, unless the lock serialises them
 				if n > 0 {
 					return nil
 				}

@@ -94,6 +94,7 @@ type Server struct {
 
 // TestConfig returns the config NewServer starts from.
 func TestConfig(t testing.TB) *config.Config {
+	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	if dbtest.Postgres() {
@@ -557,4 +558,23 @@ func (s *Server) Download(link string) (status int, body []byte) {
 		s.T.Fatal(err)
 	}
 	return resp.StatusCode, b
+}
+
+// Eventually polls cond every few milliseconds until it returns true and
+// fails the test with "timed out waiting for <what>" after timeout (5 s when
+// zero). Use it to wait for something that is bound to happen; never to show
+// that something did not. cond runs on the test goroutine, so state it reads
+// from server goroutines needs atomics or a lock.
+func Eventually(t testing.TB, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+	if timeout == 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }

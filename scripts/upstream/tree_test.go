@@ -35,6 +35,7 @@ func tryPackAndPatch(t *testing.T, agent, base string) (string, error) {
 }
 
 func readPatch(t *testing.T, dir string) string {
+	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "changes.patch"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -150,6 +151,7 @@ type entry struct {
 }
 
 func mkTar(t *testing.T, ents ...entry) string {
+	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, e := range ents {

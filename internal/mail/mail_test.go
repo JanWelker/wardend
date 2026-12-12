@@ -60,6 +60,7 @@ func parseMsg(t *testing.T, raw string) parsed {
 }
 
 func plainMailer(t *testing.T, f *fakeSMTP) *Mailer {
+	t.Helper()
 	m, err := New(baseSettings(f, "off"), quietLog(), nil)
 	if err != nil {
 		t.Fatal(err)

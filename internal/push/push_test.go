@@ -58,6 +58,7 @@ type relayReq struct {
 }
 
 func newFakeRelay(t *testing.T) *fakeRelay {
+	t.Helper()
 	f := &fakeRelay{t: t, expiresIn: 3600}
 	f.identity = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -210,6 +211,19 @@ func setToken(c *testutil.Client, tok string) int {
 	return c.PutJSON("/api/devices/identifier/"+c.DeviceID+"/token", map[string]any{"pushToken": tok}, nil)
 }
 
+// drain closes the pusher, which returns only after every queued job (retries
+// included) has run, so what the fake relay has counted afterwards is final.
+// It is the "nothing else will happen" signal for the negative assertions; the
+// test must not send more events afterwards (they are dropped).
+func (e *env) drain(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.p.Close(ctx); err != nil {
+		t.Fatalf("draining the push queue: %v", err)
+	}
+}
+
 // registered returns a mobile client whose device is registered with the relay;
 // the fake's request log is left with exactly that one register call.
 func (e *env) registered(email string) *testutil.Client {
@@ -235,7 +249,9 @@ func norm(t *testing.T, v any) any {
 }
 
 func TestDeviceRegistrationAndTokenFlow(t *testing.T) {
-	e := newEnv(t, nil)
+	// One worker: jobs run in the order they were queued, so a later request
+	// arriving at the relay proves that every earlier job has already run.
+	e := newEnv(t, func(s *push.Settings) { s.Workers = 1 })
 	alice := e.mobile("alice@example.com")
 
 	if st := setToken(alice, pushTokenA); st != 200 && st != 204 {
@@ -293,14 +309,14 @@ func TestDeviceRegistrationAndTokenFlow(t *testing.T) {
 	}
 	// A second clear has nothing to unregister.
 	clearToken()
-	time.Sleep(50 * time.Millisecond)
-	if n := len(e.fake.ok()); n != 3 {
-		t.Fatalf("relay calls after repeat clear = %d, want 3", n)
-	}
 
-	// Empty token via PUT behaves like clear.
+	// Empty token via PUT behaves like clear. The registration below is
+	// queued after the repeat clear: if that had sent anything, it would be
+	// request 4 and the registration request 5.
 	setToken(alice, pushTokenA)
-	e.fake.waitOK(4)
+	if reqs := e.fake.waitOK(4); len(reqs) != 4 || reqs[3].Path != "/push/register" {
+		t.Fatalf("relay calls after repeat clear and re-register = %+v, want exactly 3 earlier calls and the registration", reqs)
+	}
 	if st := setToken(alice, ""); st/100 != 2 {
 		t.Fatalf("empty token: %d", st)
 	}
@@ -323,7 +339,7 @@ func TestOnlyMobilePushDevicesRegister(t *testing.T) {
 	e := newEnv(t, nil)
 	web := e.srv.NewUser("web@example.com") // Chrome extension type 9
 	setToken(web, pushTokenA)
-	time.Sleep(50 * time.Millisecond)
+	e.drain(t)
 	if len(e.fake.ok()) != 0 {
 		t.Fatal("non-mobile device registered with the relay")
 	}
@@ -425,7 +441,7 @@ func TestNotifierEvents(t *testing.T) {
 	before := len(e.fake.ok())
 	n.CipherUpdate(ctx, app.SyncCipherUpdate, "c", []string{uid}, "org-1", nil, rev, dev)
 	n.CipherUpdate(ctx, app.SyncCipherUpdate, "c", []string{uid, "other"}, "", nil, rev, dev)
-	time.Sleep(50 * time.Millisecond)
+	e.drain(t)
 	if got := len(e.fake.ok()); got != before {
 		t.Fatalf("org/multi-user cipher pushed %d requests", got-before)
 	}
@@ -438,7 +454,7 @@ func TestNoPushDeviceNoRelayCall(t *testing.T) {
 	n.UserUpdate(context.Background(), app.SyncVault, alice.UserID, time.Now(), "")
 	n.Logout(context.Background(), alice.UserID, "")
 	n.FolderUpdate(context.Background(), app.SyncFolderCreate, "f", alice.UserID, time.Now(), "")
-	time.Sleep(50 * time.Millisecond)
+	e.drain(t)
 	if tok, att := e.fake.counts(); tok != 0 || att != 0 {
 		t.Fatalf("outbound calls without push devices: tokens=%d relay=%d", tok, att)
 	}
@@ -571,7 +587,7 @@ func TestRetryPolicy(t *testing.T) {
 			e.fake.mu.Unlock()
 			e.srv.Deps.Notifier.UserUpdate(context.Background(), app.SyncVault, alice.UserID, time.Now(), "")
 			waitFor(t, func() bool { _, a := e.fake.counts(); return a >= tc.wantAttempts }, "attempts")
-			time.Sleep(100 * time.Millisecond)
+			e.drain(t) // retries included: the count is final afterwards
 			if _, a := e.fake.counts(); a != tc.wantAttempts {
 				t.Fatalf("attempts = %d, want %d", a, tc.wantAttempts)
 			}
@@ -708,7 +724,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 	alice := e2.mobile("alice@example.com")
 	setToken(alice, pushTokenA)
 	waitFor(t, func() bool { tok, _ := e2.fake.counts(); return tok >= 1 }, "token fetch")
-	time.Sleep(100 * time.Millisecond)
+	e2.drain(t)
 	mu.Lock()
 	defer mu.Unlock()
 	if hits != 0 {
@@ -717,6 +733,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 }
 
 func newEnvWithRelay(t *testing.T, relayURL string) *env {
+	t.Helper()
 	return newEnv(t, func(s *push.Settings) { s.RelayURI = relayURL })
 }
 
@@ -734,7 +751,7 @@ func TestSecretsNeverLogged(t *testing.T) {
 	e.fake.mu.Unlock()
 	e.srv.Clock.Advance(2 * time.Hour)
 	e.srv.Deps.Notifier.UserUpdate(context.Background(), app.SyncVault, alice.UserID, time.Now(), "")
-	time.Sleep(100 * time.Millisecond)
+	e.drain(t)
 	logs := e.logs.String()
 	for _, secret := range []string{testInstallKey, pushTokenA, "access-tok-"} {
 		if strings.Contains(logs, secret) {

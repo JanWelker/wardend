@@ -19,6 +19,7 @@ type recoveryEnv struct {
 }
 
 func newRecoveryEnv(t *testing.T) *recoveryEnv {
+	t.Helper()
 	e := newEnv(t, withMail)
 	r := &recoveryEnv{env: e}
 	r.owner = e.NewUser("owner@example.com")

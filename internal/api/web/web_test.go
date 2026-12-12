@@ -57,6 +57,7 @@ func fakeVault(t *testing.T) (dir string) {
 }
 
 func newServer(t *testing.T, mut func(*config.Config)) *testutil.Server {
+	t.Helper()
 	return testutil.NewServer(t, func(c *config.Config) {
 		if mut != nil {
 			mut(c)

@@ -98,7 +98,11 @@ func matchTOTP(key []byte, code string, now time.Time, steps int64) (int64, bool
 // consumes its time step: the stored last_used step only moves forward,
 // atomically, so a code (or any older one) cannot be used twice.
 func (h *handler) verifyTOTP(ctx context.Context, tf *model.TwoFactor, code string) (bool, error) {
-	key, ok := decodeTOTPKey(tf.Data)
+	secret, err := openSecret(h.d.CodeKey, tf)
+	if err != nil {
+		return false, err
+	}
+	key, ok := decodeTOTPKey(secret)
 	if !ok {
 		return false, errors.New("stored TOTP key is invalid")
 	}
@@ -137,7 +141,12 @@ func (h *handler) getAuthenticator(w http.ResponseWriter, r *http.Request) error
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeAuthenticator)
 	switch {
 	case err == nil:
-		enabled, key = tf.Enabled, tf.Data
+		// A key that does not decrypt (code.key replaced) is not shown; the
+		// user gets a new one to set up again, or turns the method off.
+		enabled = tf.Enabled
+		if s, err := openSecret(h.d.CodeKey, tf); err == nil {
+			key = s
+		}
 	case !errors.Is(err, store.ErrNotFound):
 		return httpx.Internal(err)
 	}
@@ -189,11 +198,13 @@ func (h *handler) activateAuthenticator(w http.ResponseWriter, r *http.Request) 
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if old != nil && old.Data == key && old.LastUsed >= step {
-			return errReplay
+		if old != nil && old.LastUsed >= step {
+			if prev, err := openSecret(h.d.CodeKey, old); err == nil && prev == key {
+				return errReplay
+			}
 		}
 		return tx.UpsertTwoFactor(ctx, &model.TwoFactor{ID: crypto.NewUUID(), UserID: u.ID, Type: TypeAuthenticator,
-			Enabled: true, Data: key, LastUsed: step})
+			Enabled: true, Data: sealSecret(h.d.CodeKey, u.ID, TypeAuthenticator, key), LastUsed: step})
 	})
 	if errors.Is(err, errReplay) {
 		return httpx.BadRequest("Invalid token.")
@@ -228,7 +239,16 @@ func (h *handler) disableAuthenticator(w http.ResponseWriter, r *http.Request) e
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeAuthenticator)
 	switch {
 	case err == nil:
-		if !crypto.ConstantTimeEqual(tf.Data, strings.ToUpper(req.Key)) {
+		// A stored key that does not decrypt cannot be compared: the token,
+		// issued after the master password check for the enrolled method,
+		// is enough to remove it.
+		stored, err := openSecret(h.d.CodeKey, tf)
+		switch {
+		case errors.Is(err, errSecretUnreadable):
+			if !c.Enabled {
+				return httpx.BadRequest(msgVerifyFailed)
+			}
+		case !crypto.ConstantTimeEqual(stored, strings.ToUpper(req.Key)):
 			return httpx.BadRequest("TOTP key does not match the recorded value, cannot deactivate.")
 		}
 		if _, err := h.d.Store.DeleteTwoFactor(ctx, u.ID, TypeAuthenticator); err != nil {

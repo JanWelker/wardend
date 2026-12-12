@@ -37,7 +37,7 @@ cryptography.
 | Master password | Not stored. The client sends a hash derived from it; the server hashes that again with PBKDF2 (a per-user salt, `WARDEND_PASSWORD_ITERATIONS`, default 600000) and stores only the result. |
 | Login sessions: refresh tokens, e-mail and verification codes, personal API keys, the 2FA recovery code | Only hashes (SHA-256 for long random tokens, a keyed HMAC for short codes). |
 | E-mail address, display name, **master password hint**, KDF settings, avatar colour | In clear text. |
-| **Authenticator (TOTP) secrets** and per-user Duo keys | In clear text in the database: the server must read them to check a code. |
+| Authenticator (TOTP) secrets and per-user Duo keys | Encrypted with a key derived from `code.key` (AES-256-GCM, bound to the user and the method): the server must read them to check a code, so they are encrypted rather than hashed. Rows from before encryption are encrypted at the first start of a version that has it. |
 | Items' structure: type, creation and change times, which folder and collection an item is in, favorites, deleted state, size of attachments | In clear text. |
 | Organizations: the name, members and their roles, groups, which collection a member can reach | In clear text. Only the names of collections are encrypted by the clients; organization and group names are not. |
 | Devices: name, type, push token, time of last use | In clear text. |
@@ -63,8 +63,9 @@ addresses, Send ids or icon domains. `debug` logs real paths; do not leave it on
 Copy of `db.sqlite3` or the PostgreSQL database, with no key files:
 
 - They see the metadata of the table above for everyone: who has an account, what the e-mail
-  addresses are, how large the vaults are, who shares with whom, the organizations' names, hints
-  and TOTP secrets.
+  addresses are, how large the vaults are, who shares with whom, the organizations' names and
+  hints. Authenticator secrets and per-user Duo keys are encrypted with `code.key` and cannot be
+  read without it.
 - They get the wrapped vault key of each user and the KDF settings. That is everything needed to
   guess a master password offline. With a strong master password and a high KDF cost this is
   slow; with a weak one it is not. The server cannot make that stronger; it can only refuse new
@@ -101,8 +102,10 @@ What to do:
    still sign new tokens.
 2. Tell your users to log in again. Users without two-step login, and anyone with a weak master
    password, should change their master password and turn on two-step login. Authenticator
-   secrets are stored in clear text in the database, so everyone who uses an authenticator app
-   should set it up again.
+   secrets and per-user Duo keys were encrypted with the old `code.key`, so whoever had the key
+   and the database could read them, and the new key cannot: see
+   [the next section](#when-codekey-is-replaced). Everyone who uses an authenticator app or their
+   own Duo keys sets them up again.
 3. Find out how the copy was made, and treat every backup that holds the old keys as the copy
    itself: once the keys are replaced it can no longer sign tokens, but it still holds the
    database.
@@ -119,6 +122,27 @@ What it does not undo:
   leak if needed.
 - Emergency access recoveries in progress go back a step because the stamps changed; the
   grantee starts again.
+
+### When `code.key` is replaced
+
+Authenticator secrets and per-user Duo keys are encrypted with `code.key`; a new key cannot
+decrypt them. Such a method is never treated as turned off, which would silently remove the
+second factor:
+
+- It stays enrolled, and the password alone still does not log in. A login with it is refused
+  with a message that tells the user to use the recovery code or another two-step login method.
+  These refusals do not count towards the two-step login lockout. Every start logs a warning with
+  the number of such methods.
+- The recovery code, e-mail codes, security keys (WebAuthn) and YubiKeys do not depend on
+  `code.key`'s encrypted secrets and keep working. The recovery code logs in even when no other
+  method is usable, and removes every method as always.
+- In the web vault's two-step login settings the authenticator shows as on, with a new key to set
+  up again or a button to turn it off; Duo shows empty fields to enter the keys again or turn it
+  off. Duo keys that do not decrypt also do not offer Duo at login.
+- An administrator can remove a user's two-step login in the admin panel as before.
+
+A user who has neither a recovery code nor another method needs the administrator. Keep
+`code.key` in the backup ([backup.md](backup.md)) so a restore does not get here.
 
 ## If someone controls the server
 
@@ -161,7 +185,7 @@ and keep that machine's access small.
 
 | Asset | Why | If it leaks |
 | --- | --- | --- |
-| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes and provider tokens. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
+| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes, provider tokens and two-step login secrets. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
 | Backups | A backup contains the database and the keys. | Same as the data directory: [next section](#if-someone-reads-the-data-directory-or-a-backup). Encrypt backups. |
 | The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user or of every user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |

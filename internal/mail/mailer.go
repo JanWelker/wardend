@@ -12,6 +12,7 @@ import (
 	ttmpl "text/template"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/httpx"
 )
 
@@ -166,12 +167,13 @@ func (m *Mailer) priorityWorker() {
 	}
 }
 
+// deliver makes one attempt; a panic in it ends that attempt only (logged
+// with the stack, the panic value masked), the worker keeps going.
 func (m *Mailer) deliver(j queued) {
-	defer func() {
-		if v := recover(); v != nil {
-			m.log.Error("mail worker panicked", "kind", j.kind)
-		}
-	}()
+	app.Protect(m.log, "mail delivery "+j.kind, func() { m.attempt(j) })
+}
+
+func (m *Mailer) attempt(j queued) {
 	// A security code delivered after it expired is useless and confusing:
 	// the check also covers a mail that waited in the queue for long.
 	age := m.now().Sub(j.at)

@@ -24,7 +24,7 @@ func Recover(log *slog.Logger) Middleware {
 						panic(v)
 					}
 					log.Error("panic in handler", "method", r.Method, "route", RouteOf(r),
-						"panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+						"req_id", RequestID(ctx), "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
 					WriteError(w, r, nil, Internal(errors.New("panic")))
 				}
 			}()
@@ -109,7 +109,8 @@ func Logging(log *slog.Logger) Middleware {
 				route = "unmatched"
 			}
 			attrs := []any{"method", r.Method, "route", route, "status", sw.status,
-				"bytes", sw.bytes, "duration_ms", time.Since(start).Milliseconds(), "ip", ClientIPString(ctx)}
+				"bytes", sw.bytes, "duration_ms", time.Since(start).Milliseconds(), "ip", ClientIPString(ctx),
+				"req_id", RequestID(ctx)}
 			if log.Enabled(ctx, slog.LevelDebug) {
 				attrs = append(attrs, "path", LogSafe(r.URL.Path))
 			}

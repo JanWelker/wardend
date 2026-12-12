@@ -56,16 +56,47 @@ test: ## Unit tests with race detector, shuffled, with coverage
 	go test -race -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
 	go tool cover -func=coverage.out | tail -n 1
 
+# One target at a time costs its FUZZTIME plus start-up each; FUZZJOBS of them
+# run side by side instead, each with FUZZPARALLEL fuzz workers (Go's default
+# is one per CPU, which overlapping targets would oversubscribe). Every target
+# keeps its FUZZTIME. A target's output is kept in a file under $TMPDIR and
+# printed after the run, so lines of different targets never interleave; a
+# failing one is printed without a fold. The crasher stays in
+# testdata/fuzz/<Name>/ as before.
+FUZZJOBS ?= 4
+FUZZPARALLEL ?= 1
+define FUZZ_ONE
+pkg="$$1"; target="$$2"
+log="$$FUZZ_DIR/$$(printf '%s %s' "$$pkg" "$$target" | tr -c 'A-Za-z0-9' _).log"
+start="$$(date +%s)"
+if go test -run='^$$' -fuzz="^$$target$$" -fuzztime="$$FUZZTIME" -parallel="$$FUZZPARALLEL" "$$pkg" >"$$log" 2>&1; then
+  status=ok
+else
+  status=FAIL; touch "$$log.failed"
+fi
+printf '%-4s %s %s (%ss)\n' "$$status" "$$pkg" "$$target" "$$(( $$(date +%s) - start ))"
+{ echo "== $$pkg $$target"; cat "$$log"; } >"$$log.out"
+endef
+export FUZZ_ONE
+
 .PHONY: fuzz
-fuzz: ## Run every Fuzz* target for FUZZTIME (default 20s) each
-	@found=0; \
-	for pkg in $$(go list ./...); do \
-	  for target in $$(go test -list '^Fuzz' "$$pkg" | grep '^Fuzz' || true); do \
-	    found=1; echo "== fuzz $$pkg $$target ($(FUZZTIME))"; \
-	    go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "$$pkg"; \
-	  done; \
+fuzz: ## Run every Fuzz* target for FUZZTIME (default 20s) each, FUZZJOBS at a time
+	@export FUZZ_DIR="$$(mktemp -d)" FUZZTIME="$(FUZZTIME)" FUZZPARALLEL="$(FUZZPARALLEL)"; \
+	go test -list '^Fuzz' ./... | awk '/^Fuzz/ {n[c++]=$$1} /^ok[ \t]/ {for (i=0;i<c;i++) print $$2, n[i]; c=0}' >"$$FUZZ_DIR/targets"; \
+	if [ ! -s "$$FUZZ_DIR/targets" ]; then echo "skip: no fuzz targets yet"; exit 0; fi; \
+	echo "$$(wc -l <"$$FUZZ_DIR/targets") fuzz targets, $(FUZZJOBS) at a time, $(FUZZTIME) each"; \
+	xargs -P "$(FUZZJOBS)" -n 2 bash -c "$$FUZZ_ONE" fuzz-one <"$$FUZZ_DIR/targets"; \
+	failed=0; \
+	for out in "$$FUZZ_DIR"/*.log.out; do \
+	  log="$${out%.out}"; \
+	  if [ -e "$$log.failed" ]; then failed=1; cat "$$out"; \
+	  else \
+	    title="$$(head -n1 "$$out")"; \
+	    [ -z "$${GITHUB_ACTIONS:-}" ] || echo "::group::$${title#== }"; cat "$$out"; \
+	    [ -z "$${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"; \
+	  fi; \
 	done; \
-	if [ "$$found" = 0 ]; then echo "skip: no fuzz targets yet"; fi
+	if [ "$$failed" = 1 ]; then echo "fuzz: at least one target failed (see above)" >&2; exit 1; fi
 
 .PHONY: vuln
 vuln: ## govulncheck

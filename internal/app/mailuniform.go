@@ -55,9 +55,12 @@ func (d *Deps) MailUniformly(ctx context.Context, kind, to string, send func(con
 			defer close(done)
 			mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
-			if err := send(mctx); err != nil {
-				d.Log.Error("sending mail", "mail", kind, "err", err)
-			}
+			// send is the caller's code and may outlive the request.
+			Protect(d.Log, "mail "+kind, func() {
+				if err := send(mctx); err != nil {
+					d.Log.Error("sending mail", "mail", kind, "err", err)
+				}
+			})
 		}()
 		select {
 		case <-done:

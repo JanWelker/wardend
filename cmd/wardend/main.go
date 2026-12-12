@@ -106,17 +106,34 @@ func run() error {
 	case <-ctx.Done():
 		log.Info("shutting down")
 	}
-	// Graceful order: stop accepting and finish in-flight requests, then
-	// stop jobs and the websocket hub, drain the mail queue, close the db.
-	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := hs.Shutdown(sctx); err != nil {
+	// From here a second SIGINT or SIGTERM ends the process at once, so a
+	// stuck shutdown can be forced from a terminal or by the orchestrator.
+	force := make(chan os.Signal, 1)
+	signal.Notify(force, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(force)
+	stop()
+	go forceExit(force, log, os.Exit)
+
+	// Graceful order, each step with its own budget: stop accepting and
+	// finish in-flight requests, then stop jobs and the websocket hub,
+	// drain the mail queue, close the db.
+	if err := server.DrainHTTP(hs, cfg.HTTPShutdownTimeout); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("shutdown: %w", err))
 	}
-	if err := srv.Shutdown(sctx); err != nil {
+	if err := srv.Shutdown(server.DefaultShutdownTimeouts); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("shutdown: %w", err))
 	}
 	return runErr
+}
+
+// forceExit ends the process with status 1 on the first signal from sig.
+func forceExit(sig <-chan os.Signal, log *slog.Logger, exit func(int)) {
+	s, ok := <-sig
+	if !ok {
+		return
+	}
+	log.Error("second signal during shutdown, exiting now", "signal", s.String())
+	exit(1)
 }
 
 // healthURL builds the liveness URL from the same settings the server uses:

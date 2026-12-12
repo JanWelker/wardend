@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/api/admin"
@@ -298,28 +299,79 @@ func (s *Server) StartJobs() {
 	}()
 }
 
+// ShutdownTimeouts bound each step of Shutdown on its own, so a step that
+// uses up its time cannot leave the next one with an expired deadline (a
+// slow download once left the mail drain nothing, dropping queued security
+// mails). The HTTP drain before Shutdown has its own budget too
+// (WARDEND_HTTP_SHUTDOWN_TIMEOUT, see DrainHTTP).
+type ShutdownTimeouts struct {
+	Jobs time.Duration // jobs and services: websocket hub, push queue drain (10s by default)
+	Mail time.Duration // mail queue drain; WARDEND_SMTP_DRAIN_TIMEOUT also bounds it
+	DB   time.Duration // closing the database (SQLite checkpoints its WAL)
+}
+
+// DefaultShutdownTimeouts leave room for the push drain (10s by default)
+// inside the jobs step and the default mail drain (10s).
+var DefaultShutdownTimeouts = ShutdownTimeouts{Jobs: 12 * time.Second, Mail: 12 * time.Second, DB: 5 * time.Second}
+
+// DrainHTTP stops accepting requests and waits up to timeout for in-flight
+// ones; then it closes the remaining connections, so that no handler is
+// left reading or writing a client while the rest shuts down.
+func DrainHTTP(hs *http.Server, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := hs.Shutdown(ctx)
+	if err != nil {
+		_ = hs.Close() // the error that matters is the drain's
+		return fmt.Errorf("HTTP requests still running after %s, connections closed: %w", timeout, err)
+	}
+	return nil
+}
+
 // Shutdown stops the application after the HTTP server stopped accepting
-// requests (http.Server.Shutdown): it stops jobs and services (the websocket
-// hub closes its connections, which http.Server.Shutdown does not track),
-// drains the mail queue, then closes the database. Order matters: jobs and
-// queued mails may still use the store.
-func (s *Server) Shutdown(ctx context.Context) error {
+// requests (DrainHTTP): it stops jobs and services (the websocket hub
+// closes its connections, which http.Server.Shutdown does not track),
+// drains the mail queue, then closes the database, each with its own time
+// from t. Order matters: jobs and queued mails may still use the store.
+// When jobs do not stop in time the database stays open: closing it under
+// a job that is still writing would fail that job half-way, while the
+// process exit right after this leaves every transaction either committed
+// or not.
+func (s *Server) Shutdown(t ShutdownTimeouts) error {
 	var errs []error
+	jobsStopped := true
 	if s.jobsCancel != nil {
 		s.jobsCancel()
+		timer := time.NewTimer(t.Jobs)
 		select {
 		case <-s.jobsDone:
-		case <-ctx.Done():
-			errs = append(errs, fmt.Errorf("jobs did not stop: %w", ctx.Err()))
+		case <-timer.C:
+			jobsStopped = false
+			errs = append(errs, fmt.Errorf("jobs still running after %s; database left open", t.Jobs))
 		}
+		timer.Stop()
 	}
 	if c, ok := s.Deps.Mailer.(mail.Closer); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), t.Mail)
 		if err := c.Close(ctx); err != nil {
 			errs = append(errs, err)
 		}
+		cancel()
 	}
-	if err := s.Close(); err != nil {
-		errs = append(errs, err)
+	if !jobsStopped {
+		return errors.Join(errs...) // the file store stays open for the same reason
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Close() }()
+	timer := time.NewTimer(t.DB)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			errs = append(errs, err)
+		}
+	case <-timer.C:
+		errs = append(errs, fmt.Errorf("database not closed after %s", t.DB))
 	}
 	return errors.Join(errs...)
 }

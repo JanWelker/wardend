@@ -14,7 +14,18 @@ type Jobs struct {
 	mu   sync.Mutex
 	jobs []job
 	svcs []service
+
+	// after replaces time.After for the restart backoff, for tests.
+	after func(time.Duration) <-chan time.Time
 }
+
+// Restart backoff of a panicking service: doubles from serviceRestartMin up
+// to serviceRestartMax, so a service that panics on every start costs one
+// log line a minute, not a busy loop.
+const (
+	serviceRestartMin = time.Second
+	serviceRestartMax = time.Minute
+)
 
 type service struct {
 	name string
@@ -22,7 +33,10 @@ type service struct {
 }
 
 // Service registers a long-running task (e.g. the websocket hub) that Run
-// starts once and that must return when ctx is done. Run waits for it.
+// starts once and that must return when ctx is done. Run waits for it. A
+// service that panics is logged with its stack and started again after a
+// backoff: it would otherwise stay dead (live sync, push delivery) until
+// the process restarts, while every health check still passes.
 func (j *Jobs) Service(name string, fn func(ctx context.Context)) {
 	j.mu.Lock()
 	j.svcs = append(j.svcs, service{name: name, fn: fn})
@@ -68,12 +82,7 @@ func (j *Jobs) Run(ctx context.Context, log *slog.Logger) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() {
-				if v := recover(); v != nil {
-					log.Error("service panicked", "service", x.name, "panic", v)
-				}
-			}()
-			x.fn(ctx)
+			j.runService(ctx, log, x)
 		}()
 	}
 	for _, x := range jobs {
@@ -95,13 +104,32 @@ func (j *Jobs) Run(ctx context.Context, log *slog.Logger) {
 	wg.Wait()
 }
 
-func runJob(ctx context.Context, log *slog.Logger, x job) {
-	defer func() {
-		if v := recover(); v != nil {
-			log.Error("job panicked", "job", x.name, "panic", v)
-		}
-	}()
-	if err := x.fn(ctx); err != nil {
-		log.Error("job failed", "job", x.name, "err", err)
+// runService runs x until ctx is done, restarting it after a panic. A
+// service that returns without panicking is not restarted.
+func (j *Jobs) runService(ctx context.Context, log *slog.Logger, x service) {
+	after := j.after
+	if after == nil {
+		after = time.After
 	}
+	delay := serviceRestartMin
+	for {
+		if !Protect(log, "service "+x.name, func() { x.fn(ctx) }) || ctx.Err() != nil {
+			return
+		}
+		log.Error("service panicked, restarting", "service", x.name, "after", delay.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-after(delay):
+		}
+		delay = min(2*delay, serviceRestartMax)
+	}
+}
+
+func runJob(ctx context.Context, log *slog.Logger, x job) {
+	Protect(log, "job "+x.name, func() {
+		if err := x.fn(ctx); err != nil {
+			log.Error("job failed", "job", x.name, "err", err)
+		}
+	})
 }

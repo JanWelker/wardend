@@ -125,7 +125,16 @@ for amd64 and arm64, the container image build with a vulnerability scan, `hadol
 The repository's ruleset requires every one of them to pass, requires a pull request and allows
 squash merges only. A job that is not in the ruleset blocks nothing, so a new job in
 `.github/workflows/ci.yml` must be added to the required checks in the same change; that is
-a repository setting the maintainer changes. `.github/`, the `Dockerfile`, `Makefile`,
+a repository setting the maintainer changes.
+
+Every job reports on every pull request, but most do work only when the pull request changes a
+file they read: each gated job checks its `PATHS_*` list in `ci.yml` with
+`.github/actions/changed` and otherwise passes with "skipped by the path gate" in its log and
+summary. A change to `ci.yml` or to that action runs everything, and so does every push to
+`main`. A new job gets a path list that errs towards running (Makefile targets, embedded files,
+files its tests open) or no gate at all.
+
+`.github/`, the `Dockerfile`, `Makefile`,
 `cliff.toml` and a few other files are listed in `.github/CODEOWNERS` for the maintainer.
 
 ## Where the code is

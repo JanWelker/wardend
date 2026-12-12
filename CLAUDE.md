@@ -41,6 +41,11 @@ locally without `-race` and failed in CI.
   last tag (below 1.0 a breaking change bumps the minor, a `feat` the patch). A push that touches
   no shipped path (`cmd/`, `internal/`, `Dockerfile`, `go.mod`, `go.sum`) releases nothing.
 - A new job in `ci.yml` must also be added to the ruleset's required checks, or it blocks nothing.
+  Jobs are gated by path (never by a trigger `paths:` filter, which leaves a required check
+  unreported): checkout with `fetch-depth: 2`, then `.github/actions/changed` with the job's
+  `PATHS_*` list, and `if: steps.paths.outputs.match == 'true'` on every other step. A new job's
+  list errs towards running: everything it reads, including embedded files and files its tests
+  open (`docs/configuration.md`, chart templates, `.upstream/*.json`). Pushes to `main` run all.
 - The Helm chart (`charts/wardend`) is released by the `chart` job of `release.yml`, after `publish`, as
   `oci://ghcr.io/janwelker/charts/wardend` signed with cosign; `Chart.yaml` keeps placeholder versions and
   the job sets version, appVersion and the image digest; `image.tag` in `values.yaml` stays empty (a pinned digest there renders an invalid image reference). `charts/` is not a shipped path, so a chart-only

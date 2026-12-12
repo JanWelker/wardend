@@ -199,8 +199,9 @@ only unless `WARDEND_WEB_VAULT_DIR` points at a web vault directory.
 Where wardend is stricter than bitwarden/server or vaultwarden, or behaves in a way operators
 notice, it is listed in [docs/differences.md](docs/differences.md).
 
-What the server cannot protect you from is described in [SECURITY.md](SECURITY.md), which also
-explains how to report a vulnerability.
+What the server stores, what a compromised server or database can do, and what you have to
+protect yourself are described in [docs/security-model.md](docs/security-model.md).
+[SECURITY.md](SECURITY.md) explains how to report a vulnerability.
 
 ## Verifying releases
 

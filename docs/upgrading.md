@@ -50,9 +50,10 @@ To go back, stop the server and restore the backup you made before the upgrade (
 directory together), then start the older version.
 
 This includes `helm rollback` and pinning an older image tag after a failed upgrade: neither
-changes the database, so the older server starts on the newer schema without a message and
-ignores what a newer release added. With the Helm chart, restore the volume and the database
-from the backup, then run `helm upgrade --version <older version>`.
+changes the database, so the older server refuses to start. Versions up to 0.1.1 do not have
+this check: they start on the newer schema without a message and ignore what a newer release
+added. With the Helm chart, restore the volume and the database from the backup, then run
+`helm upgrade --version <older version>`.
 
 ## Settings that changed
 

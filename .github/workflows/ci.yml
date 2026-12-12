@@ -1,6 +1,8 @@
 ---
 # Pull-request CI. Jobs run the Makefile targets where one exists, so
-# `make <target>` reproduces them locally. The main ruleset requires every job
+# `make <target>` reproduces them locally; image, e2e, chart-e2e,
+# dependency-review and CodeQL have none (see the Makefile header for what
+# `make check` covers). The main ruleset requires every job
 # by name: a new job must be added to the ruleset in the same change, or it
 # blocks nothing. No path filters: every job reports on every pull request.
 name: CI
@@ -28,6 +30,11 @@ env:
   TRIVY_VERSION: v0.77.0
   # renovate: datasource=github-releases depName=zizmorcore/zizmor
   ZIZMOR_VERSION: v1.33.1
+  # The BuildKit container the image jobs build with, by tag and digest (the
+  # setup-buildx action's default is the floating buildx-stable-1 tag).
+  # Keep in step with BUILDKIT_IMAGE in release.yml.
+  # renovate-buildkit: depName=moby/buildkit
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
   # The TLS proxy of the e2e job. Pinned by digest of the multi-arch index;
   # the renovate-docker manager in renovate.json bumps tag and digest together.
   # renovate-docker: depName=caddy
@@ -302,8 +309,11 @@ jobs:
           # Online audits (known-vulnerable actions, impostor commits) need a token.
           token: ${{ github.token }}
 
-  # Pull requests only: blocks new dependencies with known vulnerabilities or
-  # disallowed licenses. Skipped (counts as passed) on pushes to main.
+  # Pull requests only: blocks new dependencies with known vulnerabilities of
+  # high severity or worse. There is no licence gate: an allow-list would have to
+  # judge npm packages whose licence field is "SEE LICENSE IN ..." or missing
+  # (the e2e CLI's dependency tree) and would block automerged bumps on
+  # metadata, not on a real conflict. Skipped (counts as passed) on pushes to main.
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -336,6 +346,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -401,6 +413,8 @@ jobs:
         with:
           node-version: 26
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -631,6 +645,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

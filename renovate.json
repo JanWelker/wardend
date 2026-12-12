@@ -40,6 +40,21 @@
       "groupName": "go toolchain"
     },
     {
+      "description": "Runner images are moved by hand, never by a Renovate PR. `ubuntu-24.04` is part of two required check names (image (amd64, ubuntu-24.04, Linux-64bit) and the arm64 one), so a bump renames checks the ruleset waits for and the PR can never merge; the upstream-sync sandbox (bubblewrap apt pin, AppArmor sysctl, docker lockdown) depends on Ubuntu 24.04; and actionlint rejects labels it does not know yet. Move all runners in one deliberate change together with the ruleset and the sandbox self-test.",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The CloudNativePG version is pinned twice, in ci.yml (CNPG_VERSION) and as the default of scripts/chart/e2e.sh; one PR moves both. Each is paired with a manifest checksum that Renovate cannot compute: chart-e2e fails until CNPG_MANIFEST_SHA256 is updated in both places by hand.",
+      "matchDepNames": [
+        "cloudnative-pg/cloudnative-pg"
+      ],
+      "groupName": "cloudnative-pg operator",
+      "automerge": false
+    },
+    {
       "description": "Bitwarden CLI releases are date-versioned; the e2e job should follow them without waiting for a human.",
       "matchDepNames": [
         "@bitwarden/cli"
@@ -115,6 +130,28 @@
       ],
       "datasourceTemplate": "docker",
       "autoReplaceStringTemplate": "# renovate-docker: depName={{{depName}}}\n  CADDY_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
+    },
+    {
+      "description": "The tool pins that scripts/chart/e2e.sh defaults to when run by hand (make chart-e2e), written as VAR=\"${VAR:-value}\" under a `# renovate:` comment.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/chart/e2e\\.sh$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+extractVersion=(?<extractVersion>\\S+))?\\s*\\n\\s*[A-Z0-9_]+=\"\\$\\{[A-Z0-9_]+:-(?<currentValue>[^}\"\\s]+)\\}\""
+      ]
+    },
+    {
+      "description": "The BuildKit builder container of the image jobs, pinned by tag and digest in BUILDKIT_IMAGE under a `# renovate-buildkit:` comment (ci.yml and release.yml).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate-buildkit:\\s*depName=(?<depName>\\S+)\\s*\\n\\s*BUILDKIT_IMAGE:\\s*\\S+?:(?<currentValue>[^@\\s:]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "autoReplaceStringTemplate": "# renovate-buildkit: depName={{{depName}}}\n  BUILDKIT_IMAGE: {{{depName}}}:{{{newValue}}}@{{{newDigest}}}"
     },
     {
       "description": "Commits pinned by env in the workflows, under a `# renovate: datasource=git-refs` comment naming the tracked branch.",

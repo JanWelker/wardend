@@ -1,4 +1,14 @@
-# Every CI job runs one of these targets, so `make <target>` reproduces it.
+# Most CI jobs run one of these targets, so `make <target>` reproduces them:
+#   lint=fmt+vet, golangci-lint=lint, test, test-postgres=test (with
+#   WARDEND_TEST_DATABASE_URL), fuzz, govulncheck=vuln, modules=tidy,
+#   build, hadolint, actionlint, zizmor, chart.
+# No target of the same name (they need Docker, a cluster or GitHub): image
+# (`make docker` builds it, without the trivy scan), e2e, e2e-postgres
+# (.claude/skills/bw-e2e/scripts/run.sh is the local form), chart-e2e
+# (`make chart-e2e` needs docker and kind), dependency-review, CodeQL.
+# `make check` is the Go and workflow part of the gate: fmt vet tidy lint test
+# vuln. hadolint, actionlint, zizmor and chart need their tool on PATH and are
+# not part of it.
 SHELL := /usr/bin/env bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
@@ -18,6 +28,10 @@ GOVULNCHECK_VERSION ?= v1.11.0
 # renovate: datasource=github-releases depName=golangci/golangci-lint
 GOLANGCI_LINT_VERSION ?= v2.16.0
 FUZZTIME ?= 20s
+# -race needs cgo. CI (CI=true) always asks for it, so a runner without a C
+# compiler fails there instead of silently dropping the detector; elsewhere it
+# is used only when a compiler is found.
+RACE ?= $(if $(CI),-race,$(if $(shell command -v cc 2>/dev/null),-race))
 
 # The Helm chart and its tests. Tool versions are pinned in the CI workflow
 # (HELM_VERSION and friends); locally any recent helm 3 or 4 works, plus the
@@ -52,8 +66,9 @@ lint: ## golangci-lint
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 
 .PHONY: test
-test: ## Unit tests with race detector, shuffled, with coverage
-	go test -race -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
+test: ## Unit tests with race detector (when a C compiler exists), shuffled, with coverage
+	@[ -n "$(RACE)" ] || echo "no C compiler on PATH: running without -race (CI always uses it)"
+	go test $(RACE) -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out -covermode=atomic ./...
 	go tool cover -func=coverage.out | tail -n 1
 
 .PHONY: fuzz
@@ -80,6 +95,14 @@ tidy: ## Verify modules and fail when go mod tidy changes anything
 .PHONY: hadolint
 hadolint: ## Lint the Dockerfile
 	hadolint Dockerfile
+
+.PHONY: actionlint
+actionlint: ## Lint the workflows (needs actionlint, and shellcheck for run: steps, on PATH)
+	actionlint
+
+.PHONY: zizmor
+zizmor: ## Static analysis of the workflows (needs zizmor on PATH; online audits need GH_TOKEN)
+	zizmor .github/workflows
 
 .PHONY: chart
 chart: ## Lint, render, schema-check and unit-test the Helm chart
@@ -118,7 +141,7 @@ docker-multiarch: ## Build linux/amd64 and linux/arm64 without loading (smoke te
 	  --build-arg SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) .
 
 .PHONY: check
-check: fmt vet lint test vuln ## The PR gate without Docker
+check: fmt vet tidy lint test vuln ## The Go part of the PR gate, without Docker (not hadolint, actionlint, zizmor, chart)
 
 .PHONY: clean
 clean: ## Remove build output

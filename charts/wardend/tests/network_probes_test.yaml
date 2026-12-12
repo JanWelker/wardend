@@ -1,0 +1,107 @@
+suite: network and probes
+templates:
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+  - networkpolicy-cnpg.yaml
+tests:
+  - it: liveness avoids the database, readiness and startup use /alive
+    template: deployment.yaml
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /api/version}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /alive}
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.httpGet.path", value: /alive}
+  - it: the liveness path follows the path prefix of the domain
+    template: deployment.yaml
+    set:
+      domain: https://example.com/vault
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /vault/api/version}
+      - equal: {path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /vault/alive}
+  - it: the service renders no traffic policy by default
+    template: service.yaml
+    asserts:
+      - notExists: {path: spec.externalTrafficPolicy}
+      - notExists: {path: spec.loadBalancerSourceRanges}
+      - notExists: {path: spec.loadBalancerClass}
+      - notExists: {path: "spec.ports[0].nodePort"}
+  - it: a LoadBalancer service takes policy, ranges and class
+    template: service.yaml
+    set:
+      service.type: LoadBalancer
+      service.externalTrafficPolicy: Local
+      service.loadBalancerSourceRanges: [203.0.113.0/24]
+      service.loadBalancerClass: example.com/lb
+      service.nodePort: 30080
+    asserts:
+      - equal: {path: spec.externalTrafficPolicy, value: Local}
+      - equal: {path: spec.loadBalancerSourceRanges, value: [203.0.113.0/24]}
+      - equal: {path: spec.loadBalancerClass, value: example.com/lb}
+      - equal: {path: "spec.ports[0].nodePort", value: 30080}
+  - it: a traffic policy on a ClusterIP service is refused
+    template: service.yaml
+    set:
+      service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorPattern: needs service.type
+  - it: load balancer settings on a NodePort service are refused
+    template: service.yaml
+    set:
+      service.type: NodePort
+      service.loadBalancerClass: example.com/lb
+    asserts:
+      - failedTemplate:
+          errorPattern: needs service.type LoadBalancer
+  - it: Cilium admits named pods next to the entities
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.ingress.fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ingress-nginx
+    asserts:
+      - equal:
+          path: "spec.ingress[2].fromEndpoints[0].matchLabels"
+          value: {k8s:io.kubernetes.pod.namespace: ingress-nginx}
+      - equal: {path: "spec.ingress[2].toPorts[0].ports[0].port", value: "8080"}
+      - equal: {path: "spec.ingress[1].fromEntities", value: [ingress]}
+  - it: Cilium without fromEndpoints renders the default rules only
+    template: networkpolicy.yaml
+    set:
+      networkPolicy.type: cilium
+    asserts:
+      - lengthEqual: {path: spec.ingress, count: 3}
+  - it: extra ingress rules of the database policy are appended (kubernetes)
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      networkPolicy.type: kubernetes
+      postgres.cnpg.networkPolicy.extraIngress:
+        - from:
+            - namespaceSelector:
+                matchLabels: {kubernetes.io/metadata.name: other}
+          ports:
+            - {port: 5432, protocol: TCP}
+    asserts:
+      - lengthEqual: {path: spec.ingress, count: 3}
+      - equal: {path: "spec.ingress[2].from[0].namespaceSelector.matchLabels", value: {kubernetes.io/metadata.name: other}}
+  - it: extra ingress rules of the database policy are appended (cilium)
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      networkPolicy.type: cilium
+      postgres.cnpg.networkPolicy.extraIngress:
+        - fromEndpoints:
+            - matchLabels: {k8s:io.kubernetes.pod.namespace: other}
+          toPorts:
+            - ports: [{port: "5432", protocol: TCP}]
+    asserts:
+      - equal: {path: "spec.ingress[3].fromEndpoints[0].matchLabels", value: {k8s:io.kubernetes.pod.namespace: other}}
+  - it: the database policy has no extra rules by default
+    template: networkpolicy-cnpg.yaml
+    set:
+      postgres.cnpg.enabled: true
+      networkPolicy.type: kubernetes
+    asserts:
+      - lengthEqual: {path: spec.ingress, count: 2}

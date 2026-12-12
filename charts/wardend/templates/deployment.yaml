@@ -69,7 +69,7 @@ spec:
             {{- toYaml .Values.startupProbe | nindent 12 }}
           livenessProbe:
             httpGet:
-              path: {{ include "wardend.alivePath" . }}
+              path: {{ include "wardend.livenessPath" . }}
               port: http
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           readinessProbe:

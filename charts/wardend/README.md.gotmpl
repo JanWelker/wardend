@@ -357,8 +357,17 @@ timeout annotations). Set `config.WARDEND_TRUSTED_PROXIES` to the proxy's
 address range, or every client looks like the proxy to the rate limits.
 
 wardend exposes no metrics endpoint, so the chart has no ServiceMonitor.
-`/alive` is the only health endpoint; all three probes use it, below the path
-prefix of `domain` when it has one.
+`/alive` is the health endpoint and it pings the database. The startup and
+readiness probes use it, so a database outage takes the pod out of the Service.
+The liveness probe uses `/api/version` instead, which does not touch the
+database: restarting wardend cannot repair a database that is down, it only
+adds restarts. A hung process that still answers nothing is still restarted.
+All probes sit below the path prefix of `domain` when it has one.
+
+`service.externalTrafficPolicy: Local` (with `type: LoadBalancer` or
+`NodePort`) keeps the client address, which the per-IP rate limits need; the
+default `Cluster` policy shows every client as a node. `loadBalancerSourceRanges`,
+`loadBalancerClass` and `nodePort` are rendered only when set.
 
 ### Network policy
 
@@ -368,6 +377,44 @@ admits the node's kubelet probes). Ingress is limited to the HTTP port.
 Egress is restricted only with `networkPolicy.egress.enabled`; wardend calls
 out to the SMTP server, icon sites (unless `WARDEND_ICON_SERVICE=none`), the
 push relay, Have I Been Pwned, and Duo or Yubico when configured.
+
+Who may reach the HTTP port: with `kubernetes`, `networkPolicy.ingress.from`
+(empty admits every source). With `cilium`, the default admits only Cilium's own
+Gateway and Ingress proxy (`entities: [ingress]`). A Gateway or ingress
+controller that runs as ordinary pods (nginx, Traefik, Envoy Gateway) is not
+that proxy and gets timeouts; name its pods in `networkPolicy.ingress.fromEndpoints`
+(a `matchLabels` with the label `k8s:io.kubernetes.pod.namespace`), or, less
+tight, set `entities: [cluster]`.
+
+Egress with the `kubernetes` type cannot match names, so list address ranges,
+per feature. Ports default to `[443]`. The icon fetcher also dials port 80 for
+sites without https, and SMTP uses the port of `WARDEND_SMTP_PORT` (587 or 465
+usually). A blocked connection fails without a message in the pod log. An
+example: every public address (not the private ranges, which the server refuses
+anyway) on the ports of icons, push, HIBP and mail:
+
+```yaml
+networkPolicy:
+  type: kubernetes
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    enabled: true
+    cidrs:
+      - cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports: [80, 443, 587]   # 80: icons of http-only sites; 587: SMTP submission
+```
+
+Drop a port you do not need, or narrow the range to your mail provider with a
+second entry. The database pods of `postgres.cnpg` get their own policy; its
+ingress admits wardend, the cluster, the operator and Prometheus. For other
+peers (a replica cluster or an `externalClusters` source in another
+namespace) add rules to `postgres.cnpg.networkPolicy.extraIngress`, written in
+the syntax of the policy type.
 
 ### Pod security
 

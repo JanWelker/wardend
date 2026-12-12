@@ -71,6 +71,14 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | 
 {{- printf "%s/alive" (include "wardend.domainPath" .) -}}
 {{- end -}}
 
+{{/*
+Liveness path: a route that does not touch the database. /alive pings it, and a
+restart cannot repair a database outage, so only readiness and startup use /alive.
+*/}}
+{{- define "wardend.livenessPath" -}}
+{{- printf "%s/api/version" (include "wardend.domainPath" .) -}}
+{{- end -}}
+
 {{/* Route path: the given prefix, else the path of `domain`, else /. */}}
 {{- define "wardend.routePath" -}}
 {{- $p := .prefix | default (include "wardend.domainPath" .root) -}}

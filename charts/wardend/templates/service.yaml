@@ -10,9 +10,27 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.service.type }}
+  {{- $t := .Values.service.type }}
+  {{- with .Values.service.externalTrafficPolicy }}
+  {{- if not (has $t (list "NodePort" "LoadBalancer")) }}{{ fail "service.externalTrafficPolicy needs service.type NodePort or LoadBalancer" }}{{ end }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerClass }}
+  {{- if ne $t "LoadBalancer" }}{{ fail "service.loadBalancerClass needs service.type LoadBalancer" }}{{ end }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  {{- with .Values.service.loadBalancerSourceRanges }}
+  {{- if ne $t "LoadBalancer" }}{{ fail "service.loadBalancerSourceRanges needs service.type LoadBalancer" }}{{ end }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   ports:
     - name: http
       port: {{ .Values.service.port }}
+      {{- with .Values.service.nodePort }}
+      {{- if not (has $t (list "NodePort" "LoadBalancer")) }}{{ fail "service.nodePort needs service.type NodePort or LoadBalancer" }}{{ end }}
+      nodePort: {{ . }}
+      {{- end }}
       targetPort: http
       protocol: TCP
   selector:

@@ -5,12 +5,33 @@
 # A push to main releases when a commit since the latest tag changed a shipped
 # path; the first release (no tag yet) is cut by hand with workflow_dispatch
 # and dry-run unticked. Order of events: test, build by digest, scan, then
-# sign, attest, tag and release, last. Every publish step skips what already
-# exists, so re-running a failed run finishes the release.
+# sign, attest, tag and release (publish, behind the `release` environment's
+# approval), then push and sign the Helm chart (chart).
+#
+# Finishing a release that stopped half-way:
+# - "Re-run failed jobs" on the failed run is safe: it reuses the build of
+#   that run (same image digest, same archives). It replays the workflow file
+#   of that run, so it cannot pick up a fix to this file. The publish and
+#   chart steps skip a signature, image tag, release asset or chart that
+#   already exists; the two attestation steps do not check and attest again
+#   (a second attestation of the same digest is harmless).
+# - "Re-run all jobs" is not a way to finish a release: it plans again. Once
+#   the release tag exists the plan finds nothing to release and fails;
+#   before that it builds a new image, and publish refuses to move a version
+#   tag that already points at another digest.
+# - Dispatching this workflow on main with `recover` set to an existing
+#   release version runs the current file's chart steps for that release:
+#   nothing is built or tagged, the image digest is read from the published,
+#   signature-verified image of that version, and the chart is checked to pin
+#   that digest before it is signed. It passes the same approval, does
+#   nothing that already exists, and with dry-run ticked (the default) stops
+#   after packaging the chart.
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
-# main, nothing is pushed, tagged or released: the image is built and
-# discarded, and the scan, sign and publish steps are skipped.
+# main, nothing is pushed, signed, tagged or released: the image is built and
+# discarded, the chart is packaged, linted and rendered with a placeholder
+# digest when no image was pushed, and the scan, publish and chart jobs are
+# skipped.
 #
 # No long-lived secrets: the GITHUB_TOKEN and the OIDC token only.
 name: Release
@@ -24,6 +45,10 @@ name: Release
         description: Build, test and scan, but publish nothing (always on outside main)
         type: boolean
         default: true
+      recover:
+        description: Finish the chart of this existing release version (e.g. 0.1.0) instead of releasing; empty for a normal run
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -48,6 +73,9 @@ env:
   # The BuildKit container that builds the release image, by tag and digest.
   # renovate-buildkit: depName=moby/buildkit
   BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  # cosign errors worth another signing attempt: the transparency log or the
+  # network failing for a moment.
+  TRANSIENT: '\[5[0-9]{2}\]|status code:? 5[0-9]{2}|internal server error|bad gateway|service unavailable|gateway timeout|deadline exceeded|i/o timeout|handshake timeout|connection reset|connection refused|unexpected EOF|code = Unavailable'
 
 jobs:
   plan:
@@ -60,6 +88,9 @@ jobs:
       last: ${{ steps.next.outputs.last }}
       skip: ${{ steps.next.outputs.skip }}
       dry-run: ${{ steps.next.outputs.dry-run }}
+      recover: ${{ steps.next.outputs.recover }}
+      # The commit whose chart is packaged: this run's, or the recovered tag's.
+      ref: ${{ steps.next.outputs.ref }}
       source-date-epoch: ${{ steps.next.outputs.source-date-epoch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,59 +113,105 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           INPUT_DRY_RUN: ${{ inputs.dry-run }}
+          INPUT_RECOVER: ${{ inputs.recover }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           semver='^[0-9]+\.[0-9]+\.[0-9]+$'
           last="$(git tag --list --sort=-v:refname | grep -E "$semver" | head -n 1 || true)"
 
           # Whether a commit since the last tag touched a path that ends up in
-          # the image or the binaries. Docs, tests and workflows do not.
+          # the image or the binaries. Docs, tests, workflows, the test helper
+          # packages and the e2e command do not; the test job checks that the
+          # binary imports none of the packages left out here.
           shipped_changed() {
             local files
             files="$(git log --format= --name-only --no-renames "$1..HEAD" \
-              | grep -v -E '_test\.go$|/testdata/|\.md$' || true)"
+              | grep -v -E '_test\.go$|/testdata/|\.md$|^(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)/' || true)"
             grep -q -E '^(cmd/|internal/|Dockerfile$|\.dockerignore$|go\.mod$|go\.sum$|LICENSE$)' <<<"$files"
           }
 
+          # The next version per git-cliff. A git-cliff error fails the plan
+          # rather than turning a breaking change into a patch; only when no
+          # commit moves the version (none is conventional) is it a patch.
           bumped() {
             local b
-            b="$(git-cliff --bumped-version 2>/dev/null || true)"
+            b="$(git-cliff --bumped-version)" || return 1
             b="${b#v}"
-            if [[ "$b" =~ $semver ]] && [ "$b" != "$last" ]; then
-              echo "$b"
-            else
+            if [ "$b" = "$last" ]; then
               IFS=. read -r ma mi pa <<<"$last"
-              echo "${ma}.${mi}.$((pa + 1))"
+              b="${ma}.${mi}.$((pa + 1))"
             fi
+            if [[ ! "$b" =~ $semver ]]; then
+              echo "::error::git-cliff gave '${b}', not a version" >&2
+              return 1
+            fi
+            echo "$b"
           }
 
+          dry=false
+          if [ "$REF_NAME" != refs/heads/main ] || { [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_DRY_RUN" = true ]; }; then dry=true; fi
+
+          recover=false
+          ref="$GITHUB_SHA"
           version=skip
-          if [ -z "$last" ]; then
+          if [ -n "$INPUT_RECOVER" ]; then
+            # Recovery of an existing release: no build, no new tag. The
+            # signing identity is this file on main, so it runs from main only.
+            if [ "$REF_NAME" != refs/heads/main ]; then
+              echo "::error::recover runs from main only"
+              exit 1
+            fi
+            if [[ ! "$INPUT_RECOVER" =~ $semver ]]; then
+              echo "::error::recover: '${INPUT_RECOVER}' is not a version like 1.2.3"
+              exit 1
+            fi
+            if ! ref="$(git rev-parse -q --verify "refs/tags/${INPUT_RECOVER}^{commit}")"; then
+              echo "::error::recover: there is no tag ${INPUT_RECOVER}"
+              exit 1
+            fi
+            if [ "$(gh release view "$INPUT_RECOVER" --json isDraft --jq .isDraft || true)" != false ]; then
+              echo "::error::recover: there is no published release ${INPUT_RECOVER}"
+              exit 1
+            fi
+            recover=true
+            version="$INPUT_RECOVER"
+          elif [ -z "$last" ]; then
             # The first release is a deliberate act.
             if [ "$EVENT" = workflow_dispatch ]; then version="$(git-cliff --bumped-version | sed 's/^v//')"; fi
           elif shipped_changed "$last"; then
             version="$(bumped)"
           fi
 
-          dry=false
-          if [ "$REF_NAME" != refs/heads/main ] || { [ "$EVENT" = workflow_dispatch ] && [ "$INPUT_DRY_RUN" = true ]; }; then dry=true; fi
           skip=false
-          if [ "$version" = skip ]; then skip=true; fi
+          if [ "$version" = skip ]; then
+            skip=true
+            # "Re-run all jobs" plans again and, once the release of the
+            # first attempt is tagged, finds nothing: say so instead of
+            # ending green with nothing done.
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+              echo "::error::Nothing to release on attempt ${GITHUB_RUN_ATTEMPT}. To finish a release, use \"Re-run failed jobs\" or dispatch with recover (see the header of release.yml)."
+              exit 1
+            fi
+          fi
           {
             echo "version=${version}"
             echo "last=${last}"
             echo "skip=${skip}"
             echo "dry-run=${dry}"
+            echo "recover=${recover}"
+            echo "ref=${ref}"
             echo "source-date-epoch=$(git log -1 --format=%ct HEAD)"
           } | tee -a "$GITHUB_OUTPUT"
           {
-            echo "| Trigger | Version | Last release | Skip | Dry run |"
-            echo "| --- | --- | --- | --- | --- |"
-            echo "| ${EVENT} | ${version} | ${last:-none} | ${skip} | ${dry} |"
+            echo "| Trigger | Version | Last release | Skip | Dry run | Recover |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| ${EVENT} | ${version} | ${last:-none} | ${skip} | ${dry} | ${recover} |"
           } >> "$GITHUB_STEP_SUMMARY"
-      # The changelog part of the release notes. Written here, read-only, so
-      # that git-cliff never runs in the job that signs and publishes.
+      # The changelog part of the release notes (not needed in recovery).
+      # Written here, read-only, so git-cliff never runs in the job that
+      # signs and publishes.
       - name: Write the changelog
-        if: steps.next.outputs.skip != 'true'
+        if: steps.next.outputs.skip != 'true' && steps.next.outputs.recover != 'true'
         env:
           VERSION: ${{ steps.next.outputs.version }}
           LAST: ${{ steps.next.outputs.last }}
@@ -145,17 +222,18 @@ jobs:
             git-cliff --tag "$VERSION" --strip all "${GITHUB_SHA}" > changelog.md
           fi
           cat changelog.md
-      - if: steps.next.outputs.skip != 'true'
+      - if: steps.next.outputs.skip != 'true' && steps.next.outputs.recover != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: changelog
           path: changelog.md
           retention-days: 7
 
-  # The same gate as CI, on the exact commit that is about to ship.
+  # The same gate as CI, on the exact commit that is about to ship. Skipped in
+  # recovery, and with it every job that builds.
   test:
     needs: plan
-    if: needs.plan.outputs.skip != 'true'
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.recover != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -168,6 +246,14 @@ jobs:
           # Release builds never restore a shared cache: a cache entry can be
           # written by any workflow run on main, including the AI agent's job.
           cache: false
+      # The plan job does not count changes to these packages as shipped;
+      # that is only true while the binary does not import them.
+      - name: The binary imports no package the plan leaves out
+        run: |
+          if go list -deps ./cmd/wardend | grep -E '^github\.com/JanWelker/wardend/(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)(/|$)'; then
+            echo "::error::cmd/wardend imports a package that the plan job of release.yml does not count as shipped; remove it from the exclusion there"
+            exit 1
+          fi
       - run: make fmt vet lint test vuln
 
   # Static binaries, cross-compiled natively. Byte-reproducible: trimpath, no
@@ -393,9 +479,11 @@ jobs:
 
   # Everything that makes the release visible. The `release` environment is
   # the place for required reviewers: configure it in the repository settings
-  # to put a manual approval in front of this job.
+  # to put a manual approval in front of this job (it has one: a required
+  # reviewer, deployments from main only). It waits for chart-package, so a
+  # chart that does not package publishes nothing.
   publish:
-    needs: [plan, binaries, image, scan]
+    needs: [plan, binaries, image, scan, chart-package]
     if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -429,14 +517,22 @@ jobs:
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null 2>&1; then
             echo "skip: ${IMAGE}@${DIGEST} is signed"
           else
-            # The public transparency log answers 500 now and then; a short
-            # failure must not cost a whole release run.
+            # The public transparency log answers 5xx now and then; a short
+            # failure must not cost a whole release run. Anything else (a
+            # missing login, a denied push) fails the same way every time and
+            # stops at once. The same loop signs the chart in the chart job.
             for attempt in 1 2 3 4 5; do
-              if cosign sign --yes "${IMAGE}@${DIGEST}"; then exit 0; fi
-              echo "::warning::cosign sign failed (attempt ${attempt} of 5)"
+              if out="$(cosign sign --yes "${IMAGE}@${DIGEST}" 2>&1)"; then echo "$out"; exit 0; fi
+              echo "$out"
+              if grep -qiE '\b(401|403)\b|unauthori[sz]ed|denied|forbidden' <<<"$out" \
+                || ! grep -qiE "$TRANSIENT" <<<"$out"; then
+                echo "::error::cosign sign failed with an error that a retry does not fix"
+                exit 1
+              fi
+              if [ "$attempt" = 5 ]; then echo "::error::cosign sign failed 5 times"; exit 1; fi
+              echo "::warning::cosign sign failed transiently (attempt ${attempt} of 5)"
               sleep $((attempt * 20))
             done
-            exit 1
           fi
 
       # SLSA provenance of the image, stored in the registry next to it. An
@@ -458,12 +554,38 @@ jobs:
           subject-digest: ${{ needs.image.outputs.digest }}
           push-to-registry: true
 
+      # A re-run of an older failed run after a newer release must not hand
+      # `latest`, the floating image tags or GitHub's latest release back to
+      # the older version.
+      - id: order
+        name: Is this the newest version
+        run: |
+          newest="$({ git tag --list; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$newest" = "$VERSION" ]; then echo "newest=true"; else echo "newest=false"; fi | tee -a "$GITHUB_OUTPUT"
+
       # The tags were computed by the image job (metadata-action).
       - name: Tag the image
         env:
           TAGS_JSON: ${{ needs.image.outputs.tags-json }}
+          NEWEST: ${{ steps.order.outputs.newest }}
         run: |
+          # A published version tag is never moved: a re-run of all jobs
+          # builds a new digest, and that one is not this release.
+          if out="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' 2>&1)"; then
+            current="$(jq -r .digest <<<"$out")"
+            if [ "$current" != "$DIGEST" ]; then
+              echo "::error::${IMAGE}:${VERSION} already points at ${current}, not at this run's ${DIGEST}"
+              exit 1
+            fi
+          elif ! grep -q 'not found' <<<"$out"; then
+            echo "$out"
+            exit 1
+          fi
           mapfile -t tags < <(jq -r '.tags[]' <<<"$TAGS_JSON")
+          if [ "$NEWEST" != true ]; then
+            echo "${VERSION} is not the newest version: only its own tag is set"
+            tags=("${IMAGE}:${VERSION}")
+          fi
           args=()
           for t in "${tags[@]}"; do args+=(-t "$t"); done
           docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
@@ -532,13 +654,31 @@ jobs:
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
       # Last: the tag is created by the release, on the commit that was built.
+      # gh creates a release with assets as a draft and publishes it after the
+      # upload; a release an earlier attempt left behind gets the assets it
+      # lacks (an existing complete asset is never replaced) and is published.
       - name: Create the release
+        env:
+          NEWEST: ${{ steps.order.outputs.newest }}
         run: |
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "skip: release ${VERSION} exists"
+          if gh release view "$VERSION" --json isDraft,assets > release.json 2>/dev/null; then
+            missing=()
+            for f in dist/*; do
+              if ! jq -e --arg n "${f#dist/}" '.assets | any(.name == $n and .state == "uploaded")' release.json >/dev/null; then
+                missing+=("$f")
+              fi
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              gh release upload "$VERSION" "${missing[@]}" --clobber
+            else
+              echo "skip: release ${VERSION} has every asset"
+            fi
+            if [ "$(jq -r .isDraft release.json)" = true ]; then
+              gh release edit "$VERSION" --draft=false --latest="$NEWEST"
+            fi
           else
             gh release create "$VERSION" dist/* --title "$VERSION" \
-              --notes-file notes.md --target "$GITHUB_SHA" --latest
+              --notes-file notes.md --target "$GITHUB_SHA" --latest="$NEWEST"
           fi
 
       - name: Verify the published artifacts
@@ -553,18 +693,123 @@ jobs:
           (cd verify && sha256sum -c --strict SHA256SUMS)
           echo "verified: ${VERSION}"
 
-  # The Helm chart of this release, as a cosign-signed OCI artifact next to
-  # the image. It runs only after publish succeeded, so the image tag, the
-  # signature and the release exist first; a failure here leaves the image
-  # release intact, and re-running the workflow finishes the chart (every step
-  # skips what exists). The chart's version and appVersion are the release
-  # version; the packaged copy pins the image of this release by digest, so
-  # the digest, not a tag, decides what the chart runs. Chart-only changes do
-  # not release by themselves (charts/ is not a shipped path above): they go
-  # out with the next release.
+  # Recovery only (workflow_dispatch with `recover`): the release exists, so
+  # nothing is built. Behind the same approval as publish, this reads the
+  # digest of the published image of that version and refuses to go on unless
+  # that image is signed by this workflow and carries its attestation.
+  recover:
+    needs: plan
+    if: needs.plan.outputs.recover == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: read # read the image
+      attestations: read # gh attestation verify
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - id: image
+        name: Read and verify the published image of this version
+        run: |
+          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::no published image ${IMAGE}:${VERSION}"
+            exit 1
+          fi
+          cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${digest}" >/dev/null
+          gh attestation verify "oci://${IMAGE}@${digest}" --repo "$GITHUB_REPOSITORY"
+          echo "verified: ${IMAGE}:${VERSION} is ${digest}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+  # The Helm chart of this release, packaged without any write permission:
+  # version and appVersion are the release version, and the values pin the
+  # image of this release by digest, so the digest, not a tag, decides what
+  # the chart runs. It also runs on dry runs, with a placeholder digest when
+  # no image was pushed, so packaging, lint and rendering are exercised before
+  # a real release. In recovery it packages the chart of the release tag.
+  # Chart-only changes do not release by themselves (charts/ is not a shipped
+  # path above): they go out with the next release.
+  chart-package:
+    needs: [plan, image, recover]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && (needs.image.result == 'success' || needs.recover.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+      IMAGE_DIGEST: ${{ needs.image.outputs.digest || needs.recover.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - id: package
+        name: Package, lint and render the chart
+        run: |
+          digest="$IMAGE_DIGEST"
+          if [ -z "$digest" ] && [ "$DRY_RUN" = true ]; then
+            digest="sha256:$(printf '%064d' 0)"
+            echo "dry run without a pushed image: placeholder digest ${digest}"
+          fi
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::no image digest for the chart"
+            exit 1
+          fi
+          work="$RUNNER_TEMP/chart"
+          rm -rf "$work" && mkdir -p "$work" dist && cp -R charts/wardend "$work/"
+          DIGEST="$digest" yq -i '.image.digest = strenv(DIGEST)' "$work/wardend/values.yaml"
+          helm package "$work/wardend" --version "$VERSION" --app-version "$VERSION" -d dist
+          helm lint "dist/wardend-${VERSION}.tgz"
+          helm template wardend "dist/wardend-${VERSION}.tgz" > "$RUNNER_TEMP/rendered.yaml"
+          if ! grep -qF "${IMAGE}@${digest}" "$RUNNER_TEMP/rendered.yaml"; then
+            echo "::error::the rendered chart does not run ${IMAGE}@${digest}"
+            exit 1
+          fi
+          echo "packaged: wardend-${VERSION}.tgz, image ${IMAGE}@${digest}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/wardend-*.tgz
+          retention-days: 7
+
+  # Pushes and signs the packaged chart, as a cosign-signed OCI artifact next
+  # to the image. It runs only after publish (or the recover check)
+  # succeeded, so the image, its signature and the release exist first; a
+  # failure here leaves the image release intact. A chart version that is
+  # already in the registry is never pushed again: that copy is checked and
+  # signed. Either way the chart must pin this release's image before it is
+  # signed.
   chart:
-    needs: [plan, image, publish]
-    if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+    needs: [plan, publish, recover, chart-package]
+    if: >-
+      !cancelled() && needs.chart-package.result == 'success'
+      && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+      && (needs.publish.result == 'success' || needs.recover.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -573,11 +818,12 @@ jobs:
       id-token: write # keyless signing
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      DIGEST: ${{ needs.image.outputs.digest }}
+      DIGEST: ${{ needs.chart-package.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
+          name: chart
+          path: dist
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
@@ -591,7 +837,7 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Package, push and sign the chart
+      - name: Push and sign the chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
@@ -600,29 +846,47 @@ jobs:
           chart="${CHART_REGISTRY}/wardend"
           if helm pull "$chart" --version "$VERSION" -d "$RUNNER_TEMP/pulled" > pull.txt 2>&1; then
             echo "skip: ${chart} ${VERSION} exists"
+            pkg="$RUNNER_TEMP/pulled/wardend-${VERSION}.tgz"
             chart_digest="$(awk '/^Digest:/ {print $2}' pull.txt)"
-          else
-            work="$RUNNER_TEMP/chart"
-            rm -rf "$work" && mkdir -p "$work" && cp -R charts/wardend "$work/"
-            yq -i '.image.digest = strenv(DIGEST)' "$work/wardend/values.yaml"
-            helm package "$work/wardend" --version "$VERSION" --app-version "$VERSION" -d dist
-            helm push "dist/wardend-${VERSION}.tgz" "$CHART_REGISTRY" 2>&1 | tee push.txt
+          elif grep -q 'not found' pull.txt; then
+            pkg="dist/wardend-${VERSION}.tgz"
+            helm push "$pkg" "$CHART_REGISTRY" 2>&1 | tee push.txt
             chart_digest="$(awk '/^Digest:/ {print $2}' push.txt)"
+          else
+            # A push after any other failure could replace a published chart.
+            cat pull.txt
+            echo "::error::helm pull failed, and not because the chart is missing"
+            exit 1
           fi
           if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "no chart digest in the helm output" >&2
             exit 1
           fi
+          # Sign only a chart of this version that runs this release's image.
+          for check in "values.yaml .image.digest ${DIGEST}" "Chart.yaml .version ${VERSION}" "Chart.yaml .appVersion ${VERSION}"; do
+            read -r file path want <<<"$check"
+            got="$(tar -xzOf "$pkg" "wardend/${file}" | yq "$path")"
+            if [ "$got" != "$want" ]; then
+              echo "::error::${chart} ${VERSION}: ${path} in ${file} is '${got}', expected '${want}'; not signing"
+              exit 1
+            fi
+          done
           ref="${chart#oci://}@${chart_digest}"
           if cosign verify --certificate-identity "$CERT_IDENTITY" \
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$ref" >/dev/null 2>&1; then
             echo "skip: ${ref} is signed"
           else
-            # The public transparency log answers 500 now and then.
+            # Retries transient failures only, as "Sign the image" does.
             for attempt in 1 2 3 4 5; do
-              if cosign sign --yes "$ref"; then break; fi
-              echo "::warning::cosign sign failed (attempt ${attempt} of 5)"
-              if [ "$attempt" = 5 ]; then exit 1; fi
+              if out="$(cosign sign --yes "$ref" 2>&1)"; then echo "$out"; break; fi
+              echo "$out"
+              if grep -qiE '\b(401|403)\b|unauthori[sz]ed|denied|forbidden' <<<"$out" \
+                || ! grep -qiE "$TRANSIENT" <<<"$out"; then
+                echo "::error::cosign sign failed with an error that a retry does not fix"
+                exit 1
+              fi
+              if [ "$attempt" = 5 ]; then echo "::error::cosign sign failed 5 times"; exit 1; fi
+              echo "::warning::cosign sign failed transiently (attempt ${attempt} of 5)"
               sleep $((attempt * 20))
             done
           fi

@@ -6,9 +6,14 @@ panel. Every value is validated at startup; an invalid value, an out-of-range
 number or an unsafe combination makes the server refuse to start and print the
 reason.
 
-Variable names are not checked. A misspelled name (`WARDEND_SIGNUP_ALLOWED`, missing the S, or
-any `WARDEND_` name the server does not read) is ignored without a warning and the setting stays
-at its default. After a change, look for the setting's effect rather than relying on a clean start.
+An unknown variable name does not stop the server. A `WARDEND_` variable in the environment that
+nothing in the server read while it started (`WARDEND_SIGNUP_ALLOWED`, missing the S, is the usual
+case) only gets a warning in the log, one per name:
+`WARDEND_ variable has no effect: misspelled, or its feature is not configured`, with the name in
+`var` and never the value. The setting it was meant for stays at its default. A variable of a
+feature that is not turned on can be reported as well. After a change, read the start-up log for
+that warning; a start without it means every `WARDEND_` variable was read. Only names are checked:
+a wrong value of a name the server reads is still an error that stops it.
 
 This list is collected from the code (`internal/config/config.go` and the settings
 readers of the modules). Run `grep -rhoE 'WARDEND_[A-Z0-9_]+' internal cmd | sort -u`
@@ -156,7 +161,27 @@ Differences an operator notices on PostgreSQL:
 | `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |
 | `WARDEND_REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime (1h to 8760h). May not be shorter than the access token lifetime. |
 | `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `2160h` | Refresh token lifetime for mobile clients (1h to 8760h). |
-| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h; may not be shorter than the access token lifetime): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+
+### Key derivation and password hashing minimums
+
+The defaults meet the values ASVS 5.0 (Appendix C) names for password hashing and key derivation.
+Some minimums the server enforces are lower than those values, and two of them an operator can
+lower further. Sessions, tokens and what each lifetime does are in
+[security-model.md](security-model.md#sessions-and-token-lifetimes).
+
+| What | Default | Lowest the server accepts | ASVS 5.0 Appendix C |
+| --- | --- | --- | --- |
+| PBKDF2 iterations of a user's master key, chosen by the client (`WARDEND_CLIENT_KDF_ITERATIONS`) | 600000 | 100000, by lowering the setting: the value is also the floor for registration and KDF changes. A client may not choose more than 2000000, so keep the setting at or below that. | 600000 (PBKDF2-HMAC-SHA-256) |
+| Server-side PBKDF2 rounds over the client's hash (`WARDEND_PASSWORD_ITERATIONS`) | 600000 | 100000, by lowering the setting. A stored count is never lowered; a raised setting is applied to an account at its next login. | 600000 |
+| Argon2id of a user's master key, chosen by the client (not configurable) | none, the client chooses | 2 iterations, 15 MiB, parallelism 1. At most 10 iterations, 1024 MiB, parallelism 16. | 2 iterations need 19 MiB, 3 or more need 12 MiB, 1 iteration needs 46 MiB: 2 iterations at 15 MiB is below it |
+| Argon2id of the admin token (`WARDEND_ADMIN_TOKEN`; not configurable) | `wardend hash` writes 64 MiB, 3 iterations, parallelism 4 | 19 MiB, 1 iteration, parallelism 1; up to 1 GiB, 20 iterations and parallelism 255. Salt of 8 bytes, hash of 16 to 128 bytes. | 1 iteration needs 46 MiB: 1 iteration at 19 MiB is below it |
+| PBKDF2 of a Send password (not configurable) | 100000 | 100000 | 600000 |
+
+A lowered setting lowers the floor for new accounts and KDF changes only. Accounts whose stored
+settings are below the current floor stay as they are; the admin users page marks them. The server
+hashes the client's hash, not the password, so its own rounds add little against guessing the master
+password: that depends on the client's KDF settings and the password.
 
 ## Organizations
 

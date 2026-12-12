@@ -31,6 +31,26 @@ release and credited in the advisory, unless you prefer otherwise.
 
 Only the latest release gets fixes. Upgrade to the latest version to get one.
 
+## Vulnerable dependencies
+
+Dependencies, the base image and the Go toolchain are kept current by Renovate. A security update
+does not wait out the usual release age; a minor or patch update merges when the required checks
+pass, and a major one waits for review. `govulncheck` runs on pull requests that change Go code or
+dependencies and on every push to `main`, and the image scan (Trivy) fails a build on a fixable
+high or critical finding.
+
+The target, for a project with one maintainer and no service level:
+
+- A vulnerability in a dependency that wardend's code reaches (`govulncheck` reports a called
+  function), or a fixable high or critical finding in the image: the fix is released within 7 days
+  of the fixed version being published.
+- Any other advisory against a dependency: fixed within 30 days, or noted with the reason it does
+  not affect wardend.
+- When no fixed version exists yet, the dependency is tracked in an issue, or in a security
+  advisory when users must act, until it does.
+
+Only the latest release gets the fix, as under Supported versions.
+
 ## Verifying a release
 
 The container image and the Helm chart are signed with cosign by the release workflow. The

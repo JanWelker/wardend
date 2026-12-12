@@ -59,6 +59,6 @@ added. With the Helm chart, restore the volume and the database from the backup,
 
 When a release adds, renames or changes the default of a `WARDEND_*` variable, it is described in
 [configuration.md](configuration.md) and, if it can break an existing installation, in the release
-notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
-[configuration.md](configuration.md)), so after an upgrade compare your settings with the
-reference.
+notes. The server of release 0.1.0 does not report a misspelled or removed variable name; from
+0.1.1 on it logs a warning for each (see [configuration.md](configuration.md)). It still starts, so
+after an upgrade read the start-up log and compare your settings with the reference.

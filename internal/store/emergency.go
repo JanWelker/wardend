@@ -230,11 +230,6 @@ func (s *Store) ListEmergencyByGrantee(ctx context.Context, userID string) ([]*m
 	return collect(ctx, s, scanEmergency, `SELECT `+emergencyCols+` FROM emergency_access WHERE grantee_uuid=? ORDER BY created_at, uuid`, userID)
 }
 
-// ListEmergencyInvitedByEmail returns the rows in status invited (0) addressed to email.
-func (s *Store) ListEmergencyInvitedByEmail(ctx context.Context, email string) ([]*model.EmergencyAccess, error) {
-	return collect(ctx, s, scanEmergency, `SELECT `+emergencyCols+` FROM emergency_access WHERE email=? AND status=0`, NormalizeEmail(email))
-}
-
 // FindEmergencyForPair returns an existing grant of grantorID to the grantee,
 // matched by account id or by invited email.
 func (s *Store) FindEmergencyForPair(ctx context.Context, grantorID, granteeID, email string) (*model.EmergencyAccess, error) {

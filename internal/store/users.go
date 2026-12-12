@@ -196,18 +196,11 @@ func (s *Store) UpsertSignatureKeyPair(ctx context.Context, k *model.UserSignatu
 }
 
 // AddInvitation records an admin or organization invitation for email
-// (idempotent; it also marks an emergency-only row as such an invitation).
+// (idempotent; it also marks a row of origin 'emergency', written by older
+// versions for emergency access invitations, as such an invitation).
 func (s *Store) AddInvitation(ctx context.Context, email string) error {
 	_, err := s.exec(ctx, `INSERT INTO invitations (email, origin) VALUES (?, 'invite')
 		ON CONFLICT (email) DO UPDATE SET origin='invite'`, NormalizeEmail(email))
-	return err
-}
-
-// AddEmergencyInvitation records an emergency-access invitation for email
-// (idempotent; an existing row keeps its origin).
-func (s *Store) AddEmergencyInvitation(ctx context.Context, email string) error {
-	_, err := s.exec(ctx, `INSERT INTO invitations (email, origin) VALUES (?, 'emergency') ON CONFLICT DO NOTHING`,
-		NormalizeEmail(email))
 	return err
 }
 
@@ -219,7 +212,9 @@ func (s *Store) HasInvitation(ctx context.Context, email string) (bool, error) {
 }
 
 // HasAdminOrOrgInvitation reports whether email has an open admin or
-// organization invitation (not only an emergency-access one).
+// organization invitation. Rows of origin 'emergency' (written by older
+// versions for emergency access invitations) do not count: any user could
+// create one for any address.
 func (s *Store) HasAdminOrOrgInvitation(ctx context.Context, email string) (bool, error) {
 	var n int
 	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM invitations WHERE email=? AND origin='invite'`,

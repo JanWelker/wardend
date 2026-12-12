@@ -687,8 +687,10 @@ func TestEmergencyInvitationDoesNotOpenSSOSignups(t *testing.T) {
 		map[string]any{"email": "victim@example.com", "type": 0, "waitTimeDays": 1}, nil); st/100 != 2 {
 		t.Fatalf("emergency invite: %d", st)
 	}
-	if ok, err := s.Deps.Store.HasInvitation(context.Background(), "victim@example.com"); err != nil || !ok {
-		t.Fatalf("no invitation row: %v %v", ok, err)
+	// Older versions also wrote an invitation row of origin 'emergency' for
+	// it; such a row left in the database does not count either.
+	if _, err := s.Deps.Store.DB().Exec(`INSERT INTO invitations (email, origin) VALUES ('victim@example.com', 'emergency')`); err != nil {
+		t.Fatal(err)
 	}
 	s.Provider.SetUser(user("sub-v", "victim@example.com"))
 	victim := s.NewClient("victim@example.com")

@@ -138,10 +138,10 @@ Differences an operator notices on PostgreSQL:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WARDEND_SIGNUPS_ALLOWED` | `false` | Allow anyone to register. Off by default: create the first account with this on, then turn it off. Invitations and the domain list below still apply. |
+| `WARDEND_SIGNUPS_ALLOWED` | `false` | Allow anyone to register. Off by default: create the first account with this on, then turn it off. Admin and organization invitations and the domain list below still apply. An emergency-access invitation lets an address register only when it was mailed (the invite link, or the mailed verification with `WARDEND_SIGNUPS_VERIFY`); without mail it does not, since any user can send one. An address that already has an invited placeholder account (an organization invitation) registers only through its invitation link or a mailed verification; an account created by an SSO login gets its master password after the SSO login, never through registration. |
 | `WARDEND_SIGNUPS_VERIFY` | `false` | Require a verified email address before the account is created. Needs SMTP. |
 | `WARDEND_SIGNUPS_DOMAINS_ALLOWED` | empty | List of email domains. When set, only these domains may register, even if signups are open. |
-| `WARDEND_INVITATIONS_ALLOWED` | `true` | Allow organization invitations for addresses without an account. |
+| `WARDEND_INVITATIONS_ALLOWED` | `true` | Allow organization invitations for addresses without an account. When off, an emergency-access invitation of an address without an account is still recorded (the answer does not tell whether the address has an account), but no mail goes out and it does not let the address register. |
 | `WARDEND_INVITATION_ORG_NAME` | `wardend` | Organization name shown in invitation mails when none applies. |
 | `WARDEND_INVITATION_LIFETIME` | `120h` | How long an invitation token is valid (1h to 2160h). |
 | `WARDEND_EMAIL_CHANGE_ALLOWED` | `true` | Allow users to change their email address. |
@@ -239,7 +239,20 @@ register) and accept. Hand the link over yourself. Server admins find it in the 
 `GET /api/organizations/{orgId}/users/{memberId}/invite-link`, which returns a `loginUrl` for an
 address that has an account and a `signupUrl` for one that has not (the inviter is not told
 which applies). The link is valid for `WARDEND_INVITATION_LIFETIME` and works only for the
-invited account.
+invited account. An invited address without an account registers through the `signupUrl`:
+registering it any other way is refused while the invitation is pending, so nobody who merely
+knows the address can register it first. With mail enabled the link goes out by mail only and
+the invite-link routes (organizations and emergency access) answer 400: the mailed token proves
+control of the address, so the inviter must not hold it.
+
+Emergency access works without mail the same way: an invited contact stays Invited, also when
+the address has an account, until they open the invitation link, log in (or register) and
+accept. The grantor gets the link from `GET /api/emergency-access/{id}/invite-link` (`url`, valid
+for `WARDEND_INVITATION_LIFETIME`, one link whether or not the address has an account) and hands
+it over. Without mail an emergency-access invitation does not let the address register while
+signups are closed: any user can send one to any address. The invited person registers like
+anyone else (open signups, the domain list, or an admin or organization invitation) and then
+accepts with the link.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

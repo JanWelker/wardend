@@ -1,6 +1,7 @@
 package orgs_test
 
 import (
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -376,7 +377,7 @@ func TestAcceptChecksOnEveryPath(t *testing.T) {
 }
 
 // A user who registers with a pending invitation (mail off, signups closed:
-// the invitation row lets them register) is not accepted by registering;
+// the invitation link lets them register) is not accepted by registering;
 // they accept with the link like everyone else, so the accept-time checks
 // run.
 func TestRegistrationDoesNotAcceptInvitations(t *testing.T) {
@@ -387,7 +388,7 @@ func TestRegistrationDoesNotAcceptInvitations(t *testing.T) {
 		t.Fatalf("invite: %d", st)
 	}
 	nu := e.NewClient("new@example.com")
-	nu.MustRegister()
+	e.registerInvited(owner, o, nu, e.membership(o, nu.Email).ID)
 	nu.MustLogin()
 	m := e.membership(o, nu.Email)
 	if m.Status != model.MembershipInvited {
@@ -395,4 +396,43 @@ func TestRegistrationDoesNotAcceptInvitations(t *testing.T) {
 	}
 	e.accept(owner, o, nu, m.ID, nil)
 	e.confirm(owner, o, nu, m.ID)
+}
+
+// With mail enabled the invitation link travels by mail only: the inviter
+// gets 400 from the invite-link route, and no answer the inviter sees
+// carries the token (it proves control of the invited address).
+func TestInviteLinkOnlyByMailWhenMailEnabled(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com" })
+	owner := e.NewUser("owner@example.com")
+	e.NewUser("existing@example.com")
+	o := e.newOrg(owner)
+	for _, email := range []string{"existing@example.com", "new@example.com"} {
+		resp := owner.Do("POST", o.path("/users/invite"), inviteBody(email, model.MembershipUser))
+		inviteAnswer, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("invite %s: %d", email, resp.StatusCode)
+		}
+		m, ok := e.Mailer.Last("OrgInvite", email)
+		if !ok {
+			t.Fatalf("no invite mail to %s", email)
+		}
+		token := m.Args["token"].(string)
+		id := e.memberID(o, email)
+		answers := [][]byte{inviteAnswer}
+		for _, path := range []string{o.path("/users/" + id + "/invite-link"), o.path("/users"), o.path("/users/" + id)} {
+			resp := owner.Do("GET", path, nil)
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if strings.HasSuffix(path, "/invite-link") && resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("invite link with mail enabled: %d", resp.StatusCode)
+			}
+			answers = append(answers, b)
+		}
+		for _, b := range answers {
+			if strings.Contains(string(b), token) {
+				t.Fatalf("an answer to the inviter carries the invitation token: %s", b)
+			}
+		}
+	}
 }

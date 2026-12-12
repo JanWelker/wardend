@@ -132,6 +132,19 @@ func (e *env) inviteToken(inviter *testutil.Client, o *org, u *testutil.Client, 
 	return q.Get("token")
 }
 
+// registerInvited registers u, invited as member id and without an account,
+// the way the web vault does from the invitation link: with the invitation
+// token instead of an email verification token.
+func (e *env) registerInvited(inviter *testutil.Client, o *org, u *testutil.Client, id string) {
+	e.t.Helper()
+	body := u.RegisterBody("")
+	delete(body, "emailVerificationToken")
+	body["orgInviteToken"], body["organizationUserId"] = e.inviteToken(inviter, o, u, id), id
+	if st, msg := u.ErrorMessage("POST", "/identity/accounts/register/finish", body); st != http.StatusOK {
+		e.t.Fatalf("register %s through the invitation: %d %s", u.Email, st, msg)
+	}
+}
+
 // accept accepts member id as u with its invitation token; extra adds body
 // fields (resetPasswordKey).
 func (e *env) accept(inviter *testutil.Client, o *org, u *testutil.Client, id string, extra map[string]any) {

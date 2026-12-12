@@ -118,17 +118,18 @@ var errSSOOnlyRegistration = httpx.BadRequest("Registration not allowed or user 
 const registerTokenLifetime = 30 * time.Minute
 
 // signupAllowed reports whether email may register through the signup
-// rules. An admin invitation row counts only when withInvitation is set
-// (see invitationCounts); emailVerified is handed to the modules that let
-// invited addresses register (emergency access), which ask for the same
-// proof of the address.
+// rules. An admin or organization invitation row counts only when
+// withInvitation is set (see invitationCounts); a row left by an emergency
+// access invitation never does, since any user can send one to any address.
+// emailVerified is handed to the modules that let invited addresses register
+// (emergency access), which ask for the same proof of the address.
 func (h *handler) signupAllowed(ctx context.Context, email string, withInvitation, emailVerified bool) (bool, error) {
 	d := h.d
 	if d.Config.SignupAllowedFor(email) {
 		return true, nil
 	}
 	if withInvitation {
-		if ok, err := d.Store.HasInvitation(ctx, email); err != nil || ok {
+		if ok, err := d.Store.HasAdminOrOrgInvitation(ctx, email); err != nil || ok {
 			return ok, err
 		}
 	}
@@ -164,7 +165,7 @@ func (h *handler) checkInviteToken(ctx context.Context, email string, c *auth.In
 		if existing != nil && !existing.HasMasterPassword() {
 			return true, nil
 		}
-		return d.Store.HasInvitation(ctx, email)
+		return d.Store.HasAdminOrOrgInvitation(ctx, email)
 	}
 	if existing == nil || !crypto.IsUUID(c.OrgID) || !crypto.IsUUID(c.MemberID) {
 		return false, nil
@@ -179,22 +180,73 @@ func (h *handler) checkInviteToken(ctx context.Context, email string, c *auth.In
 	return m.Status == model.MembershipInvited && m.UserID == existing.ID && c.Subject == existing.ID, nil
 }
 
+// completable reports whether registration may complete the existing
+// account u, an invited placeholder without a password. Only one that never
+// got keys and is not (and was not) linked to an SSO identity qualifies: an
+// account created by an SSO login is finished through set-password, after
+// the provider login, and one with keys is somebody's account. The request
+// must also prove the address (an invite token or a mailed verification
+// token): otherwise whoever registers first, knowing only the invited
+// address, would own the account the invitation was meant for.
+func completable(ctx context.Context, st *store.Store, u *model.User, info app.RegistrationInfo) (bool, error) {
+	if u.HasMasterPassword() || u.PrivateKey != nil || u.AKey != "" || !info.EmailVerified {
+		return false, nil
+	}
+	if _, err := st.GetSSOIdentityByUser(ctx, u.ID); err == nil {
+		return false, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	if _, err := st.FormerSSOIdentity(ctx, u.ID); err == nil {
+		return false, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return false, err
+	}
+	return true, nil
+}
+
+// invitePermits reports whether the invite token the request carried lets
+// the address register regardless of the signup rules: an organization or
+// admin invitation token, or an emergency access invitation that was mailed
+// to the address. An emergency invitation link handed to the grantor (no
+// mail) proves nothing about who uses it, and any user may create one, so it
+// needs the signup rules like any other registration.
+func (h *handler) invitePermits(info app.RegistrationInfo) bool {
+	return info.OrgMemberID != "" || (info.EmergencyAccessID != "" && info.EmailVerified && h.d.Config.InvitationsAllowed)
+}
+
 // registrationPossible mirrors the checks of the registration transaction
-// without writing: false when email belongs to an account with a master
-// password, or when nothing (org or emergency invitation, admin invitation,
-// signup rules) lets it register.
+// without writing: false when email belongs to an account that registration
+// may not complete (see completable), or when nothing (org or emergency
+// invitation, admin invitation, signup rules) lets it register.
 func (h *handler) registrationPossible(ctx context.Context, email string, info app.RegistrationInfo) (bool, error) {
 	existing, err := h.d.Store.GetUserByEmail(ctx, email)
 	switch {
-	case err == nil && existing.HasMasterPassword():
-		return false, nil
-	case err != nil && !errors.Is(err, store.ErrNotFound):
+	case err == nil:
+		if ok, err := completable(ctx, h.d.Store, existing, info); err != nil || !ok {
+			return false, err
+		}
+	case !errors.Is(err, store.ErrNotFound):
 		return false, err
 	}
-	if info.OrgMemberID != "" || info.EmergencyAccessID != "" {
+	if h.invitePermits(info) {
 		return true, nil
 	}
 	return h.signupAllowed(ctx, email, h.invitationCounts(info.EmailVerified), info.EmailVerified)
+}
+
+// takeInvitation removes the invitation row of email and reports whether it
+// was an admin or organization invitation (rows written by emergency access
+// invitations before they stopped counting are removed but do not count).
+func (h *handler) takeInvitation(ctx context.Context, tx *store.Store, email string) (bool, error) {
+	counts, err := tx.HasAdminOrOrgInvitation(ctx, email)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.TakeInvitation(ctx, email); err != nil {
+		return false, err
+	}
+	return counts, nil
 }
 
 func (h *handler) sendVerificationEmail(w http.ResponseWriter, r *http.Request) error {
@@ -275,10 +327,17 @@ func (h *handler) verificationEmailClicked(w http.ResponseWriter, r *http.Reques
 		return expired
 	}
 	u, err := h.d.Store.GetUserByEmail(r.Context(), c.Subject)
-	if err == nil && (u.HasMasterPassword() || u.PrivateKey != nil) {
-		return expired
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	switch {
+	case err == nil:
+		// The same rule as the registration the link leads to.
+		ok, err := completable(r.Context(), h.d.Store, u, app.RegistrationInfo{EmailVerified: true})
+		if err != nil {
+			return httpx.Internal(err)
+		}
+		if !ok {
+			return expired
+		}
+	case !errors.Is(err, store.ErrNotFound):
 		return httpx.Internal(err) // not "the link is fine" on a database error
 	}
 	return httpx.NoContent(w)
@@ -431,7 +490,9 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 		} else if err != nil {
 			return httpx.Internal(err)
 		}
-		info.EmergencyAccessID, info.EmailVerified = c.EmergencyID, true
+		// A mailed token proves the address. One handed to the grantor
+		// (invite link without mail) does not: the grantor could use it.
+		info.EmergencyAccessID, info.EmailVerified = c.EmergencyID, !c.Handover
 	case legacy:
 		// Old clients register without a token; the email stays unverified.
 		name = req.Name
@@ -474,13 +535,16 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 		existing, err := tx.GetUserByEmail(ctx, email)
 		switch {
 		case err == nil:
-			// An invited placeholder user (no password yet) may complete
-			// registration; a real account may not be overwritten.
-			if existing.HasMasterPassword() {
+			// An invited placeholder user (no password, no keys, no SSO
+			// link) may complete registration with proof of the address;
+			// any other account may not be overwritten.
+			if ok, err := completable(ctx, tx, existing, info); err != nil {
+				return err
+			} else if !ok {
 				return notAllowed
 			}
-			if info.OrgMemberID == "" && info.EmergencyAccessID == "" {
-				taken, err := tx.TakeInvitation(ctx, email)
+			if !h.invitePermits(info) {
+				taken, err := h.takeInvitation(ctx, tx, email)
 				if err != nil {
 					return err
 				}
@@ -499,12 +563,12 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 		case errors.Is(err, store.ErrNotFound):
 			// The invitation check comes first: an admin may invite anyone,
 			// regardless of signup restrictions.
-			taken, err := tx.TakeInvitation(ctx, email)
+			taken, err := h.takeInvitation(ctx, tx, email)
 			if err != nil {
 				return err
 			}
 			info.InvitationTaken = taken
-			if (!taken || !h.invitationCounts(info.EmailVerified)) && info.EmergencyAccessID == "" && info.OrgMemberID == "" {
+			if (!taken || !h.invitationCounts(info.EmailVerified)) && !h.invitePermits(info) {
 				ok, err := h.signupAllowed(ctx, email, false, info.EmailVerified)
 				if err != nil {
 					return err

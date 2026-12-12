@@ -461,6 +461,10 @@ The defaults satisfy the `restricted` Pod Security Standard: uid and gid 65532,
 `runAsNonRoot`, read-only root filesystem (a small `emptyDir` at `/tmp`), all
 capabilities dropped, `RuntimeDefault` seccomp, no privilege escalation and no
 service account token. The data volume is made writable through `fsGroup`.
+When the kubelet changes the volume's ownership (always with
+`fsGroupChangePolicy: Always`, after a restore with `OnRootMismatch`), the key
+files become group-readable (`0660`); the server sets them back to `0600` at
+start and logs a warning.
 
 ## Tests
 

@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"crypto/rsa"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
@@ -29,6 +31,7 @@ import (
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/clock"
 	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/db"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/mail"
@@ -124,12 +127,22 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		s.Close()
 		return nil, err
 	}
-	key, err := auth.LoadOrCreateKey(cfg.DataDir)
+	st := store.New(sqlDB)
+	keyOpts := auth.KeyOptions{Log: log, BeforeCreate: func(file string) error {
+		// Recorded before the file exists: if the process stops between
+		// creating the key and endSessionsOfReplacedKeys, the next start
+		// still sees a key that differs from the recorded one.
+		return st.SetServerKeyID(ctx, serverKeyName[file], "", clk.Now())
+	}}
+	key, err := auth.LoadOrCreateKeyWith(cfg.DataDir, keyOpts)
 	if err != nil {
 		return fail(err)
 	}
-	codeKey, err := auth.LoadOrCreateCodeKey(cfg.DataDir)
+	codeKey, err := auth.LoadOrCreateCodeKeyWith(cfg.DataDir, keyOpts)
 	if err != nil {
+		return fail(err)
+	}
+	if err := endSessionsOfReplacedKeys(ctx, st, key, codeKey, clk.Now(), log); err != nil {
 		return fail(err)
 	}
 	s.files, err = storage.Open(cfg.DataDir)
@@ -146,7 +159,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	}
 	d := &app.Deps{
 		Config:     cfg,
-		Store:      store.New(sqlDB),
+		Store:      st,
 		Auth:       auth.New(key, cfg.DomainOrigin, clk),
 		CodeKey:    codeKey,
 		Log:        log,
@@ -209,6 +222,61 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		httpx.CORS(httpx.CORSOptions{DomainOrigin: cfg.DomainOrigin}),
 	)
 	return s, nil
+}
+
+// serverKeyName maps a key file to its row in server_keys.
+var serverKeyName = map[string]string{auth.KeyFile: store.ServerKeySigning, auth.CodeKeyFile: store.ServerKeyCode}
+
+// endSessionsOfReplacedKeys ends every session when the signing key or the
+// code key differs from the one the database recorded, and records the keys
+// in use. A new key means the old one was lost or removed on purpose, as
+// the response to a key that may have been read by someone else: sessions
+// from the time of the old key must not outlive it, and refresh tokens and
+// approved login-with-device requests do not depend on the key by
+// themselves. They end here, in the same transaction that records the new key, so either both happen or
+// neither does and the next start tries again. A database without recorded
+// keys (from before this check, or new) adopts the keys it finds.
+func endSessionsOfReplacedKeys(ctx context.Context, st *store.Store, key *rsa.PrivateKey, codeKey crypto.CodeKey, now time.Time, log *slog.Logger) error {
+	sigID, err := auth.SigningKeyID(key)
+	if err != nil {
+		return err
+	}
+	current := map[string]string{store.ServerKeySigning: sigID, store.ServerKeyCode: auth.CodeKeyID(codeKey)}
+	var replaced, users []string
+	err = st.Tx(ctx, func(tx *store.Store) error {
+		recorded, err := tx.ServerKeyIDs(ctx)
+		if err != nil {
+			return err
+		}
+		replaced = replaced[:0]
+		for _, file := range []string{auth.KeyFile, auth.CodeKeyFile} {
+			name := serverKeyName[file]
+			old, known := recorded[name]
+			if known && crypto.ConstantTimeEqual(old, current[name]) {
+				continue
+			}
+			if known {
+				replaced = append(replaced, file)
+			}
+			if err := tx.SetServerKeyID(ctx, name, current[name], now); err != nil {
+				return err
+			}
+		}
+		if len(replaced) == 0 {
+			return nil
+		}
+		users, err = tx.RevokeAllSessions(ctx, now)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("record the server keys: %w", err)
+	}
+	if len(users) > 0 {
+		log.Warn("new key in the data directory: every user was signed out (new security stamps; refresh tokens, "+
+			"login-with-device requests and remembered two-step login devices revoked); users log in again with their master password",
+			"keys", strings.Join(replaced, ","), "users", len(users))
+	}
+	return nil
 }
 
 // openDB opens PostgreSQL when WARDEND_DATABASE_URL is set and SQLite in the

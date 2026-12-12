@@ -73,8 +73,52 @@ Copy of `db.sqlite3` or the PostgreSQL database, with no key files:
 - The keys that sign access tokens (`rsa_key.pem`) and protect short codes (`code.key`) are
   deliberately outside the database. A database copy alone does not let them forge access
   tokens or reverse stored code hashes.
-- With **write** access to the database, treat it like a compromised server (next section): the
+- With **write** access to the database, treat it like a compromised server (see below): the
   session data lives in it. This is reasoning from the schema, not something that was tried.
+
+## If someone reads the data directory or a backup
+
+With SQLite the data directory holds the database next to `rsa_key.pem` and `code.key`, and a
+backup holds all of them. With PostgreSQL the same follows from a copy of the data directory
+together with one of the database. Besides everything in the previous section, whoever has the
+key and the database can, for as long as that key is in use, create access tokens and mailed
+links (account deletion links included) for every account, and with them open sessions that do
+not depend on the key. The vault stays encrypted: without a master password the items cannot be
+read.
+
+What to do:
+
+1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it. It creates new keys, sees
+   that they differ from the ones the database recorded, and signs every user out in one
+   transaction: a new security stamp for everyone, and every refresh token, login-with-device
+   request (pending or approved) and remembered two-step login device revoked. The log has one
+   warning, `new key in the data directory: every user was signed out`. Everything signed with
+   the old key stops working too: access tokens, invitation, verification and account deletion
+   links, download links and the admin session. Pending mailed codes stop working, and SSO users
+   log in again through the provider. If the process stops before that transaction, the next
+   start finishes it. The admin panel's **Sign out all users** (Users page) does the same to the
+   sessions without new keys; it is not enough after a key leak, because the old key could
+   still sign new tokens.
+2. Tell your users to log in again. Users without two-step login, and anyone with a weak master
+   password, should change their master password and turn on two-step login. Authenticator
+   secrets are stored in clear text in the database, so everyone who uses an authenticator app
+   should set it up again.
+3. Find out how the copy was made, and treat every backup that holds the old keys as the copy
+   itself: once the keys are replaced it can no longer sign tokens, but it still holds the
+   database.
+
+What it does not undo:
+
+- The copy. Whoever has it keeps the encrypted vaults and can go on guessing master passwords
+  offline (previous section); a correct guess for the old password decrypts the copy as it was,
+  whatever the user changes afterwards. A new master password stops such a guess from being
+  usable to log in.
+- What was done with forged access before the keys were replaced: changed or deleted items,
+  deleted accounts, and anything else those accounts could change without the master password.
+  Check the vaults and the organization event logs, and restore from a backup taken before the
+  leak if needed.
+- Emergency access recoveries in progress go back a step because the stamps changed; the
+  grantee starts again.
 
 ## If someone controls the server
 
@@ -117,9 +161,9 @@ and keep that machine's access small.
 
 | Asset | Why | If it leaks |
 | --- | --- | --- |
-| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes and provider tokens. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Delete the key files so that new ones are created at the next start (that invalidates access tokens signed with the old key, mailed links and pending codes), and find out how they leaked. |
-| Backups | A backup contains the database and the keys. | Same as the database and the keys together. Encrypt backups. |
-| The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
+| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes and provider tokens. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
+| Backups | A backup contains the database and the keys. | Same as the data directory: [next section](#if-someone-reads-the-data-directory-or-a-backup). Encrypt backups. |
+| The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user or of every user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |
 | The SSO provider and its client secret | The provider decides who can log in as whom: whoever controls it, or an account at it that is linked to a wardend user, can open that user's session. The vault stays encrypted with the master password, which the provider never sees. | Sessions for linked users; not vault contents. |
 | The reverse proxy and the TLS certificate | The proxy sees all traffic in clear text, including login hashes and tokens, and can serve changed web vault code. | As a compromised server. |

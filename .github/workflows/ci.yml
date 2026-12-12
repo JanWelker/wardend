@@ -99,13 +99,20 @@ env:
   # form of a local action, which the pinned actionlint rejects.
   # Go source anywhere (gofmt also walks .claude/), the embedded files under
   # cmd/ and internal/ (migrations, templates, static files, JSON), testdata,
-  # the module files, the Makefile and the linter config.
+  # the module files, the Makefile and the linter config. The module files
+  # are everything the go command reads to choose the code it compiles:
+  # go.mod (with its go and toolchain lines), go.sum, a workspace (go.work,
+  # go.work.sum: picked up by every build, the Dockerfile's included) and
+  # vendor/. Every list below that builds or tests carries them.
   PATHS_GO: |
     **/*.go
     cmd/**
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     Makefile
     .golangci.yml
   # The tests also open files outside the Go tree: docs/configuration.md
@@ -117,53 +124,86 @@ env:
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     Makefile
     .golangci.yml
     docs/configuration.md
     charts/wardend/templates/**
     .upstream/**
-  # The binary: test files and testdata are not compiled into it.
+  # The binary: test files and testdata are not compiled into it. Go files
+  # outside cmd/ and internal/ count too, since a package anywhere in the
+  # module can be imported. A new top-level package directory with embedded
+  # or other non-Go files is added here and to the image lists.
   PATHS_BUILD: |
+    **/*.go
     cmd/**
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     Makefile
     !**/*_test.go
     !**/testdata/**
-  # The image: what the Dockerfile copies and builds (.dockerignore keeps out
-  # docs, scripts, the Makefile and *.md); LICENSE is copied into it.
+  # The image: what the Dockerfile copies (`COPY . .`, everything that
+  # .dockerignore lets through) and builds; LICENSE is copied into it. The
+  # directories .dockerignore keeps out (and with them their Go files) are
+  # excluded: the build cannot read them.
   PATHS_IMAGE: |
+    **/*.go
     cmd/**
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     LICENSE
     Dockerfile
     .dockerignore
     !**/*_test.go
     !**/testdata/**
+    !.claude/**
+    !.github/**
+    !.upstream/**
+    !docs/**
+    !scripts/**
   # The image, cmd/wardend-e2e (under cmd/) and the pinned bw CLI.
   PATHS_E2E: |
+    **/*.go
     cmd/**
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     LICENSE
     Dockerfile
     .dockerignore
     .github/bw-cli/**
     !**/*_test.go
     !**/testdata/**
+    !.claude/**
+    !.upstream/**
+    !docs/**
+    !scripts/**
   PATHS_CHART: |
     charts/**
     Makefile
   # The chart, its install script and the image it installs.
   PATHS_CHART_E2E: |
+    **/*.go
     cmd/**
     internal/**
     go.mod
     go.sum
+    go.work
+    go.work.sum
+    vendor/**
     LICENSE
     Dockerfile
     .dockerignore
@@ -171,6 +211,10 @@ env:
     scripts/chart/**
     !**/*_test.go
     !**/testdata/**
+    !.claude/**
+    !.upstream/**
+    !docs/**
+    !scripts/upstream/**
   PATHS_HADOLINT: |
     Dockerfile
     Makefile

@@ -49,6 +49,11 @@ migrated refuses to start and names the schema version it found; it does not tou
 To go back, stop the server and restore the backup you made before the upgrade (database and data
 directory together), then start the older version.
 
+This includes `helm rollback` and pinning an older image tag after a failed upgrade: neither
+changes the database, so the older server starts on the newer schema without a message and
+ignores what a newer release added. With the Helm chart, restore the volume and the database
+from the backup, then run `helm upgrade --version <older version>`.
+
 ## Settings that changed
 
 When a release adds, renames or changes the default of a `WARDEND_*` variable, it is described in

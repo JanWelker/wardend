@@ -179,31 +179,25 @@ func TestInvitations(t *testing.T) {
 	}
 }
 
-// An emergency-access invitation counts for registration but not as an
-// admin or organization invitation; an admin invitation of the same address
-// upgrades the row, and an emergency one never downgrades it.
+// A row of origin 'emergency' (older versions wrote one for an emergency
+// access invitation without mail) is not an admin or organization
+// invitation; an admin invitation of the same address upgrades it.
 func TestInvitationOrigin(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	if err := s.AddEmergencyInvitation(ctx, "E@example.com"); err != nil {
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO invitations (email, origin) VALUES ('e@example.com', 'emergency')`); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := s.HasInvitation(ctx, "e@example.com"); !ok {
-		t.Fatal("emergency invitation missing")
+		t.Fatal("row missing")
 	}
-	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); ok {
-		t.Fatal("emergency invitation counted as an admin or organization one")
+	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "E@example.com"); ok {
+		t.Fatal("emergency row counted as an admin or organization invitation")
 	}
 	if err := s.AddInvitation(ctx, "e@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); !ok {
-		t.Fatal("admin invitation not recorded over the emergency one")
-	}
-	if err := s.AddEmergencyInvitation(ctx, "e@example.com"); err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := s.HasAdminOrOrgInvitation(ctx, "e@example.com"); !ok {
-		t.Fatal("an emergency invitation downgraded the admin one")
+		t.Fatal("admin invitation not recorded over the emergency row")
 	}
 }

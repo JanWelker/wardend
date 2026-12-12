@@ -19,7 +19,9 @@ import (
 // a signed invitation token, sent by the invited user's own client. With mail
 // the token travels in the invitation mail, as upstream. Without mail it
 // cannot be delivered, so the link is handed to whoever invites (this route,
-// or the server admin page) to pass on out of band. vaultwarden instead
+// or the server admin page) to pass on out of band. With mail the token in
+// the mailed link proves control of the address (registration treats it as
+// a verified address), so this route does not hand it to the inviter then. vaultwarden instead
 // accepts existing accounts on the inviter's word when mail is off, which let
 // any user put an organization, its policies and later its items into a
 // stranger's account; see docs/differences.md.
@@ -49,9 +51,12 @@ func boolString(b bool) string {
 // inviter whether the address has an account; upstream never tells them
 // that before the invitation is accepted. The link only works for the
 // invited person: accepting needs their login and the token is bound to
-// their account.
+// their account. With mail enabled the link travels by mail only (400).
 func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	if h.d.Config.MailEnabled() {
+		return httpx.BadRequest("Invitation links are sent by mail; reinvite the member to send a new one.")
+	}
 	m, err := h.member(r, r.PathValue("memberId"))
 	if err != nil {
 		return err

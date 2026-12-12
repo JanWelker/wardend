@@ -12,8 +12,10 @@ What is published, and how each part is checked:
 | Helm chart | yes (not for 0.1.0, see below) | no | `cosign verify` |
 | Binary archives, SBOM, `SHA256SUMS` | no | yes | `gh attestation verify`, `sha256sum -c` |
 
-The signatures are keyless: they prove that the artifact was built by that workflow on the
-`main` branch of `JanWelker/wardend`. They do not prove that the code is free of bugs, and
+The signatures are keyless: with the options below, both checks prove that the artifact was
+built by that workflow on the `main` branch of `JanWelker/wardend`. Without
+`--signer-workflow` and `--source-ref`, `gh attestation verify` accepts an attestation made by
+any workflow of the repository, on any branch. They do not prove that the code is free of bugs, and
 the project has had no independent audit (see [SECURITY.md](../SECURITY.md)).
 
 ## Container image
@@ -24,10 +26,14 @@ The release notes of each release give the image digest.
 cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
   --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
+gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend \
+  --signer-workflow JanWelker/wardend/.github/workflows/release.yml \
+  --source-ref refs/heads/main
 ```
 
-The second command checks the build provenance attestation.
+The second command checks the build provenance attestation. To also check the commit the
+release was built from, add `--source-digest <commit>`, the commit of the release's tag
+(`git rev-parse <version>^{commit}` in a clone).
 
 ## Binaries, SBOM and checksums
 
@@ -35,7 +41,9 @@ The archives, the SPDX SBOM (`wardend_<version>_sbom.spdx.json`) and `SHA256SUMS
 with cosign. They carry build provenance attestations:
 
 ```sh
-gh attestation verify wardend_<version>_linux_amd64.tar.gz --repo JanWelker/wardend
+gh attestation verify wardend_<version>_linux_amd64.tar.gz --repo JanWelker/wardend \
+  --signer-workflow JanWelker/wardend/.github/workflows/release.yml \
+  --source-ref refs/heads/main
 sha256sum -c --strict SHA256SUMS
 ```
 

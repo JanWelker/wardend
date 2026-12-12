@@ -102,7 +102,8 @@ need Docker; CI runs them for you.
 
 Every push to `main` can create a release, so the commit type matters. A release is cut when a
 commit since the last tag changed a file that ends up in the image or binaries (`cmd/`,
-`internal/`, the `Dockerfile`, `go.mod`, `go.sum`, `LICENSE`; test files, Markdown files and test
+`internal/`, other Go files the image build can see, the `Dockerfile`, `.dockerignore`, `go.mod`,
+`go.sum`, `go.work`, `go.work.sum`, `vendor/`, `LICENSE`; test files, Markdown files and test
 helper packages do not count). The next version comes from the commit types since the last tag:
 
 | Commit | Effect below 1.0 |

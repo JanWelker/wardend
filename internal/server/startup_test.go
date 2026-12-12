@@ -89,14 +89,39 @@ func TestNewRefusesUnusableDataDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.Close()
-	if err := os.Chmod(filepath.Join(data, auth.KeyFile), 0o644); err != nil {
+	// A world-readable key file of the server's own user is tightened to
+	// 0600 (auth.readKeyFile) and the server starts.
+	keyPath := filepath.Join(data, auth.KeyFile)
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := New(context.Background(), loadCfg(t, map[string]string{
+		"WARDEND_DOMAIN": "http://localhost:8000", "WARDEND_DATA_DIR": data,
+	}), Options{})
+	if err != nil {
+		t.Fatalf("world-readable signing key of the server's own user: %v", err)
+	}
+	second.Close()
+	if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("signing key mode not tightened: %v %v", st.Mode(), err)
+	}
+	// One it may not change is refused, naming the file: here a symbolic
+	// link to a world-readable key.
+	elsewhere := filepath.Join(t.TempDir(), auth.KeyFile)
+	if err := os.Rename(keyPath, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(elsewhere, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, keyPath); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := New(context.Background(), loadCfg(t, map[string]string{
 		"WARDEND_DOMAIN": "http://localhost:8000", "WARDEND_DATA_DIR": data,
 	}), Options{}); err == nil {
 		s.Close()
-		t.Fatal("world-readable signing key accepted")
+		t.Fatal("symbolic link to a world-readable signing key accepted")
 	} else if !strings.Contains(err.Error(), auth.KeyFile) {
 		t.Fatalf("error does not name the key file: %v", err)
 	}

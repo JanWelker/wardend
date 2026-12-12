@@ -191,6 +191,34 @@ func (h *handler) deauth(w http.ResponseWriter, r *http.Request, s *session) err
 	return h.result(w, s, http.StatusOK, "Deauthorized", "All sessions of "+u.Email+" were signed out.", usersBack)
 }
 
+func (h *handler) confirmSignOutAll(w http.ResponseWriter, _ *http.Request, s *session) error {
+	return h.render(w, http.StatusOK, "confirm.html", confirmPage{
+		common: h.common(s, "Sign out all users", ""),
+		Message: "End every session of every user? Each user gets a new security stamp, as with Deauthorize: " +
+			"access and refresh tokens, login-with-device requests and remembered two-step login devices stop working, " +
+			"and everyone logs in again with their master password. Vault data is not changed.",
+		Action: h.base + "/users/sign-out-all", Back: h.base + usersBack, Button: "Yes, sign out all users",
+	})
+}
+
+// signOutAll is Deauthorize for every user at once (Store.RevokeAllSessions,
+// the same revocation as accounts.SaveWithNewStamp), for an operator who
+// suspects that sessions were obtained with a copy of the data directory or
+// a backup. Tokens that are not bound to a security stamp end only with a
+// new signing key (see docs/security-model.md).
+func (h *handler) signOutAll(w http.ResponseWriter, r *http.Request, s *session) error {
+	ctx := r.Context()
+	ids, err := h.d.Store.RevokeAllSessions(ctx, h.d.Now())
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	for _, id := range ids {
+		h.d.Notifier.Logout(ctx, id, "")
+	}
+	h.audit(r, "sign_out_all", fmt.Sprintf("%d users", len(ids)))
+	return h.result(w, s, http.StatusOK, "Signed out", fmt.Sprintf("All sessions of %d users were ended.", len(ids)), usersBack)
+}
+
 // unlinkSSO removes a user's SSO identity link (as vaultwarden's admin
 // panel). The identity's next login is treated as a first one. Unlike
 // vaultwarden, every session of the user ends at once (new security stamp,
@@ -297,6 +325,7 @@ func (h *handler) deleteUser(w http.ResponseWriter, r *http.Request, s *session)
 type confirmPage struct {
 	common
 	Message, Action, Back string
+	Button                string // label of the confirming button; "Yes, delete" when empty
 }
 
 func (h *handler) confirm(w http.ResponseWriter, s *session, title, msg, action, back string) error {

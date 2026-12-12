@@ -12,9 +12,12 @@
 # - "Re-run failed jobs" on the failed run is safe: it reuses the build of
 #   that run (same image digest, same archives). It replays the workflow file
 #   of that run, so it cannot pick up a fix to this file. The publish and
-#   chart steps skip a signature, image tag, release asset or chart that
-#   already exists; the two attestation steps do not check and attest again
-#   (a second attestation of the same digest is harmless).
+#   chart steps skip a signature or image tag that already exists, finish a
+#   draft release whose assets are the files of this run, byte for byte, and
+#   sign a chart already in the registry only if it holds the same files as
+#   the chart of this run; anything else in their way stops them. The two
+#   attestation steps do not check and attest again (a second attestation of
+#   the same digest is harmless).
 # - "Re-run all jobs" is not a way to finish a release: it plans again. Once
 #   the release tag exists the plan finds nothing to release and fails;
 #   before that it builds a new image, and publish refuses to move a version
@@ -22,10 +25,10 @@
 # - Dispatching this workflow on main with `recover` set to an existing
 #   release version runs the current file's chart steps for that release:
 #   nothing is built or tagged, the image digest is read from the published,
-#   signature-verified image of that version, and the chart is checked to pin
-#   that digest before it is signed. It passes the same approval, does
-#   nothing that already exists, and with dry-run ticked (the default) stops
-#   after packaging the chart.
+#   signature-verified image of that version (the tag must be on main), and
+#   the chart is checked to pin that digest before it is signed. It passes
+#   the same approval, does nothing that already exists, and with dry-run
+#   ticked (the default) stops after packaging the chart.
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
 # main, nothing is pushed, signed, tagged or released: the image is built and
@@ -61,6 +64,9 @@ env:
   IMAGE: ghcr.io/janwelker/wardend
   CERT_IDENTITY: https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main
   CERT_OIDC_ISSUER: https://token.actions.githubusercontent.com
+  # The workflow whose build provenance attestations count (gh attestation
+  # verify --signer-workflow), together with --source-ref refs/heads/main.
+  SIGNER_WORKFLOW: JanWelker/wardend/.github/workflows/release.yml
   # renovate: datasource=github-releases depName=sigstore/cosign
   COSIGN_VERSION: v3.1.6
   # renovate: datasource=github-releases depName=aquasecurity/trivy
@@ -120,14 +126,20 @@ jobs:
           last="$(git tag --list --sort=-v:refname | grep -E "$semver" | head -n 1 || true)"
 
           # Whether a commit since the last tag touched a path that ends up in
-          # the image or the binaries. Docs, tests, workflows, the test helper
-          # packages and the e2e command do not; the test job checks that the
-          # binary imports none of the packages left out here.
+          # the image or the binaries: the Go sources, the module and
+          # workspace files the go command reads (go.work and go.work.sum
+          # change the build as much as go.mod does), vendor/, and the image
+          # build files. Docs, tests, workflows, the test helper packages and
+          # the e2e command do not; the test job checks that the binary
+          # imports none of the packages left out here. Go files in
+          # directories the image build does not see (.dockerignore) cannot
+          # be compiled into a release.
           shipped_changed() {
             local files
             files="$(git log --format= --name-only --no-renames "$1..HEAD" \
-              | grep -v -E '_test\.go$|/testdata/|\.md$|^(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)/' || true)"
-            grep -q -E '^(cmd/|internal/|Dockerfile$|\.dockerignore$|go\.mod$|go\.sum$|LICENSE$)' <<<"$files"
+              | grep -v -E '_test\.go$|/testdata/|\.md$|^(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)/' \
+              | grep -v -E '^(\.github|\.claude|\.upstream|scripts|docs)/' || true)"
+            grep -q -E '^(cmd/|internal/|vendor/)|\.go$|^(Dockerfile|\.dockerignore|go\.mod|go\.sum|go\.work|go\.work\.sum|LICENSE)$' <<<"$files"
           }
 
           # The next version per git-cliff. A git-cliff error fails the plan
@@ -167,6 +179,12 @@ jobs:
             fi
             if ! ref="$(git rev-parse -q --verify "refs/tags/${INPUT_RECOVER}^{commit}")"; then
               echo "::error::recover: there is no tag ${INPUT_RECOVER}"
+              exit 1
+            fi
+            # The chart is packaged from the tag's commit: only a commit of
+            # main's history is a release source.
+            if ! git merge-base --is-ancestor "$ref" "$GITHUB_SHA"; then
+              echo "::error::recover: tag ${INPUT_RECOVER} points at ${ref}, which is not on main"
               exit 1
             fi
             if [ "$(gh release view "$INPUT_RECOVER" --json isDraft --jq .isDraft || true)" != false ]; then
@@ -579,7 +597,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No setup-buildx here or in recover: `docker buildx imagetools` only
+      # talks to the registry and needs no builder, so these jobs, which can
+      # sign, start no BuildKit container.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -725,49 +745,145 @@ jobs:
             echo "cosign verify ${IMAGE}@${DIGEST} \\"
             echo "  --certificate-identity ${CERT_IDENTITY} \\"
             echo "  --certificate-oidc-issuer ${CERT_OIDC_ISSUER}"
-            echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GITHUB_REPOSITORY}"
+            echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GITHUB_REPOSITORY} \\"
+            echo "  --signer-workflow ${SIGNER_WORKFLOW} --source-ref refs/heads/main"
             echo '```'
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
-      # Last: the tag is created by the release, on the commit that was built.
-      # gh creates a release with assets as a draft and publishes it after the
-      # upload; a release an earlier attempt left behind gets the assets it
-      # lacks (an existing complete asset is never replaced) and is published.
+      # Last: the tag is created when the release is published, on the
+      # commit that was built. The release is created as a draft, checked,
+      # and published only after the check. A release of this version that
+      # already exists (an earlier attempt of this run stopped half-way) is
+      # finished only if it can be nothing but this run's: created by a
+      # GitHub Actions token, aimed at this commit (its tag, if one exists,
+      # points there), and every asset it holds is one of the files built
+      # here, byte for byte. Anything else stops the job before an upload or a publish;
+      # such a release is for a person to look at, not for this job to adopt.
       - name: Create the release
         env:
           NEWEST: ${{ steps.order.outputs.newest }}
         run: |
-          if gh release view "$VERSION" --json isDraft,assets > release.json 2>/dev/null; then
+          set -o pipefail
+          # "commit <sha>" for an existing tag of this version, empty for
+          # none. Release tags are lightweight; any other kind is refused.
+          tag_object() {
+            gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${VERSION}" \
+              --jq ".[] | select(.ref == \"refs/tags/${VERSION}\") | .object | \"\(.type) \(.sha)\""
+          }
+          check_tag() {
+            local t
+            t="$(tag_object)" || { echo "::error::cannot read the tag ${VERSION}"; exit 1; }
+            if [ -n "$t" ] && [ "$t" != "commit ${GITHUB_SHA}" ]; then
+              echo "::error::tag ${VERSION} exists and is not the commit ${GITHUB_SHA}: ${t}"
+              exit 1
+            fi
+          }
+          # Reads the release into release.json and stops unless it is this
+          # run's. With `complete`, every built file must also be there,
+          # fully uploaded; without, a file not yet (fully) uploaded is
+          # allowed and is uploaded next.
+          check_release() {
+            local mode="$1" name state url n
+            gh release view "$VERSION" --json isDraft,author,targetCommitish,assets > release.json
+            if [ "$(jq -r .author.login release.json)" != 'github-actions[bot]' ]; then
+              echo "::error::release ${VERSION} was not created by GitHub Actions"
+              exit 1
+            fi
+            check_tag
+            if [ -z "$(tag_object)" ] && [ "$(jq -r .targetCommitish release.json)" != "$GITHUB_SHA" ]; then
+              echo "::error::release ${VERSION} does not target the commit ${GITHUB_SHA}"
+              exit 1
+            fi
+            rm -rf "$RUNNER_TEMP/assets" && mkdir -p "$RUNNER_TEMP/assets"
+            while IFS=$'\t' read -r name state url; do
+              if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [ ! -f "dist/${name}" ]; then
+                echo "::error::release ${VERSION} has an asset that this run did not build"
+                exit 1
+              fi
+              # An upload that did not finish holds nothing to compare; it
+              # is replaced by the upload below.
+              if [ "$state" != uploaded ]; then
+                if [ "$mode" = complete ]; then
+                  echo "::error::release ${VERSION}: ${name} is not fully uploaded (${state})"
+                  exit 1
+                fi
+                continue
+              fi
+              gh api -H 'Accept: application/octet-stream' \
+                "repos/${GITHUB_REPOSITORY}/releases/assets/${url##*/}" > "$RUNNER_TEMP/assets/${name}"
+              if ! cmp -s "dist/${name}" "$RUNNER_TEMP/assets/${name}"; then
+                echo "::error::release ${VERSION}: ${name} differs from the file built in this run"
+                exit 1
+              fi
+              echo "same as built: ${name}"
+            done < <(jq -r '.assets[] | [.name, .state, .apiUrl] | @tsv' release.json)
+            if [ "$mode" = complete ]; then
+              n="$(jq '[.assets[] | select(.state == "uploaded")] | length' release.json)"
+              if [ "$n" != "$(find dist -maxdepth 1 -type f | wc -l)" ]; then
+                echo "::error::release ${VERSION} lacks a file built in this run"
+                exit 1
+              fi
+            fi
+          }
+
+          check_tag
+          if out="$(gh release view "$VERSION" --json isDraft 2>&1)"; then
+            echo "release ${VERSION} exists (an earlier attempt): checking it"
+            check_release partial
             missing=()
             for f in dist/*; do
-              if ! jq -e --arg n "${f#dist/}" '.assets | any(.name == $n and .state == "uploaded")' release.json >/dev/null; then
-                missing+=("$f")
-              fi
+              if [ ! -f "$RUNNER_TEMP/assets/${f#dist/}" ]; then missing+=("$f"); fi
             done
             if [ "${#missing[@]}" -gt 0 ]; then
               gh release upload "$VERSION" "${missing[@]}" --clobber
-            else
-              echo "skip: release ${VERSION} has every asset"
             fi
-            if [ "$(jq -r .isDraft release.json)" = true ]; then
-              gh release edit "$VERSION" --draft=false --latest="$NEWEST"
-            fi
+          elif grep -q 'release not found' <<<"$out"; then
+            gh release create "$VERSION" dist/* --draft --title "$VERSION" \
+              --notes-file notes.md --target "$GITHUB_SHA"
           else
-            gh release create "$VERSION" dist/* --title "$VERSION" \
-              --notes-file notes.md --target "$GITHUB_SHA" --latest="$NEWEST"
+            echo "$out"
+            exit 1
           fi
 
+          check_release complete
+          if [ "$(jq -r .isDraft release.json)" = true ]; then
+            # One update: title, notes and target are this run's, whatever
+            # the draft held, and publishing creates the tag on this commit.
+            gh release edit "$VERSION" --title "$VERSION" --notes-file notes.md \
+              --target "$GITHUB_SHA" --prerelease=false --draft=false --latest="$NEWEST"
+          else
+            # Published by an earlier attempt; releases are immutable once
+            # published, so there is nothing left to change.
+            echo "skip: release ${VERSION} is published"
+          fi
+
+      # Checks what was published against what was built here, not against
+      # the release's own SHA256SUMS.
       - name: Verify the published artifacts
         run: |
+          attest=(--repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW"
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners)
           cosign verify --certificate-identity "$CERT_IDENTITY" \
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null
-          gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" "${attest[@]}"
+          tag="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${VERSION}" \
+            --jq ".[] | select(.ref == \"refs/tags/${VERSION}\") | .object | \"\(.type) \(.sha)\"")"
+          if [ "$tag" != "commit ${GITHUB_SHA}" ]; then
+            echo "::error::tag ${VERSION} is '${tag}', not the commit ${GITHUB_SHA}"
+            exit 1
+          fi
+          if [ "$(gh release view "$VERSION" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::release ${VERSION} is not published"
+            exit 1
+          fi
           gh release download "$VERSION" -D verify --clobber
-          for f in verify/*.tar.gz verify/*.spdx.json verify/SHA256SUMS; do
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+          diff <(ls dist) <(ls verify)
+          for f in dist/*; do
+            cmp "$f" "verify/${f#dist/}"
+            gh attestation verify "verify/${f#dist/}" "${attest[@]}"
           done
-          (cd verify && sha256sum -c --strict SHA256SUMS)
+          (cd verify && sha256sum -c --strict ../dist/SHA256SUMS)
           echo "verified: ${VERSION}"
 
   # Recovery only (workflow_dispatch with `recover`): the release exists, so
@@ -788,9 +904,10 @@ jobs:
       digest: ${{ steps.image.outputs.digest }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_COMMIT: ${{ needs.plan.outputs.ref }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No setup-buildx: imagetools needs no builder container (see publish).
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -809,7 +926,10 @@ jobs:
           fi
           cosign verify --certificate-identity "$CERT_IDENTITY" \
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${digest}" >/dev/null
-          gh attestation verify "oci://${IMAGE}@${digest}" --repo "$GITHUB_REPOSITORY"
+          # Attested by this workflow on main, from the commit of the tag.
+          gh attestation verify "oci://${IMAGE}@${digest}" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
+            --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
           echo "verified: ${IMAGE}:${VERSION} is ${digest}"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
@@ -878,9 +998,9 @@ jobs:
   # to the image. It runs only after publish (or the recover check)
   # succeeded, so the image, its signature and the release exist first; a
   # failure here leaves the image release intact. A chart version that is
-  # already in the registry is never pushed again: that copy is checked and
-  # signed. Either way the chart must pin this release's image before it is
-  # signed.
+  # already in the registry is never pushed again: that copy is signed only
+  # if it holds exactly the files of the chart packaged in this run. Either
+  # way the chart must pin this release's image before it is signed.
   chart:
     needs: [plan, publish, recover, chart-package]
     if: >-
@@ -940,6 +1060,27 @@ jobs:
           if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "no chart digest in the helm output" >&2
             exit 1
+          fi
+          # A chart that was already in the registry (pushed by an earlier
+          # attempt, or the release being recovered) is signed only if every
+          # file in it is the same as in the chart packaged in this run. The
+          # archives themselves are not compared: helm package stores the
+          # files' modification times, so the same chart packaged again from
+          # the same commit is the same files in different archive bytes.
+          if [ "$pkg" != "dist/wardend-${VERSION}.tgz" ]; then
+            if tar -tvzf "$pkg" | grep -v '^[-d]'; then
+              echo "::error::${chart} ${VERSION} holds an entry that is not a file or directory; not signing"
+              exit 1
+            fi
+            cmp_dir="$RUNNER_TEMP/compare"
+            rm -rf "$cmp_dir" && mkdir -p "$cmp_dir/packaged" "$cmp_dir/registry"
+            tar -xzf "dist/wardend-${VERSION}.tgz" -C "$cmp_dir/packaged"
+            tar -xzf "$pkg" -C "$cmp_dir/registry"
+            if ! diff -r "$cmp_dir/packaged" "$cmp_dir/registry"; then
+              echo "::error::${chart} ${VERSION} in the registry is not the chart packaged in this run; not signing"
+              exit 1
+            fi
+            echo "same files as the chart packaged in this run: ${chart} ${VERSION}"
           fi
           # Sign only a chart of this version that runs this release's image.
           for check in "values.yaml .image.digest ${DIGEST}" "Chart.yaml .version ${VERSION}" "Chart.yaml .appVersion ${VERSION}"; do

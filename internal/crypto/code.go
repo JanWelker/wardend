@@ -32,6 +32,7 @@ const (
 	PurposeEmailChange     = "email-change"
 	PurposeAuthRequestCode = "auth-request-access-code"
 	PurposeRefreshRotation = "refresh-rotation"
+	PurposeKeyID           = "key-id" // auth.CodeKeyID: tells a replaced code key from the one in use
 )
 
 // CodeKey is the server-side secret for HashCode. It is loaded from (or

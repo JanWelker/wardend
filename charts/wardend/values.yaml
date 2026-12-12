@@ -114,7 +114,9 @@ sso:
     cidrs: []
 
 # -- Extra environment variables for the container (a list of `name`/`value`
-# or `valueFrom` entries). Prefer `config` and `secrets`.
+# or `valueFrom` entries). Prefer `config` and `secrets`. Names the chart owns
+# fail the render, and so does a literal `value` for a secret setting: it would
+# land in the pod spec and the Helm release.
 extraEnv: []
 # -- Extra `envFrom` sources (ConfigMaps or Secrets) for the container.
 extraEnvFrom: []
@@ -126,7 +128,8 @@ extraVolumeMounts: []
 persistence:
   # -- Keep `/data` on a PersistentVolumeClaim. With `false` it is an
   # `emptyDir` and the vault is lost when the pod restarts: SQLite tests only;
-  # the render fails together with `postgres.external` or `postgres.cnpg`.
+  # the render fails together with any PostgreSQL setup (`postgres.external`,
+  # `postgres.cnpg`, `secrets.keys.databaseUrl`).
   enabled: true
   # -- Use this existing PersistentVolumeClaim; the chart then creates none.
   existingClaim: ""

@@ -190,6 +190,8 @@ func (h *handler) routeTable() []routeDef {
 		{method: "GET", path: "/admin/users", fn: h.usersJSON},
 		{method: "GET", path: "/admin/users/overview", fn: h.usersPage},
 		{method: "POST", path: "/admin/invite", fn: h.invite},
+		{method: "GET", path: "/admin/users/sign-out-all", fn: h.confirmSignOutAll},
+		{method: "POST", path: "/admin/users/sign-out-all", fn: h.signOutAll},
 		{method: "POST", path: "/admin/users/{id}/deauth", fn: h.deauth},
 		{method: "POST", path: "/admin/users/{id}/disable", fn: h.disable},
 		{method: "POST", path: "/admin/users/{id}/enable", fn: h.enable},

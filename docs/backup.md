@@ -18,8 +18,8 @@ These are the entries a first start creates, with what losing each one costs.
 | Entry | What it is | If you lose it |
 | --- | --- | --- |
 | `db.sqlite3` (with `-wal` and `-shm` while the server runs) | The SQLite database. Not used with PostgreSQL. | Everything in it: accounts, vault items, organizations, settings. This is the vault. |
-| `rsa_key.pem` | Key that signs access tokens and the links the server mails or hands out (invitations, verification, downloads, "remember this device", admin session). Mode `0600`; the server refuses to start with a file group- or world-readable. | A new key is created at the next start. Access tokens, invitation and verification links, download links and remembered devices stop working. Refresh tokens are stored in the database and are not signed with this key, so clients normally get new access tokens by themselves, but do not count on it. |
-| `code.key` | Secret that protects short codes (mailed e-mail codes, Send codes) and encrypts the tokens the identity provider gave for SSO sessions. Mode `0600`. | A new one is created at the next start. Pending codes stop working, and SSO sessions can no longer check the provider: those users log in again through the provider. |
+| `rsa_key.pem` | Key that signs access tokens and the links the server mails or hands out (invitations, verification, account deletion, downloads, admin session). Mode `0600`: the server sets a group- or world-readable file of its own back to `0600` with a warning, and refuses to start when it cannot. | A new key is created at the next start, and every user is signed out: all sessions, links signed with the old key and remembered two-step login devices end, and everyone logs in again with their master password. |
+| `code.key` | Secret that protects short codes (mailed e-mail codes, Send codes) and encrypts the tokens the identity provider gave for SSO sessions. Mode `0600`, handled like `rsa_key.pem`. | A new one is created at the next start, and every user is signed out as for `rsa_key.pem`. Pending codes stop working; SSO users log in again through the provider. |
 | `attachments/` | Encrypted attachment files, by item. | The files. The items stay, their attachments cannot be downloaded. |
 | `sends/` | Encrypted file Send files. | The same for file Sends. |
 | `icon_cache/` | Site icons fetched by the server. | Nothing: they are fetched again. |
@@ -29,7 +29,9 @@ These are the entries a first start creates, with what losing each one costs.
 
 The private keys (`rsa_key.pem`, `code.key`) are secrets. Whoever can read them can forge tokens
 for every user or read stored provider tokens, so the backup is as sensitive as the server.
-Encrypt it and keep it away from the server. The vault items themselves are encrypted by the
+Encrypt it and keep it away from the server. If a backup or the data directory leaks, replace the
+keys as [security-model.md](security-model.md#if-someone-reads-the-data-directory-or-a-backup)
+describes. The vault items themselves are encrypted by the
 users' keys and are not readable from a backup without the users' master passwords, but a copy of
 the database still shows e-mail addresses, organization structure and other metadata.
 
@@ -42,10 +44,17 @@ file that is missing recent writes or is inconsistent. Use one of these instead.
 
 ```sh
 docker stop wardend
-docker run --rm -v wardend-data:/data:ro -v "$PWD":/backup alpine \
-  tar czf /backup/wardend-$(date +%Y%m%d).tar.gz -C /data .
+umask 077
+docker run --rm -v wardend-data:/data:ro alpine tar cz -C /data . \
+  | age -r age1yourpublickey... > wardend-$(date +%Y%m%d).tar.gz.age
 docker start wardend
 ```
+
+The archive holds the signing keys and the database, so it is written encrypted (here with
+[age](https://age-encryption.org/); `gpg --encrypt` or `openssl enc` work as well) and with mode
+`0600`: `umask 077` makes the file private, and the archive never touches the disk unencrypted.
+Without an encryption step, run `chmod 600` on the file at once and encrypt it before it leaves
+the host.
 
 (Checked against the `Dockerfile`'s `VOLUME /data`; not run, there is no container runtime on the
 machine where this page was written.)
@@ -55,7 +64,9 @@ copy the files:
 
 - In the admin panel, **Diagnostics**, the database backup button writes a consistent copy into
   `backups/` of the data directory (it uses SQLite's `VACUUM INTO`). The admin panel exists only
-  when `WARDEND_ADMIN_TOKEN` is set ([README](../README.md#admin-token)).
+  when `WARDEND_ADMIN_TOKEN` is set ([README](../README.md#admin-token)). This copy lives on
+  the same volume as the database: it is a consistent starting point, not an off-volume backup,
+  and it is lost with the volume. Copy it out (and encrypt it) as below.
 - Or, with the `sqlite3` command line tool on the host: `sqlite3 /path/to/db.sqlite3 ".backup '/backup/db.sqlite3'"`.
 
 Copy the database copy first, then `rsa_key.pem`, `code.key`, `attachments/` and `sends/`. With
@@ -68,8 +79,17 @@ Back up the database with `pg_dump` (or your operator's backups), and the data d
 above. Take both at about the same time.
 
 ```sh
-pg_dump --format=custom --file=wardend-$(date +%Y%m%d).dump "$DATABASE_URL"
+umask 077
+PGPASSFILE=$HOME/.pgpass pg_dump --format=custom \
+  "postgresql://wardend@db.example.com/wardend?sslmode=verify-full" \
+  | age -r age1yourpublickey... > wardend-$(date +%Y%m%d).dump.age
 ```
+
+Do not put the password in the connection URL: it is visible to every user of the host in the
+process list. Keep it in a password file (`~/.pgpass`, mode `0600`, one line
+`db.example.com:5432:wardend:wardend:the-password`) or in `PGPASSWORD` read from a file, and name
+only the host, user and database on the command line. The dump holds the whole database, so it is
+encrypted and private like the data directory archive.
 
 `pg_dump` and `pg_restore` of your PostgreSQL version are needed. The command was not run. The
 admin panel's backup button does not work with PostgreSQL; it says so and points to `pg_dump`. The

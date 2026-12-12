@@ -16,8 +16,7 @@ import (
 	"github.com/JanWelker/wardend/internal/testutil"
 )
 
-// invited creates an Invited row directly (with mail off the API links existing
-// users at once) and returns its id.
+// invited creates an Invited row directly and returns its id.
 func invited(t testing.TB, srv *testutil.Server, grantor *testutil.Client, email string, typ, days int) string {
 	t.Helper()
 	now := srv.Clock.Now()
@@ -38,6 +37,27 @@ func inviteToken(t testing.TB, srv *testutil.Server, grantor *testutil.Client, i
 		t.Fatal(err)
 	}
 	return tok
+}
+
+// inviteLink returns the accept link the grantor fetches for invitation id
+// when mail is off, and the token in it.
+func inviteLink(t testing.TB, grantor *testutil.Client, id string) (link map[string]any, token string) {
+	t.Helper()
+	if st := grantor.GetJSON("/api/emergency-access/"+id+"/invite-link", &link); st != http.StatusOK {
+		t.Fatalf("invite link: %d %v", st, link)
+	}
+	u, err := url.Parse(link["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(u.EscapedFragment(), "/accept-emergency/?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("id") != id || q.Get("token") == "" {
+		t.Fatalf("invite link: %v", link)
+	}
+	return link, q.Get("token")
 }
 
 type fixture struct {
@@ -368,53 +388,183 @@ func TestInviteTokenWrongEmail(t *testing.T) {
 	if st := f.alice.PostJSON("/api/emergency-access/invite", map[string]any{"email": "bob@example.com", "type": 0, "waitTimeDays": 1}, nil); st != 400 {
 		t.Fatalf("duplicate invite: %d", st)
 	}
-	if st := f.p(f.alice, "reinvite"); st != 204 && st != 200 {
-		t.Fatalf("reinvite: %d", st)
+	// Reinvite with mail off sends nothing and links nobody: the grant
+	// stays Invited until bob accepts with the link.
+	for range 2 {
+		if st := f.p(f.alice, "reinvite"); st != 204 && st != 200 {
+			t.Fatalf("reinvite: %d", st)
+		}
 	}
-	// Reinvite with mail off links an existing user; a second reinvite is then refused.
-	if st := f.p(f.alice, "reinvite"); st != 400 {
-		t.Fatalf("reinvite after accept: %d", st)
+	var g struct{ Status int }
+	f.alice.MustGetJSON("/api/emergency-access/"+f.id, &g)
+	if g.Status != 0 {
+		t.Fatalf("status after reinvite: %d", g.Status)
 	}
 }
 
-func TestRegistrationThroughInviteWithSignupsClosed(t *testing.T) {
-	srv := testutil.NewServer(t, func(c *config.Config) { c.SignupsAllowed = false })
-	alice := srv.NewClient("alice@example.com")
-	// Alice needs an account: register while open via direct config flip is not
-	// possible, so insert through the registration path of an allowed config.
-	srv.Config.SignupsAllowed = true
-	alice.MustRegister()
-	alice.MustLogin()
+// With mail off an emergency invitation does not open a closed server, not
+// even with the invite link: any user may invite any address, and the
+// grantor holds the link. The invited person registers like anyone else
+// (here once signups open) and accepts with the link.
+func TestInviteWithoutMailDoesNotOpenRegistration(t *testing.T) {
+	srv := testutil.NewServer(t)
+	alice := srv.NewUser("alice@example.com")
 	srv.Config.SignupsAllowed = false
+	if st := alice.PostJSON("/api/emergency-access/invite", map[string]any{"email": "dave@example.com", "type": 0, "waitTimeDays": 1}, nil); st/100 != 2 {
+		t.Fatalf("invite: %d", st)
+	}
+	var l struct{ Data []struct{ ID string } }
+	alice.MustGetJSON("/api/emergency-access/trusted", &l)
+	id := l.Data[0].ID
+	_, tok := inviteLink(t, alice, id)
 
 	dave := srv.NewClient("dave@example.com")
-	if st, _ := dave.Register(); st == 200 {
-		t.Fatal("dave registered with signups closed")
+	if st, _ := dave.Register(); st != http.StatusBadRequest {
+		t.Fatalf("registration of the invited address: %d", st)
 	}
-	// Row only (no invitations-table entry): the OnRegistrationAllowed hook alone must open signup.
-	invited(t, srv, alice, "dave@example.com", 0, 1)
-	if st, err := dave.Register(); err != nil {
-		t.Fatalf("dave register with invite: %d %v", st, err)
+	legacy := dave.RegisterBody("")
+	delete(legacy, "emailVerificationToken")
+	if st := dave.PostJSON("/identity/accounts/register", legacy, nil); st != http.StatusBadRequest {
+		t.Fatalf("legacy registration of the invited address: %d", st)
+	}
+	withLink := dave.RegisterBody("")
+	delete(withLink, "emailVerificationToken")
+	withLink["acceptEmergencyAccessId"], withLink["acceptEmergencyAccessInviteToken"] = id, tok
+	if st := dave.PostJSON("/identity/accounts/register/finish", withLink, nil); st != http.StatusBadRequest {
+		t.Fatalf("registration with the handed-over link: %d", st)
+	}
+
+	// Signups open: the link registers dave and accepts this grant.
+	srv.Config.SignupsAllowed = true
+	if st := dave.PostJSON("/identity/accounts/register/finish", withLink, nil); st != http.StatusOK {
+		t.Fatalf("registration with the link, signups open: %d", st)
 	}
 	dave.MustLogin()
-	// The registration verified the email, so the invite is linked (accepted).
-	var l struct{ Data []struct{ Status int } }
-	dave.MustGetJSON("/api/emergency-access/granted", &l)
-	if len(l.Data) != 1 || l.Data[0].Status != 1 {
-		t.Fatalf("granted: %+v", l)
+	var g struct {
+		Data []struct {
+			ID     string
+			Status int
+		}
+	}
+	dave.MustGetJSON("/api/emergency-access/granted", &g)
+	if len(g.Data) != 1 || g.Data[0].ID != id || g.Data[0].Status != 1 {
+		t.Fatalf("granted: %+v", g)
 	}
 }
 
-func TestNoMailAutoAccept(t *testing.T) {
+// Registering without the link accepts nothing: other grants to the address
+// stay Invited until the person accepts them.
+func TestRegistrationAcceptsNoInvitation(t *testing.T) {
+	for _, mail := range []bool{false, true} {
+		srv := testutil.NewServer(t, func(c *config.Config) {
+			if mail {
+				c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com"
+			}
+		})
+		alice := srv.NewUser("alice@example.com")
+		srv.Config.SignupsVerify = mail
+		id := invited(t, srv, alice, "dave@example.com", 0, 1)
+		dave := srv.NewClient("dave@example.com")
+		if mail {
+			if st := dave.PostJSON("/identity/accounts/register/send-verification-email", map[string]any{"email": dave.Email}, nil); st != http.StatusNoContent {
+				t.Fatalf("send-verification-email: %d", st)
+			}
+			m, ok := srv.Mailer.Last("RegisterVerifyEmail", dave.Email)
+			if !ok {
+				t.Fatal("no verification mail")
+			}
+			if st := dave.PostJSON("/identity/accounts/register/finish", dave.RegisterBody(m.Args["token"].(string)), nil); st != http.StatusOK {
+				t.Fatalf("register: %d", st)
+			}
+		} else {
+			dave.MustRegister()
+		}
+		dave.MustLogin()
+		var g struct{ Data []any }
+		dave.MustGetJSON("/api/emergency-access/granted", &g)
+		if len(g.Data) != 0 {
+			t.Fatalf("mail %v: registration accepted a grant: %+v", mail, g.Data)
+		}
+		var e struct{ Status int }
+		alice.MustGetJSON("/api/emergency-access/"+id, &e)
+		if e.Status != 0 {
+			t.Fatalf("mail %v: status after registration: %d", mail, e.Status)
+		}
+	}
+}
+
+// With mail off an invitation of an existing account stays Invited and the
+// grantor learns nothing about the account (status, name, id), exactly as
+// for an address without one. The grantee accepts with the link the grantor
+// hands over; nobody else can use it.
+func TestInviteWithoutMailWaitsForAcceptance(t *testing.T) {
 	srv := testutil.NewServer(t)
-	alice, bob := srv.NewUser("alice@example.com"), srv.NewUser("bob@example.com")
-	if st := alice.PostJSON("/api/emergency-access/invite", map[string]any{"email": "bob@example.com", "type": "Takeover", "waitTimeDays": 3}, nil); st/100 != 2 {
-		t.Fatalf("invite: %d", st)
+	alice, carol := srv.NewUser("alice@example.com"), srv.NewUser("carol@example.com")
+	bob := srv.NewClient("bob@example.com")
+	bob.Name = "Bob Secret"
+	bob.MustRegister()
+	bob.MustLogin()
+	for _, email := range []string{"bob@example.com", "nobody@example.com"} {
+		if st := alice.PostJSON("/api/emergency-access/invite", map[string]any{"email": email, "type": "Takeover", "waitTimeDays": 3}, nil); st/100 != 2 {
+			t.Fatalf("invite %s: %d", email, st)
+		}
+	}
+	var trusted struct{ Data []map[string]any }
+	alice.MustGetJSON("/api/emergency-access/trusted", &trusted)
+	if len(trusted.Data) != 2 {
+		t.Fatalf("trusted: %v", trusted.Data)
+	}
+	var id string
+	for _, e := range trusted.Data {
+		if e["status"] != float64(0) || e["granteeId"] != nil || e["name"] != nil || e["avatarColor"] != nil {
+			t.Fatalf("invited entry reveals the account: %v", e)
+		}
+		if e["email"] == "bob@example.com" {
+			id = e["id"].(string)
+		}
+	}
+	var granted struct{ Data []any }
+	bob.MustGetJSON("/api/emergency-access/granted", &granted)
+	if len(granted.Data) != 0 {
+		t.Fatalf("bob has a grant he did not accept: %v", granted.Data)
+	}
+
+	link, tok := inviteLink(t, alice, id)
+	if link["email"] != "bob@example.com" {
+		t.Fatalf("invite link: %v", link)
+	}
+	if st := bob.GetJSON("/api/emergency-access/"+id+"/invite-link", nil); st != http.StatusNotFound {
+		t.Fatalf("grantee fetched the grantor's invite link: %d", st)
+	}
+	for _, c := range []*testutil.Client{alice, carol} {
+		if st := c.PostJSON("/api/emergency-access/"+id+"/accept", map[string]any{"token": tok}, nil); st/100 == 2 {
+			t.Fatalf("%s accepted bob's invitation: %d", c.Email, st)
+		}
+	}
+	if st := bob.PostJSON("/api/emergency-access/"+id+"/accept", map[string]any{"token": tok}, nil); st/100 != 2 {
+		t.Fatalf("accept: %d", st)
 	}
 	var l struct{ Data []struct{ Status, Type int } }
 	bob.MustGetJSON("/api/emergency-access/granted", &l)
 	if len(l.Data) != 1 || l.Data[0].Status != 1 || l.Data[0].Type != 1 {
 		t.Fatalf("granted: %+v", l)
+	}
+	if st := alice.GetJSON("/api/emergency-access/"+id+"/invite-link", nil); st != http.StatusBadRequest {
+		t.Fatalf("invite link after accept: %d", st)
+	}
+}
+
+// With invitations of new addresses off, an invitation of an address
+// without an account answers like one with an account.
+func TestInviteAnswerSameWithoutAccount(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) { c.InvitationsAllowed = false })
+	alice := srv.NewUser("alice@example.com")
+	srv.NewUser("bob@example.com")
+	for _, email := range []string{"bob@example.com", "nobody@example.com"} {
+		st, msg := alice.ErrorMessage("POST", "/api/emergency-access/invite", map[string]any{"email": email, "type": 0, "waitTimeDays": 3})
+		if st/100 != 2 {
+			t.Fatalf("invite %s: %d %s", email, st, msg)
+		}
 	}
 }
 

@@ -234,7 +234,9 @@ func (h *Hub) run(c *conn, valid func(context.Context) bool) {
 	go func() {
 		defer close(done)
 		defer c.kill()
-		h.writeLoop(c, ready, valid)
+		// Outside the request goroutine, so httpx.Recover does not cover
+		// it: a panic ends this connection only.
+		app.Protect(h.log, "websocket writer", func() { h.writeLoop(c, ready, valid) })
 	}()
 	h.readLoop(c, ready)
 	c.kill()

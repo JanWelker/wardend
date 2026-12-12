@@ -612,5 +612,5 @@ Kubernetes: `>=1.29.0-0`
 | sso.signupsAllowed | bool | `true` | Let a first SSO login create the account (`WARDEND_SSO_SIGNUPS_ALLOWED`). |
 | sso.signupsMatchEmail | bool | `false` | Link a first SSO login to an existing account with the same verified e-mail address (`WARDEND_SSO_SIGNUPS_MATCH_EMAIL`). Off: such a login fails. |
 | startupProbe | object | `{"failureThreshold":60,"periodSeconds":5}` | Startup probe timing (the handler is `GET <prefix>/alive`). |
-| terminationGracePeriodSeconds | int | `30` | Seconds the pod may take to stop; the server drains for up to 20 s. |
+| terminationGracePeriodSeconds | int | `60` | Seconds the pod may take to stop. The server today shuts down within one shared 20 s budget; the per-step budgets of the next server release add up to 39 s in the worst case (HTTP drain 10 s, jobs 12 s, mail 12 s, database 5 s), and a kill before the mail queue drains or the database closes loses work. 60 leaves headroom over both. |
 | tolerations | list | `[]` | Tolerations. |

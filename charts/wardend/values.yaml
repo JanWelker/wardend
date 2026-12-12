@@ -418,8 +418,12 @@ readinessProbe:
   periodSeconds: 10
   timeoutSeconds: 5
 
-# -- Seconds the pod may take to stop; the server drains for up to 20 s.
-terminationGracePeriodSeconds: 30
+# -- Seconds the pod may take to stop. The server today shuts down within one
+# shared 20 s budget; the per-step budgets of the next server release add up to
+# 39 s in the worst case (HTTP drain 10 s, jobs 12 s, mail 12 s, database 5 s),
+# and a kill before the mail queue drains or the database closes loses work.
+# 60 leaves headroom over both.
+terminationGracePeriodSeconds: 60
 # -- Priority class of the pod.
 priorityClassName: ""
 # -- Node selector.

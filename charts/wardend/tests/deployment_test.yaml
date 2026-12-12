@@ -137,3 +137,7 @@ tests:
         template: deployment.yaml
       - equal: {path: "spec.selector[\"app.kubernetes.io/component\"]", value: server}
         template: service.yaml
+  - it: the grace period covers the worst case of the server's shutdown steps
+    template: deployment.yaml
+    asserts:
+      - equal: {path: spec.template.spec.terminationGracePeriodSeconds, value: 60}

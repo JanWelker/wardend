@@ -212,6 +212,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		httpx.Recover(log),
 		ipResolver.Middleware(),
 		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
+		httpx.WriteProgressTimeout(cfg.HTTPWriteProgressTimeout),
 		httpx.Logging(log),
 		httpx.SecurityHeaders(httpx.HeaderOptions{
 			HTTPS:                  cfg.IsHTTPS(),
@@ -387,7 +388,8 @@ func startupWarnings(cfg *config.Config) []string {
 
 // HTTPServer returns an http.Server with the configured limits and timeouts.
 // WriteTimeout stays 0: websockets and large downloads are long-lived;
-// ReadHeaderTimeout and ReadTimeout bound slow clients.
+// ReadHeaderTimeout and ReadTimeout bound slow readers of our requests, and
+// httpx.WriteProgressTimeout ends a response the client stops reading.
 func (s *Server) HTTPServer() *http.Server {
 	cfg := s.Deps.Config
 	return &http.Server{

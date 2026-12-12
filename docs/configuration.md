@@ -209,6 +209,7 @@ the proxy and shares one bucket.
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
 | `WARDEND_HTTP_READ_TIMEOUT` | `10m` | Time allowed to read a whole request, including uploads (10s to 24h). |
 | `WARDEND_HTTP_BODY_READ_TIMEOUT` | `30s` | Time allowed to read a JSON or form request body (1s to 1h). Streamed uploads (attachments, file sends) and routes that opt out keep `WARDEND_HTTP_READ_TIMEOUT`. Unauthenticated endpoints also accept at most 64 KiB (256 KiB for registration), whatever `WARDEND_MAX_JSON_BODY` says. |
+| `WARDEND_HTTP_WRITE_PROGRESS_TIMEOUT` | `60s` | How long a response may make no progress because the client takes no data (5s to 1h). The deadline renews with every chunk written, so large downloads on slow links and websockets are not cut; only a client that stops reading is. |
 | `WARDEND_HTTP_IDLE_TIMEOUT` | `2m` | Keep-alive idle timeout (1s to 1h). |
 | `WARDEND_HTTP_MAX_HEADER_BYTES` | `65536` | Largest request header block (4096 to 1048576). |
 | `WARDEND_HTTP_SHUTDOWN_TIMEOUT` | `10s` | At SIGTERM or SIGINT, time allowed for in-flight requests before their connections are closed (1s to 10m). Jobs and the websocket hub (up to 12s), the mail queue (up to 12s) and closing the database (up to 5s) follow with their own budgets; a container's stop grace period should cover the sum. A second signal exits at once with status 1. |
@@ -385,7 +386,7 @@ Left out:
 | `WARDEND_ICON_REDIRECT_URL` | empty | Redirect clients to an external icon service instead of fetching: a preset (`bitwarden`, `duckduckgo`, `google`) or an `https` URL with `{}` exactly once for the domain. Ignored when the service is `none`. The clients then contact that service directly. |
 | `WARDEND_ICON_REDIRECT_CODE` | `302` | HTTP status for the redirect: 301, 302, 307 or 308. |
 | `WARDEND_ICON_CACHE_TTL` | `720h` | How long a fetched icon is cached (0 to 8760h). |
-| `WARDEND_ICON_CACHE_NEGTTL` | `72h` | How long a failed lookup is cached (0 to 8760h). |
+| `WARDEND_ICON_CACHE_NEGTTL` | `72h` | How long a failed lookup is cached (0 to 8760h). Each registrable domain may hold 16 such entries at a time; further sub-domains of it are answered "no icon" without a lookup and with a 5-minute private `Cache-Control`, and the domain itself and its `www.` name are never refused for that reason. |
 | `WARDEND_ICON_FETCH_TIMEOUT` | `10s` | Timeout for fetching one icon (1s to 1m); values above 8s are capped at 8s. |
 | `WARDEND_ICON_MAX_CONCURRENT` | `8` | Concurrent icon fetches (1 to 256). |
 | `WARDEND_ICON_MAX_CONCURRENT_PER_IP` | `2` | Concurrent icon fetches one client address may hold. |

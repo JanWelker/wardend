@@ -119,14 +119,15 @@ func TestAcceptedMemberIsBoundAndCanLeave(t *testing.T) {
 	if st := status(carol, "POST", o.path("/leave"), nil); st != http.StatusOK {
 		t.Fatalf("leave while confirmed = %d", st)
 	}
-	// A revoked member is not let in by the guard, as before.
+	// A revoked member may leave too (the other routes stay closed, see
+	// TestRevokedMemberCanLeave).
 	dave := e.NewUser("dave@example.com")
 	id := e.add(owner, o, dave, model.MembershipUser, nil)
 	if st := status(owner, "PUT", o.path("/users/"+id+"/revoke"), nil); st != http.StatusOK {
 		t.Fatalf("revoke: %d", st)
 	}
-	if st := status(dave, "POST", o.path("/leave"), nil); st != http.StatusForbidden {
-		t.Errorf("leave while revoked = %d, want 403", st)
+	if st := status(dave, "POST", o.path("/leave"), nil); st != http.StatusOK {
+		t.Errorf("leave while revoked = %d, want 200", st)
 	}
 }
 

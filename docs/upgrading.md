@@ -44,15 +44,16 @@ A chart-only change is released with the next change to the server itself, not a
 
 ## Downgrading
 
-Do not. There are no down migrations, and an older binary does not check the database's version:
-it applies the migrations it knows, ignores the ones it does not, and then runs on a schema it was
-not written for. To go back, stop the server and restore the backup you made before the upgrade
-(database and data directory together), then start the older version.
+Do not. There are no down migrations. An older server that finds a database a newer one has
+migrated refuses to start and names the schema version it found; it does not touch the database.
+To go back, stop the server and restore the backup you made before the upgrade (database and data
+directory together), then start the older version.
 
 This includes `helm rollback` and pinning an older image tag after a failed upgrade: neither
-changes the database, so the older server starts on the newer schema without a message and
-ignores what a newer release added. With the Helm chart, restore the volume and the database
-from the backup, then run `helm upgrade --version <older version>`.
+changes the database, so the older server refuses to start. Versions up to 0.1.1 do not have
+this check: they start on the newer schema without a message and ignore what a newer release
+added. With the Helm chart, restore the volume and the database from the backup, then run
+`helm upgrade --version <older version>`.
 
 ## Settings that changed
 

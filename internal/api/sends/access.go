@@ -182,6 +182,14 @@ func (h *handler) authorizeEmail(ctx context.Context, s *model.Send, cred creden
 		if err == nil && now.Add(time.Minute).Before(cur.ExpirationDate) {
 			return failOTPRequired // the last code is still good for a minute
 		}
+		// Anyone can ask for this mail, and the owner chose the address: the
+		// per-recipient and global mail limits apply as for every other mail
+		// an anonymous request can trigger. A refused mail gets the same
+		// answer as a sent one.
+		if !h.d.MailAllowed(app.MailKindSendOTP, email) {
+			h.d.Log.Info("mail suppressed by rate limit", "mail", app.MailKindSendOTP)
+			return failOTPRequired
+		}
 		code := crypto.RandomDigits(6)
 		otp := &model.SendOTP{SendID: s.ID, Email: email, CodeHash: crypto.HashCode(h.d.CodeKey, crypto.PurposeSendOTP, code),
 			CreationDate: now, RevisionDate: now, ExpirationDate: now.Add(otpTTL)}

@@ -162,6 +162,9 @@ type Config struct {
 	HTTPBodyReadTimeout time.Duration
 	HTTPIdleTimeout     time.Duration
 	HTTPMaxHeaderBytes  int
+	// HTTPShutdownTimeout bounds the drain of in-flight requests at shutdown;
+	// jobs, the mail queue and the database have their own budgets after it.
+	HTTPShutdownTimeout time.Duration
 
 	// SSO is OpenID Connect single sign-on (config/sso.go).
 	SSO SSO
@@ -345,6 +348,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.HTTPBodyReadTimeout = r.Duration("WARDEND_HTTP_BODY_READ_TIMEOUT", 30*time.Second, time.Second, time.Hour)
 	c.HTTPIdleTimeout = r.Duration("WARDEND_HTTP_IDLE_TIMEOUT", 2*time.Minute, time.Second, time.Hour)
 	c.HTTPMaxHeaderBytes = r.Int("WARDEND_HTTP_MAX_HEADER_BYTES", 64<<10, 4<<10, 1<<20)
+	c.HTTPShutdownTimeout = r.Duration("WARDEND_HTTP_SHUTDOWN_TIMEOUT", 10*time.Second, time.Second, 10*time.Minute)
 
 	loadSSO(r, c)
 

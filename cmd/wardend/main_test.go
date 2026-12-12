@@ -3,10 +3,13 @@ package main
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -87,4 +90,20 @@ func TestHealthClientIgnoresProxyAndRedirects(t *testing.T) {
 	if got := healthcheck(env(map[string]string{"WARDEND_LISTEN_ADDR": u.Host}), c, io.Discard); got != 1 || hits != 1 {
 		t.Fatalf("exit %d after %d requests; a redirect must fail without being followed", got, hits)
 	}
+}
+
+// After the first signal, a second one ends the process with a non-zero
+// status instead of waiting for the drain.
+func TestForceExitOnSecondSignal(t *testing.T) {
+	sig := make(chan os.Signal, 1)
+	code := make(chan int, 1)
+	go forceExit(sig, slog.New(slog.DiscardHandler), func(c int) { code <- c })
+	sig <- syscall.SIGTERM
+	if c := <-code; c == 0 {
+		t.Fatalf("exit status %d, want non-zero", c)
+	}
+
+	closed := make(chan os.Signal)
+	close(closed)
+	forceExit(closed, slog.New(slog.DiscardHandler), func(int) { t.Fatal("exit without a signal") })
 }

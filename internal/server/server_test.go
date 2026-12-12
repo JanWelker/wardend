@@ -125,7 +125,7 @@ func TestIconRedirectCSP(t *testing.T) {
 }
 
 // Shutdown stops jobs and services, drains the mailer and closes the
-// database, in that order, and is bounded by its context.
+// database, in that order, each step bounded on its own.
 func TestShutdown(t *testing.T) {
 	cfg, err := config.Load(config.MapLookup(map[string]string{
 		"WARDEND_DOMAIN": "http://localhost:8000", "WARDEND_DATA_DIR": t.TempDir(),
@@ -144,7 +144,7 @@ func TestShutdown(t *testing.T) {
 	s.StartJobs()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := s.Shutdown(ctx); err != nil {
+	if err := s.Shutdown(DefaultShutdownTimeouts); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
 	if err := s.Deps.Store.DB().PingContext(ctx); err == nil {
@@ -152,6 +152,80 @@ func TestShutdown(t *testing.T) {
 	}
 	if err := s.Deps.Mailer.SendWelcome(ctx, "a@example.com"); err == nil {
 		t.Fatal("mailer accepts mail after shutdown")
+	}
+}
+
+// closingMailer records the context its Close was called with.
+type closingMailer struct {
+	app.RecordingMailer
+	ctxErr chan error
+}
+
+func (m *closingMailer) Close(ctx context.Context) error {
+	m.ctxErr <- ctx.Err()
+	return nil
+}
+
+// A job that outlives its budget neither takes the mail drain's time (the
+// mailer gets a live context) nor sees the database closed under it.
+func TestShutdownJobsOverrunKeepsDatabase(t *testing.T) {
+	cfg, err := config.Load(config.MapLookup(map[string]string{
+		"WARDEND_DOMAIN": "http://localhost:8000", "WARDEND_DATA_DIR": t.TempDir(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &closingMailer{ctxErr: make(chan error, 1)}
+	s, err := New(context.Background(), cfg, Options{Mailer: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, started := make(chan struct{}), make(chan struct{})
+	s.Deps.Jobs.Service("slow-writer", func(context.Context) {
+		close(started)
+		<-release // ignores cancellation, like a job stuck in a long write
+	})
+	s.StartJobs()
+	<-started
+	err = s.Shutdown(ShutdownTimeouts{Jobs: time.Millisecond, Mail: time.Hour, DB: time.Hour})
+	if err == nil || !strings.Contains(err.Error(), "database left open") {
+		t.Fatalf("shutdown error %v, want the jobs overrun reported", err)
+	}
+	if ce := <-m.ctxErr; ce != nil {
+		t.Fatalf("mail drain got an expired context: %v", ce)
+	}
+	if err := s.Deps.Store.DB().PingContext(context.Background()); err != nil {
+		t.Fatalf("database closed under a running job: %v", err)
+	}
+	close(release)
+	<-s.jobsDone
+	s.Close()
+}
+
+// DrainHTTP closes connections still busy after the HTTP budget, so the
+// steps after it start on time.
+func TestDrainHTTPClosesAfterBudget(t *testing.T) {
+	inHandler, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	hs := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(inHandler)
+		<-release
+	})}
+	ts := httptest.NewUnstartedServer(nil)
+	ts.Config = hs
+	ts.Start()
+	go func() {
+		resp, err := http.Get(ts.URL)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-inHandler
+	if err := DrainHTTP(hs, time.Millisecond); err == nil {
+		t.Fatal("drain reported success with a request still running")
+	}
+	if err := DrainHTTP(&http.Server{}, time.Second); err != nil {
+		t.Fatalf("idle server: %v", err)
 	}
 }
 

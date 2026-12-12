@@ -52,6 +52,7 @@ type browser struct {
 }
 
 func newBrowser(t *testing.T, srv *testutil.Server) *browser {
+	t.Helper()
 	return &browser{t: t, srv: srv, cookies: map[string]string{}, hc: &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

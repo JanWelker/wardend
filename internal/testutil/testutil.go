@@ -94,6 +94,7 @@ type Server struct {
 
 // TestConfig returns the config NewServer starts from.
 func TestConfig(t testing.TB) *config.Config {
+	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	if dbtest.Postgres() {

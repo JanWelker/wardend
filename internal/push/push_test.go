@@ -58,6 +58,7 @@ type relayReq struct {
 }
 
 func newFakeRelay(t *testing.T) *fakeRelay {
+	t.Helper()
 	f := &fakeRelay{t: t, expiresIn: 3600}
 	f.identity = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -732,6 +733,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 }
 
 func newEnvWithRelay(t *testing.T, relayURL string) *env {
+	t.Helper()
 	return newEnv(t, func(s *push.Settings) { s.RelayURI = relayURL })
 }
 

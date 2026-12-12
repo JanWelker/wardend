@@ -130,6 +130,7 @@ type fx struct {
 }
 
 func newFx(t *testing.T) *fx {
+	t.Helper()
 	d := t.TempDir()
 	git(t, d, "init", "-q", "-b", "main")
 	return &fx{dir: d, date: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
@@ -167,6 +168,7 @@ func testRules() *Paths {
 }
 
 func collectorFor(t *testing.T, f *fx, lim Limits) (*Collector, *State) {
+	t.Helper()
 	out := t.TempDir()
 	c := &Collector{
 		Limits: lim, WorkDir: filepath.Join(out, "clones"), OutDir: filepath.Join(out, "pkg"),
@@ -231,9 +233,13 @@ func TestCollectRangeFilterAndStateAdvance(t *testing.T) {
 	}
 }
 
-func (f *fx) headSHA(t *testing.T) string { return git(t, f.dir, "rev-parse", "HEAD") }
+func (f *fx) headSHA(t *testing.T) string {
+	t.Helper()
+	return git(t, f.dir, "rev-parse", "HEAD")
+}
 
 func TestCollectNothingRelevantKeepsState(t *testing.T) {
+	t.Helper()
 	f := newFx(t)
 	base := f.commit(t, "base", map[string]string{"src/a.rs": "1"})
 	d := f.date
@@ -576,6 +582,7 @@ func TestParseRawZ(t *testing.T) {
 // ---- finalize + prepare-pr end to end ----
 
 func setupRepo(t *testing.T, base string) string {
+	t.Helper()
 	d := t.TempDir()
 	git(t, d, "init", "-q", "-b", "main")
 	os.MkdirAll(filepath.Join(d, ".upstream"), 0o755)

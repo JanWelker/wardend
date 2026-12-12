@@ -27,6 +27,7 @@ type softKey struct {
 }
 
 func newSoftKey(t testing.TB, origin, rpID string) *softKey {
+	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +179,7 @@ func (k *softKey) assertWith(options map[string]any, counter uint32) map[string]
 }
 
 func mustJSON(t testing.TB, v any) string {
+	t.Helper()
 	b, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)

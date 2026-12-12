@@ -56,7 +56,7 @@ func TestParallelInvitesCreateOneGrant(t *testing.T) {
 	// passed the handler's early existence check.
 	db := srv.Deps.Store.DB()
 	testutil.Eventually(t, 10*time.Second, "all invites waiting for the write lock", func() bool {
-		return db.Stats().InUse >= n+1
+		return db.Stats().InUse > n
 	})
 	close(release)
 	wg.Wait()

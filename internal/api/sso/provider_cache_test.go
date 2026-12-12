@@ -26,6 +26,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // releaser closes a stall channel once, also at cleanup (before the fake
 // provider's server, which waits for its stalled requests, is closed).
 func releaser(t *testing.T) (ch chan struct{}, release func()) {
+	t.Helper()
 	ch = make(chan struct{})
 	var once sync.Once
 	release = func() { once.Do(func() { close(ch) }) }

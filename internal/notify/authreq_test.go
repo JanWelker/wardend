@@ -82,10 +82,12 @@ func request(t *testing.T, srv *testutil.Server, c *testutil.Client) *pendingDev
 }
 
 func (p *pendingDevice) poll(t *testing.T, code string, hdr map[string]string) (status int, body map[string]any) {
+	t.Helper()
 	return raw(t, p.srv, "GET", "/api/auth-requests/"+p.id+"/response?code="+url.QueryEscape(code), hdr, nil)
 }
 
 func approveBody(approver *testutil.Client, pubKey string, t *testing.T) map[string]any {
+	t.Helper()
 	enc, err := testutil.RSAEncrypt(pubKey, approver.UserKey.Bytes())
 	if err != nil {
 		t.Fatal(err)

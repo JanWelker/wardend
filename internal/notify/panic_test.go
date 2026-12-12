@@ -47,8 +47,8 @@ func TestWriterPanicEndsConnectionOnly(t *testing.T) {
 		if err != nil {
 			return
 		}
-		c := newConn(h.ctx, ws, 4, time.Now())                           //nolint:contextcheck // connections live on the hub's context, as in serveHub
-		h.run(c, func(context.Context) bool { panic("revalidate bug") }) //nolint:contextcheck // same
+		c := newConn(h.ctx, ws, 4, time.Now())                                   //nolint:contextcheck // connections live on the hub's context, as in serveHub
+		h.run(c, func(context.Context) sessionCheck { panic("revalidate bug") }) //nolint:contextcheck // same
 
 	}))
 	defer ts.Close()

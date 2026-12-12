@@ -19,7 +19,6 @@ import (
 	_ "time/tzdata" // the scratch image has no zoneinfo
 
 	"github.com/JanWelker/wardend/internal/config"
-	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/server"
 )
 
@@ -59,13 +58,7 @@ func subcommand(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: wardend [hash|version|healthcheck]")
 		return 0
 	case "hash":
-		var pw string
-		if _, err := fmt.Fscanln(os.Stdin, &pw); err != nil || len(pw) < 12 {
-			fmt.Fprintln(os.Stderr, "usage: echo '<admin password, 12+ chars>' | wardend hash")
-			return 2
-		}
-		fmt.Println(crypto.HashArgon2idPHC(pw))
-		return 0
+		return hashCommand(os.Stdin, os.Stdout, os.Stderr)
 	default:
 		fmt.Fprintln(os.Stderr, "usage: wardend [hash|version|healthcheck]")
 		return 2

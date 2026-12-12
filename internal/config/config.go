@@ -47,6 +47,9 @@ type Config struct {
 	// Lookup is the environment the config was read from. Feature modules read
 	// their own settings through config.NewReader(cfg.Lookup).
 	Lookup LookupFunc
+	// reads records every name looked up through Lookup (UnreadVars).
+	reads   *lookupRecorder
+	fromEnv bool
 
 	// Version and Commit identify the build. They are not read from the
 	// environment; cmd/wardend sets them from -ldflags before server.New.
@@ -225,14 +228,17 @@ func Default() *Config {
 
 // Load reads and validates the configuration.
 func Load(lookup LookupFunc) (*Config, error) {
+	fromEnv := lookup == nil
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
+	rec := &lookupRecorder{next: lookup, seen: map[string]bool{}}
+	lookup = rec.lookup
 	r := NewReader(lookup)
 	const day = 24 * time.Hour
 	const mib = 1 << 20
 
-	c := &Config{Lookup: lookup}
+	c := &Config{Lookup: lookup, reads: rec, fromEnv: fromEnv}
 	c.DataDir = r.String("WARDEND_DATA_DIR", "data")
 	c.ListenAddr = r.String("WARDEND_LISTEN_ADDR", "127.0.0.1:8000")
 	c.DatabaseURL = strings.TrimSpace(r.Secret("WARDEND_DATABASE_URL"))

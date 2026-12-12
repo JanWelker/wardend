@@ -102,7 +102,7 @@ func newYubico(cfg *config.Config) (*yubico, error) {
 
 func newYubicoClient() *http.Client {
 	tr := &http.Transport{
-		Proxy:                  nil,
+		Proxy:                  httpx.ProxyFromEnv().For, // operator-configured host: see httpx.Proxy
 		DialContext:            (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: yubicoTestRoots},
 		TLSHandshakeTimeout:    3 * time.Second,

@@ -144,7 +144,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 		sem:     make(chan struct{}, st.maxConc),
 		flights: map[string]*flight{},
 		limiter: httpx.NewLimiter(60, 30, d.Config.RateLimitMaxKeys, d.Clock.Now),
-		neg:     newNegCache(st.negTTL, negMaxEntries, negPerDomain, time.Now),
+		neg:     newNegCache(st.negTTL, negMaxEntries, negPerDomain, d.Clock.Now),
 		perIP:   map[string]int{},
 	}
 	r.HandleHTTP("GET /icons/{domain}/icon.png", http.HandlerFunc(h.serve))
@@ -315,6 +315,11 @@ const cacheSuffix = ".v2.png"
 
 func currentEntry(name string) bool { return strings.HasSuffix(name, cacheSuffix) }
 
+// expired compares a cache file's modification time with now. Callers pass
+// time.Now, not d.Clock: the mtime comes from the operating system's clock
+// when the file is written, and comparing it with a different clock (a fake
+// one in tests) would be meaningless. The in-memory negative cache has no
+// such tie and follows d.Clock.
 func expired(mod, now time.Time, ttl time.Duration) bool {
 	return ttl > 0 && now.Sub(mod) >= ttl
 }

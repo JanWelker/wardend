@@ -74,7 +74,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	}
 
 	h := &handler{d: d, flags: flags, hibpKey: hibpKey, hibpURL: "https://haveibeenpwned.com/api/v3/breachedaccount/",
-		hc: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, MaxIdleConns: 2}}}
+		hc: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: httpx.ProxyFromEnv().For, MaxIdleConns: 2}}}
 
 	r.Handle("GET /alive", h.alive)
 	r.Handle("GET /api/alive", h.alive)

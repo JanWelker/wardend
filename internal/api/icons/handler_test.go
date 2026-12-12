@@ -133,6 +133,13 @@ func TestHandlerNegativeCache(t *testing.T) {
 	if resp, _ = get(t, srv, "/icons/nothing.example.com/icon.png"); resp.StatusCode != http.StatusNotFound || hits.Load() != n {
 		t.Fatalf("negative cache not used: status %d hits %d -> %d", resp.StatusCode, n, hits.Load())
 	}
+	// The negative cache follows the server clock: after its TTL the
+	// domain is tried again.
+	srv.Clock.Advance(time.Hour)
+	get(t, srv, "/icons/nothing.example.com/icon.png")
+	if hits.Load() == n {
+		t.Fatal("negative cache entry did not expire with the server clock")
+	}
 }
 
 func TestHandlerRejectsBadDomainsWithoutOutbound(t *testing.T) {

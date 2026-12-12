@@ -364,9 +364,14 @@ func (c *pgConn) Close() error                           { return c.inner.Close(
 func (c *pgConn) Ping(ctx context.Context) error         { return c.inner.Ping(ctx) }
 func (c *pgConn) ResetSession(ctx context.Context) error { return c.inner.ResetSession(ctx) }
 
+// Begin is required by driver.Conn but never called: database/sql uses
+// BeginTx. It refuses instead of taking the writer lock without a context,
+// which could wait forever on a stuck lock.
 func (c *pgConn) Begin() (driver.Tx, error) {
-	return c.BeginTx(context.Background(), driver.TxOptions{})
+	return nil, errBeginWithoutContext
 }
+
+var errBeginWithoutContext = errors.New("db: Begin without a context is not supported, use BeginTx")
 
 // BeginTx starts a transaction that holds the writer lock (unless it is
 // read-only), like SQLite's BEGIN IMMEDIATE.

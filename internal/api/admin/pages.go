@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
@@ -531,5 +533,56 @@ func (h *handler) backupDB(w http.ResponseWriter, r *http.Request, s *session) e
 		return httpx.Internal(err)
 	}
 	h.audit(r, "backup_db", name)
-	return h.result(w, s, http.StatusOK, "Backup created", "Wrote backups/"+name+" in the data directory.", back)
+	msg := "Wrote backups/" + name + " in the data directory."
+	if n := pruneBackups(dir, name, keepBackups); n > 0 {
+		msg += fmt.Sprintf(" Deleted %d older backup(s): the newest %d are kept.", n, keepBackups)
+	}
+	return h.result(w, s, http.StatusOK, "Backup created", msg, back)
+}
+
+// keepBackups bounds the copies the backup button leaves in the data
+// directory, which also holds the live database: without it every click
+// adds a full copy until the volume is full. Deliberate difference from
+// vaultwarden, which keeps every copy. Copy backups off the volume to keep
+// more.
+const keepBackups = 5
+
+// pruneBackups deletes the oldest backups the button wrote (wardend-*.sqlite3)
+// beyond keep, never the one just written (current) and never another file.
+// It returns how many it deleted. Errors only leave files behind.
+func pruneBackups(dir, current string, keep int) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type backup struct {
+		name string
+		mod  time.Time
+	}
+	var old []backup
+	for _, e := range entries {
+		n := e.Name()
+		if n == current || !e.Type().IsRegular() || !strings.HasPrefix(n, "wardend-") || !strings.HasSuffix(n, ".sqlite3") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		old = append(old, backup{n, info.ModTime()})
+	}
+	// Newest first: by modification time, then by name (it starts with the time).
+	sort.Slice(old, func(i, j int) bool {
+		if !old[i].mod.Equal(old[j].mod) {
+			return old[i].mod.After(old[j].mod)
+		}
+		return old[i].name > old[j].name
+	})
+	deleted := 0
+	for i := keep - 1; i < len(old); i++ { // the current backup takes one of the keep places
+		if os.Remove(filepath.Join(dir, old[i].name)) == nil {
+			deleted++
+		}
+	}
+	return deleted
 }

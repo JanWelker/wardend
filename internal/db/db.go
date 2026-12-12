@@ -59,6 +59,11 @@ func DialectOf(d *sql.DB) Dialect {
 // Open opens (creating if needed) the database file at path and applies all
 // pending migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
+	// Before anything opens it for writing (the WAL pragma alone rewrites
+	// the file header), make sure an existing file is ours.
+	if err := checkSQLiteFile(ctx, path); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -181,7 +186,97 @@ func Migrate(ctx context.Context, d *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	tables, err := listTables(ctx, d)
+	if err != nil {
+		return err
+	}
+	if err := checkSchemaOwner(tables, "the database"); err != nil {
+		return err
+	}
 	return apply(ctx, d, ms)
+}
+
+// listTables returns the table names of the database (PostgreSQL: of the
+// current schema), read-only.
+func listTables(ctx context.Context, d *sql.DB) (map[string]bool, error) {
+	q := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`
+	if DialectOf(d) == Postgres {
+		q = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()`
+	}
+	rows, err := d.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("list tables: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, fmt.Errorf("list tables: %w", err)
+		}
+		out[n] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list tables: %w", err)
+	}
+	return out, nil
+}
+
+// ErrForeignDatabase means the database holds tables wardend did not
+// create. wardend then stops before changing anything in it.
+var ErrForeignDatabase = errors.New("database not created by wardend")
+
+// checkSchemaOwner accepts a database wardend created (it has
+// schema_migrations) and one without tables of the names wardend creates
+// (empty, or shared with unrelated tables, which worked before). Anything
+// else, typically vaultwarden's, would make the first migration fail with
+// "table users already exists"; this says what it is instead.
+func checkSchemaOwner(tables map[string]bool, what string) error {
+	if tables["schema_migrations"] {
+		return nil
+	}
+	clash := 0
+	for _, n := range []string{"users", "devices", "ciphers", "folders", "organizations", "sends"} {
+		if tables[n] {
+			clash++
+		}
+	}
+	if tables["__diesel_schema_migrations"] {
+		return fmt.Errorf("%w: %s belongs to vaultwarden (it has vaultwarden's __diesel_schema_migrations table). "+
+			"wardend cannot use or convert a vaultwarden database and has not changed it. Start wardend on a new, empty "+
+			"data directory (or database), then move the vault data with an export from a client and an import",
+			ErrForeignDatabase, what)
+	}
+	if clash == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s already holds tables named like wardend's (users, ciphers, ...) but no wardend "+
+		"schema_migrations table, so another program created them. wardend has not changed it. "+
+		"Point WARDEND_DATA_DIR (or WARDEND_DATABASE_URL) at a new, empty location", ErrForeignDatabase, what)
+}
+
+// checkSQLiteFile inspects an existing database file read-only.
+func checkSQLiteFile(ctx context.Context, path string) error {
+	st, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() == 0) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(10000)")
+	d, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
+	if err != nil {
+		return fmt.Errorf("open sqlite %s: %w", path, err)
+	}
+	defer d.Close()
+	tables, err := listTables(ctx, d)
+	if err != nil {
+		return fmt.Errorf("%w: %s cannot be read as a SQLite database (%w); wardend has not changed it", ErrForeignDatabase, path, err)
+	}
+	return checkSchemaOwner(tables, path)
 }
 
 func apply(ctx context.Context, d *sql.DB, ms []Migration) error {

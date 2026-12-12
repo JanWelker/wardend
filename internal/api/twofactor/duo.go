@@ -208,14 +208,27 @@ func duoDialControl(_, address string, _ syscall.RawConn) error {
 }
 
 func newDuoClient() *http.Client {
-	dial := (&net.Dialer{Timeout: 3 * time.Second, Control: duoDialControl}).DialContext
+	// The proxy rule of httpx.Proxy: the host is pinned to duosecurity.com
+	// by name, so the environment's proxy may carry the request. The
+	// address check stays on every direct connection; the configured proxy
+	// itself is let through (it may well sit on a private address).
+	px := httpx.ProxyFromEnv()
+	checked := (&net.Dialer{Timeout: 3 * time.Second, Control: duoDialControl}).DialContext
+	toProxy := (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if px.IsProxyAddr(addr) {
+			return toProxy(ctx, network, addr)
+		}
+		return checked(ctx, network, addr)
+	}
+	proxy := px.For
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if h := duoHooks; h != nil {
-		dial, tlsCfg.RootCAs = h.dial, h.roots
+		dial, tlsCfg.RootCAs, proxy = h.dial, h.roots, nil
 	}
 	return &http.Client{
 		Transport: &http.Transport{
-			Proxy:                  nil,
+			Proxy:                  proxy,
 			DialContext:            dial,
 			TLSClientConfig:        tlsCfg,
 			TLSHandshakeTimeout:    3 * time.Second,

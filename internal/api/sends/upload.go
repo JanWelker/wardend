@@ -192,6 +192,14 @@ func nextPart(mr *multipart.Reader, name string) (*multipart.Part, error) {
 // -1 MiB/+0 when a per-user quota is configured).
 // Anything else removes the send, like upstream, so a bad upload cannot leave
 // a half-usable send behind.
+// undoSend drops a Send whose file upload failed, also when the client that
+// caused the failure has gone (see app.Compensate).
+func (h *handler) undoSend(ctx context.Context, s *model.Send) {
+	app.Compensate(ctx, h.d.Log, "remove send after a failed upload", func(ctx context.Context) error {
+		return h.removeSend(ctx, s, deviceID(ctx))
+	})
+}
+
 func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id, fileID := r.PathValue("id"), r.PathValue("file_id")
@@ -246,7 +254,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		var he *httpx.Error
 		if errors.As(err, &he) && he.Status == http.StatusBadRequest {
 			// Wrong size: drop the send (upstream does the same).
-			_ = h.removeSend(ctx, s, deviceID(ctx))
+			h.undoSend(ctx, s)
 		}
 		return err
 	}
@@ -271,7 +279,7 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	})
 	err = afterUploadTx(err)
 	if errors.Is(err, errQuotaExceeded) {
-		_ = h.removeSend(ctx, s, deviceID(ctx))
+		h.undoSend(ctx, s)
 		return errQuotaExceeded
 	}
 	if errors.Is(err, store.ErrConflict) {

@@ -178,7 +178,7 @@ const maxRedirects = 5
 const userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36"
 
 // newSafeClient builds the only HTTP client the icon fetcher uses: no proxy
-// from the environment, no cookies, dial-time address validation, bounded
+// from the environment (see httpx.Proxy for why), no cookies, dial-time address validation, bounded
 // redirects with per-hop validation, bounded connections and timeouts.
 func newSafeClient(total time.Duration, deny *regexp.Regexp) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, Control: control}

@@ -484,7 +484,16 @@ jobs:
   # chart that does not package publishes nothing.
   publish:
     needs: [plan, binaries, image, scan, chart-package]
-    if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+    # Every needed job is checked by name. Without a status function GitHub
+    # applies success() to the whole chain behind this job, and that chain
+    # contains recover (through chart-package), which is skipped in every
+    # ordinary release: publish would be skipped too, with the run ending
+    # green and nothing released.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.binaries.result == 'success'
+      && needs.image.result == 'success' && needs.scan.result == 'success'
+      && needs.chart-package.result == 'success'
+      && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release

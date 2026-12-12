@@ -184,6 +184,36 @@ and keep that machine's access small.
   the clients and sends the e-mail address or user name being checked, together with the key.
 - Mail goes through your SMTP server in the clear form it is sent.
 
+## Guessing master passwords online
+
+Master password checks before login (the password grant, the two-step recovery form and the
+e-mail code request) are limited twice. In-memory token buckets per IP, per (address, IP) and per
+address come first; they are cheap, but start empty after a restart and are per instance. Behind
+them every check is counted in the database per login address: `WARDEND_LOGIN_LOCKOUT_THRESHOLD`
+(default 5) failures in a row start a waiting window that doubles per further window up to
+`WARDEND_LOGIN_LOCKOUT_MAX` (default 1m to 1h). With the defaults, an address gets at most 35
+guesses before the windows reach an hour, and 5 an hour after that, from however many IP
+addresses the guesses come ([configuration.md](configuration.md#security-limits-and-proxies)).
+
+- **The correct password is refused during a window**, with the same 429 and `Retry-After` as a
+  wrong one. Otherwise the answer would tell a guesser that the guess was right, and the window
+  would not slow guessing down at all.
+- **Nobody can lock an account for good.** There is no permanent lock, so an outsider who knows
+  an address can delay its owner's password logins by at most one window at a time. Sessions that
+  exist keep working (refresh tokens are not counted), and login with device and passkey login
+  still work during a window: they prove something an outsider cannot guess. The owner is mailed
+  when the first window since the last correct password starts. This is a deliberate trade-off
+  against NIST SP 800-63B-4 section 3.2.2, which asks for at most 100 consecutive failures
+  before the authenticator is disabled: wardend never disables the password, but the waiting
+  windows hold a guesser to a few attempts an hour long before 100.
+- **Addresses without an account look the same.** The count is keyed by a keyed hash (with
+  `code.key`) of the normalised address, not by account, so an unknown address is counted,
+  refused, answered and timed like a known one; the dummy password hashing for unknown addresses
+  stays. Only the owner of a real account gets the mail, sent so that the request takes the same
+  time either way.
+- **Two-step login has its own lockout.** A correct password ends the password count; wrong
+  second factors after it count only towards `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD`.
+
 ## Out of scope
 
 - The official clients and the bundled web vault: report to Bitwarden and to
@@ -192,7 +222,8 @@ and keep that machine's access small.
 - Weak master passwords, phishing, malware on the devices of users.
 - Denial of service by someone with enough bandwidth. There are rate limits and size limits
   ([configuration.md](configuration.md)), but no promise.
-- More than one server instance (rate limits and WebSocket state live in memory).
+- More than one server instance (rate limits and WebSocket state live in memory; the persistent
+  login throttle and the two-step login lockout are in the database and shared).
 - Deployments without TLS in front, or with a deliberately weakened configuration.
 
 ## Hardening that is built in

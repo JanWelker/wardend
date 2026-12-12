@@ -197,11 +197,7 @@ func (s *Store) LockTwoFactorIfExhausted(ctx context.Context, userID string, now
 		if err != nil {
 			return err
 		}
-		d := base
-		for i := 0; i < lockouts && d < maxLock; i++ {
-			d *= 2
-		}
-		until := now.Add(min(d, maxLock))
+		until := now.Add(lockoutDuration(base, maxLock, lockouts))
 		_, err = tx.exec(ctx, `UPDATE twofactor_lockout SET failures=0, lockouts=lockouts+1, locked_until=? WHERE user_uuid=?`,
 			tv(until), userID)
 		if err == nil {

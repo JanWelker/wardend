@@ -151,6 +151,18 @@ func (m *Mailer) SendIncompleteTwoFactorLogin(_ context.Context, to, ip string, 
 	})
 }
 
+func (m *Mailer) SendLoginLockout(_ context.Context, to, ip string, at, until time.Time) error {
+	return m.enqueue("LoginLockout", to, content{
+		Subject: "Sign-in paused after failed attempts", Title: "Sign-in paused",
+		Paras: []string{
+			"Someone tried to sign in to your account with a wrong master password several times.",
+			"Signing in with the master password is paused until " + fmtTime(until) + ". Further failures make the pauses longer, up to a limit; a successful sign-in ends them. Devices that are already signed in are not affected.",
+		},
+		Details: deviceDetails(ip, at, "", -1),
+		Footer:  "If this was not you, no action is needed as long as your master password is strong and not used elsewhere. If it might be known to someone, change it.",
+	})
+}
+
 func (m *Mailer) SendTwoFactorLockout(_ context.Context, to, ip string, at, until time.Time) error {
 	return m.enqueue("TwoFactorLockout", to, content{
 		Subject: "Two-step login locked after failed attempts", Title: "Two-step login locked",

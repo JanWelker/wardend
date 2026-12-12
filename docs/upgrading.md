@@ -62,3 +62,12 @@ When a release adds, renames or changes the default of a `WARDEND_*` variable, i
 notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
 [configuration.md](configuration.md)), so after an upgrade compare your settings with the
 reference.
+
+## Notable behaviour changes
+
+- **Persistent login throttle** (migration 0008). Failed master password logins are now counted
+  in the database per address: after 5 failures in a row, password logins for that address wait
+  for a window of 1 minute, doubling up to 1 hour, and the owner gets one mail. During a window the
+  correct password is refused too (429 with `Retry-After`). Users who mistype often may notice;
+  sessions, login with device and passkey login are not affected. Tune or loosen it with
+  `WARDEND_LOGIN_LOCKOUT_*` ([configuration.md](configuration.md#security-limits-and-proxies)).

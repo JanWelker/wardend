@@ -37,13 +37,19 @@ the value does not show up in `docker inspect` or the process environment. The H
 does this for you: it mounts the keys listed in `secrets.keys` from an existing Secret and sets
 the `_FILE` variables (see the chart README).
 
+`WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` are not such variants: there is no
+`WARDEND_RSA_KEY` or `WARDEND_CODE_KEY` with the key in the environment, and the files are read
+with their own checks ([Signing and code keys](#signing-and-code-keys)).
+
 ## Core
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost`, `*.localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
-| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys, attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
+| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys (unless `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` name them elsewhere), attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
+| `WARDEND_RSA_KEY_FILE` | empty | File holding the JWT signing key, instead of `rsa_key.pem` in the data directory; see [Signing and code keys](#signing-and-code-keys). |
+| `WARDEND_CODE_KEY_FILE` | empty | File holding the code key, instead of `code.key` in the data directory; see [Signing and code keys](#signing-and-code-keys). |
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | empty | Proxy for outbound requests to fixed or operator-configured hosts: push relay, SSO provider, YubiKey validation, Duo (`*.duosecurity.com`) and Have I Been Pwned. Lower-case forms work too; loopback hosts are never proxied. Icon downloads never use a proxy, because their address checks must apply to the site itself. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
@@ -54,6 +60,59 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |
 | `WARDEND_FILL_ASSIST_RULES_URL` | `https://fillassist.bitwarden.com` | Autofill rules URL advertised to clients. Must be an `https` URL. |
 | `WARDEND_HIBP_API_KEY` (and `_FILE`) | empty | API key for the "Have I Been Pwned" breach report in the web vault. The server then calls haveibeenpwned.com on behalf of the client. |
+
+### Signing and code keys
+
+The server has two keys of its own: `rsa_key.pem` signs access tokens and the links it mails or
+hands out, and `code.key` protects short codes and encrypts SSO provider tokens. By default both
+live in the data directory and are created at the first start, with mode `0600`. Nothing changes
+for an installation that sets neither variable below.
+
+`WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` name files outside the data directory, for
+example a Kubernetes Secret, a Docker secret (`/run/secrets/...`) or a file a secret store
+writes. The files have the same contents as the ones in the data directory, so an existing pair
+is copied without conversion: `rsa_key.pem` is an RSA private key of at least 2048 bits in PEM
+(`PRIVATE KEY`, as wardend writes it, or `RSA PRIVATE KEY`), `code.key` is 32 bytes as 64 hex
+digits on one line. To make a new pair: `openssl genpkey -algorithm RSA -pkeyopt
+rsa_keygen_bits:2048 -out rsa_key.pem` and `openssl rand -hex 32 > code.key`.
+
+When a variable is set, the server only reads that file:
+
+- It never creates, rewrites or changes the mode of the file. A missing file refuses the start
+  instead of generating a key; so does a file that does not parse, an RSA key below 2048 bits or
+  a code key of the wrong length. The message names the variable and says which.
+- Symbolic links are followed (a Kubernetes secret volume links each key through `..data`), and
+  the file reached must be a regular file of at most 64 KiB.
+- Its mode must give others no access and nobody but the owner write access: `0400`, `0440`,
+  `0600` or `0640` are accepted, `0444` or `0644` are refused. Group read is allowed because a
+  secret volume with an `fsGroup` makes its files `0440`, owned by root and that group, and the
+  server reads them through the group. The owner, the directory and the file system are not
+  checked: they belong to whatever mounts the secret, and the mount may be read-only. A Docker
+  secret is `0444` unless its `mode` says otherwise; set `mode: 0400` (or `0440` with a group
+  the server user is in).
+- The data directory must still exist and be writable: it keeps the database (SQLite),
+  attachments, Send files and caches.
+
+The two variables are independent: one key can come from a file while the other stays in the data
+directory. They must not name the same file.
+
+The server records an identifier of each key in the database and signs every user out when a key
+differs from the recorded one (see [differences.md](differences.md)). The identifier depends on
+the key, not on where it was read from: the same key moved into a secret keeps every session, and
+the start logs `server keys unchanged since the last start` with the source of each key. A
+different key signs everyone out, exactly like a replaced file in the data directory.
+
+While a variable is set and the data directory still holds `rsa_key.pem` or `code.key`, the
+server warns at every start: that file is not used, never preferred, and should be deleted (a copy
+of the key in use: `still in the data directory`; another key: `differs from the one named by`).
+The server does not delete it itself.
+
+**Moving an existing installation.** 1. Copy `rsa_key.pem` and `code.key` from the data
+directory into the secret, unchanged. 2. Set both variables to where the secret puts the files.
+3. Restart and check that the log says `server keys unchanged since the last start` and does not
+say `every user was signed out`. 4. Delete the two files from the data directory (and keep in
+mind that older backups of it still hold the keys). Back up the secret from then on: see
+[backup.md](backup.md). The Helm chart does this with `serverKeys`; its README has the commands.
 
 ## Database
 

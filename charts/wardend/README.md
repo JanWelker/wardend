@@ -3,9 +3,9 @@
 wardend, a Bitwarden-compatible server: one static Go binary with SQLite or PostgreSQL (external or CloudNativePG) storage, run as a single pod with a persistent volume.
 
 wardend keeps its SQLite database, attachments, Send files and key material
-(the JWT signing key `rsa_key.pem` and `code.key`) in one data directory. The
-chart therefore runs exactly one pod: a `Deployment` with the `Recreate`
-strategy and a `ReadWriteOnce` volume. Two pods on one database are never
+(the JWT signing key `rsa_key.pem` and `code.key`, unless `serverKeys` moves
+them into a Secret) in one data directory. The chart therefore runs exactly one
+pod: a `Deployment` with the `Recreate` strategy and a `ReadWriteOnce` volume. Two pods on one database are never
 safe, so there is no `replicas` value and no HorizontalPodAutoscaler.
 
 ## Requirements and upgrades
@@ -138,6 +138,89 @@ when `extraEnv` names a variable the chart owns, or sets a secret setting
 `secrets.keys`) with a `value`. Put the secret in the Secret and map it in
 `secrets.keys`; a `valueFrom` reference to another Secret is accepted.
 
+### Signing and code keys
+
+The server signs tokens and links with `rsa_key.pem` and protects short codes
+and SSO provider tokens with `code.key`. By default it creates both on the data
+volume at the first start, next to the database and attachments, so whoever
+can read the volume, a snapshot or a file-level backup holds the keys.
+`serverKeys` keeps them in a Secret instead, with its own access control,
+encryption at rest and external secret stores:
+
+```yaml
+serverKeys:
+  existingSecret: wardend-keys   # keys rsa_key.pem and code.key
+```
+
+The chart mounts the two keys read-only at `serverKeys.mountPath` (outside
+`/data`, mode `0440`, readable through the pod's `fsGroup`) and sets
+`WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE`. The server only reads them:
+it never creates, rewrites or changes the mode of these files, and it refuses
+to start when one is missing, malformed, too weak or readable by others
+([configuration.md](../../docs/configuration.md#signing-and-code-keys)). Set
+`serverKeys.signingKey` or `serverKeys.codeKey` to `""` to keep that one key
+on the volume. The Secret holds the files as they are: the PEM of
+`rsa_key.pem` and the hex line of `code.key`. Back the Secret up in place of
+the two files ([backup.md](https://github.com/JanWelker/wardend/blob/main/docs/backup.md)).
+
+For a new installation, create the keys before the first install:
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa_key.pem
+openssl rand -hex 32 > code.key
+kubectl -n wardend create secret generic wardend-keys --from-file=rsa_key.pem --from-file=code.key
+rm rsa_key.pem code.key
+```
+
+**Moving an existing installation.** The keys stay the same, so no user is
+signed out and every token and link stays valid. The image has no shell; the
+commands below read the volume through an ephemeral container that runs as the
+server's user (uid 65532) and sees its files at `/proc/1/root/data`.
+
+```sh
+NS=wardend
+POD=$(kubectl -n $NS get pod -l app.kubernetes.io/instance=wardend,app.kubernetes.io/component=server \
+  -o jsonpath='{.items[0].metadata.name}')
+echo '{"securityContext":{"runAsUser":65532,"runAsGroup":65532,"runAsNonRoot":true}}' > keycopy.json
+# 1. Copy the two files from the volume into a Secret.
+kubectl -n $NS debug "$POD" --image=busybox:1.37 --target=wardend --container=keycopy \
+  --profile=restricted --custom=keycopy.json -- sleep 600
+kubectl -n $NS exec "$POD" -c keycopy -- cat /proc/1/root/data/rsa_key.pem > rsa_key.pem
+kubectl -n $NS exec "$POD" -c keycopy -- cat /proc/1/root/data/code.key > code.key
+kubectl -n $NS create secret generic wardend-keys --from-file=rsa_key.pem --from-file=code.key
+rm rsa_key.pem code.key
+# 2. Set the value; the upgrade restarts the pod.
+helm upgrade wardend oci://ghcr.io/janwelker/charts/wardend -n $NS --reuse-values \
+  --set serverKeys.existingSecret=wardend-keys
+# 3. The log must say the keys are unchanged, and warn about the copies left on the volume.
+kubectl -n $NS logs deploy/wardend | grep -E 'server keys unchanged|still in the data directory'
+# 4. Delete the files from the volume.
+POD=$(kubectl -n $NS get pod -l app.kubernetes.io/instance=wardend,app.kubernetes.io/component=server \
+  -o jsonpath='{.items[0].metadata.name}')
+kubectl -n $NS debug "$POD" --image=busybox:1.37 --target=wardend --container=keycopy \
+  --profile=restricted --custom=keycopy.json -- rm /proc/1/root/data/rsa_key.pem /proc/1/root/data/code.key
+```
+
+(Not run against a cluster; `--custom` needs kubectl 1.30 or newer. The chart's
+e2e test runs the same move on a kind cluster, reading the files from the node
+instead.) If step 3 shows `every user was signed out` instead, the Secret holds
+other keys than the volume did: the users log in again, nothing else is lost.
+Do not delete the files before step 3 succeeded: until then they are the only
+copy of the keys the sessions were issued under. Old volume snapshots and
+backups still contain the keys; if they were read by someone who should not
+have them, replace the keys instead ([security model](https://github.com/JanWelker/wardend/blob/main/docs/security-model.md)).
+
+The chart does not generate the Secret. A chart-generated key needs `lookup`
+to keep it across upgrades, and `lookup` returns nothing under `helm template`,
+which GitOps tools such as Argo CD use: every sync would render a new key and
+sign every user out. Create it once with the commands above, or with your
+secret store.
+
+Without persistence (`persistence.enabled: false`, tests only) and without
+`serverKeys`, every pod restart creates new keys and signs every user out;
+NOTES warns about it. With PostgreSQL the render still requires persistence,
+`serverKeys` or not: attachments and Send files stay on the volume.
+
 ### Single sign-on (OpenID Connect)
 
 `sso.enabled` turns on sign-in through an OpenID Connect provider. The chart
@@ -237,7 +320,8 @@ PostgreSQL instead, through an external server (`postgres.external`) or a
 render fails when more than one is set.
 
 The data directory and its volume stay in both modes: they hold the RSA
-signing key and the code key, attachments, Send files and the icon cache. Only
+signing key and the code key (unless `serverKeys` moves them into a Secret),
+attachments, Send files and the icon cache. Only
 the database file is gone, so back up the PostgreSQL database (the admin
 panel's backup button points you to `pg_dump` or your operator's backups) and
 the volume. **`replicas` stays one** here too: the websocket hub and the rate
@@ -569,9 +653,9 @@ Kubernetes: `>=1.29.0-0`
 | nodeSelector | object | `{}` | Node selector. |
 | persistence.accessModes | list | `["ReadWriteOnce"]` | Access modes of the created claim. Keep `ReadWriteOnce`: one pod owns the database. |
 | persistence.annotations | object | `{}` | Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`). |
-| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: SQLite tests only; the render fails together with any PostgreSQL setup (`postgres.external`, `postgres.cnpg`, `secrets.keys.databaseUrl`). |
+| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: SQLite tests only; the render fails together with any PostgreSQL setup (`postgres.external`, `postgres.cnpg`, `secrets.keys.databaseUrl`), because attachments and Send files would be lost, `serverKeys` or not. |
 | persistence.existingClaim | string | `""` | Use this existing PersistentVolumeClaim; the chart then creates none. |
-| persistence.keep | bool | `true` | Keep the created claim when the release is uninstalled (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with PostgreSQL the signing keys and attachments. A reinstall under another name does not find it: point `existingClaim` at it. Set `false` for throwaway installs. |
+| persistence.keep | bool | `true` | Keep the created claim when the release is uninstalled (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with PostgreSQL the attachments, and the signing keys unless `serverKeys` is set. A reinstall under another name does not find it: point `existingClaim` at it. Set `false` for throwaway installs. |
 | persistence.size | string | `"5Gi"` | Size of the created claim. |
 | persistence.storageClass | string | `""` | Storage class of the created claim; empty uses the cluster default. |
 | podAnnotations | object | `{}` | Pod annotations. |
@@ -633,6 +717,10 @@ Kubernetes: `>=1.29.0-0`
 | secrets.keys.yubicoSecretKey | string | `""` | Key of `WARDEND_YUBICO_SECRET_KEY`. |
 | secrets.mountPath | string | `"/run/secrets/wardend"` | Directory the Secret keys are mounted at (read-only). |
 | securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context. |
+| serverKeys.codeKey | string | `"code.key"` | Key of the code key in the Secret; empty leaves the code key on the data volume. |
+| serverKeys.existingSecret | string | `""` | Name of an existing Secret holding the JWT signing key and the code key (the contents of `rsa_key.pem` and `code.key`, unchanged). Set: the keys are mounted read-only at `serverKeys.mountPath` and passed as `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE`; the server only reads them and refuses to start when one is missing or unusable. Empty: both keys are created on the data volume at the first start. The chart never creates this Secret. Moving an existing installation: chart README, "Signing and code keys". |
+| serverKeys.mountPath | string | `"/run/secrets/wardend-keys"` | Directory the keys are mounted at; outside `/data` and not the directory of `secrets.mountPath`. |
+| serverKeys.signingKey | string | `"rsa_key.pem"` | Key of the signing key in the Secret; empty leaves the signing key on the data volume. |
 | service.annotations | object | `{}` | Service annotations. |
 | service.externalTrafficPolicy | string | `""` | `Local` keeps the client address (and so the per-IP rate limits correct) behind a `LoadBalancer` or `NodePort`; empty leaves the cluster default (`Cluster`, which hides client addresses behind the node's). |
 | service.loadBalancerClass | string | `""` | `LoadBalancer` only: the load balancer implementation to use. |

@@ -79,7 +79,12 @@ Copy of `db.sqlite3` or the PostgreSQL database, with no key files:
 ## If someone reads the data directory or a backup
 
 With SQLite the data directory holds the database next to `rsa_key.pem` and `code.key`, and a
-backup holds all of them. With PostgreSQL the same follows from a copy of the data directory
+backup holds all of them. With the keys in a secret (`WARDEND_RSA_KEY_FILE`,
+`WARDEND_CODE_KEY_FILE`, the chart's `serverKeys`) the data directory holds no key: a copy of
+it, a volume snapshot or a file backup is then as good as a copy of the database (previous
+section), and whoever reads the secret (or its backup) together with the database is in the
+position described here. Keys moved out of an older installation are still in the backups made
+before the move. With PostgreSQL the same follows from a copy of the data directory
 together with one of the database. Besides everything in the previous section, whoever has the
 key and the database can, for as long as that key is in use, create access tokens and mailed
 links (account deletion links included) for every account, and with them open sessions that do
@@ -88,11 +93,14 @@ read.
 
 What to do:
 
-1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it. It creates new keys, sees
+1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it (with the keys in a
+   secret: put a new pair into the secret, made as
+   [configuration.md](configuration.md#signing-and-code-keys) shows, and restart; the server
+   never makes keys for a secret). It creates new keys, sees
    that they differ from the ones the database recorded, and signs every user out in one
    transaction: a new security stamp for everyone, and every refresh token, login-with-device
    request (pending or approved) and remembered two-step login device revoked. The log has one
-   warning, `new key in the data directory: every user was signed out`. Everything signed with
+   warning, `new server key: every user was signed out`. Everything signed with
    the old key stops working too: access tokens, invitation, verification and account deletion
    links, download links and the admin session. Pending mailed codes stop working, and SSO users
    log in again through the provider. If the process stops before that transaction, the next
@@ -161,7 +169,7 @@ and keep that machine's access small.
 
 | Asset | Why | If it leaks |
 | --- | --- | --- |
-| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes and provider tokens. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
+| The data directory, especially `rsa_key.pem` and `code.key`, or the secret that holds them (`WARDEND_RSA_KEY_FILE`, `WARDEND_CODE_KEY_FILE`) | They sign sessions and protect codes and provider tokens. Anyone who can read `rsa_key.pem` can create access tokens for every account. Keeping them in a secret limits who can read them to who can read the secret, instead of everyone with access to the volume, its snapshots and file backups. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
 | Backups | A backup contains the database and the keys. | Same as the data directory: [next section](#if-someone-reads-the-data-directory-or-a-backup). Encrypt backups. |
 | The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user or of every user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/auth"
+	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/server"
 	"github.com/JanWelker/wardend/internal/store"
 	"github.com/JanWelker/wardend/internal/testutil"
@@ -22,8 +23,17 @@ import (
 // as a restart of the process would, and returns it with what it logged.
 func restart(t *testing.T, srv *testutil.Server) (*testutil.Server, *bytes.Buffer) {
 	t.Helper()
+	return restartWith(t, srv, nil)
+}
+
+// restartWith is restart with a changed configuration.
+func restartWith(t *testing.T, srv *testutil.Server, change func(*config.Config)) (*testutil.Server, *bytes.Buffer) {
+	t.Helper()
 	var buf bytes.Buffer
 	cfg := *srv.Config
+	if change != nil {
+		change(&cfg)
+	}
 	s, err := server.New(context.Background(), &cfg, server.Options{
 		Log: slog.New(slog.NewTextHandler(&buf, nil)), Clock: srv.Clock, Mailer: srv.Mailer, Notifier: srv.Notifier,
 	})

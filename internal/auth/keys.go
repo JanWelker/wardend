@@ -246,8 +246,14 @@ func createCodeKey(path string) (crypto.CodeKey, error) {
 
 func parseCodeKey(b []byte) (crypto.CodeKey, error) {
 	key, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil || len(key) != crypto.CodeSecretLen {
-		return nil, fmt.Errorf("%s: expected %d hex-encoded bytes", CodeKeyFile, crypto.CodeSecretLen)
+	if err != nil {
+		return nil, fmt.Errorf("%s: not hex-encoded; expected %d hex-encoded bytes", CodeKeyFile, crypto.CodeSecretLen)
+	}
+	if len(key) < crypto.CodeSecretLen {
+		return nil, fmt.Errorf("%s: key of %d bytes is too short; expected %d hex-encoded bytes", CodeKeyFile, len(key), crypto.CodeSecretLen)
+	}
+	if len(key) != crypto.CodeSecretLen {
+		return nil, fmt.Errorf("%s: key of %d bytes; expected %d hex-encoded bytes", CodeKeyFile, len(key), crypto.CodeSecretLen)
 	}
 	return key, nil
 }
@@ -297,4 +303,144 @@ func SigningKeyID(key *rsa.PrivateKey) (string, error) {
 // it protects.
 func CodeKeyID(key crypto.CodeKey) string {
 	return crypto.HashCode(key, crypto.PurposeKeyID, "")
+}
+
+// Key files named by WARDEND_RSA_KEY_FILE and WARDEND_CODE_KEY_FILE live
+// outside the data directory, typically a mounted Kubernetes or Docker
+// secret. The server only reads them: it never creates, rewrites or chmods
+// such a file, because the mount is read-only, the file belongs to the
+// orchestrator, and a key the server made up would silently differ from the
+// one the operator keeps (and backs up) in the secret store.
+
+// maxKeyFileSize bounds what is read from an operator-named key file; both
+// key formats are a few kilobytes at most.
+const maxKeyFileSize = 64 << 10
+
+// LoadKeyFrom reads the signing key from path, a file outside the data
+// directory (WARDEND_RSA_KEY_FILE). The file must exist, pass
+// readExternalKeyFile's checks and hold an RSA private key of at least 2048
+// bits in PEM (PKCS #8 "PRIVATE KEY", as the server writes it, or PKCS #1
+// "RSA PRIVATE KEY"); anything else refuses the start.
+func LoadKeyFrom(path string) (*rsa.PrivateKey, error) {
+	b, err := readExternalKeyFile(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := parseKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return key, nil
+}
+
+// LoadCodeKeyFrom reads the code key from path, a file outside the data
+// directory (WARDEND_CODE_KEY_FILE), in the format of code.key: 32 bytes,
+// hex-encoded, surrounding white space ignored.
+func LoadCodeKeyFrom(path string) (crypto.CodeKey, error) {
+	b, err := readExternalKeyFile(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := parseCodeKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return key, nil
+}
+
+// readExternalKeyFile reads a key file the server does not own. Symbolic
+// links are followed (a Kubernetes secret volume links every key through
+// ..data to a timestamped directory) and the file reached must be a regular
+// file. Its mode must give others no access at all and nobody but the owner
+// write access; group read is allowed, because a secret volume with an
+// fsGroup makes its files 0440 owned by root and that group, and the server
+// reads them through the group. The directory, the owner and the file system
+// are not checked: they belong to the orchestrator. Nothing is changed: a
+// file that fails the check refuses the start with the fix in the message.
+func readExternalKeyFile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the path is an operator setting by design
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%s does not exist; the server does not create a key file named by this setting: "+
+				"put the key there (for an existing installation the file of the same name in the data directory), "+
+				"or unset the setting to keep the key in the data directory", path)
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	perm := st.Mode().Perm()
+	if perm&0o007 != 0 {
+		return nil, fmt.Errorf("%s has mode %04o and is accessible by others; give it mode 0400, or 0440 "+
+			"when the server reads it through its group (Kubernetes: defaultMode 0440 with fsGroup; Docker: the secret's mode)", path, perm)
+	}
+	if perm&0o020 != 0 {
+		return nil, fmt.Errorf("%s has mode %04o and is writable by its group; give it mode 0400 or 0440", path, perm)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxKeyFileSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(b) > maxKeyFileSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes: not a key file", path, maxKeyFileSize)
+	}
+	return b, nil
+}
+
+// StaleKeyFile describes a key file left in the data directory while the
+// key is read from elsewhere.
+type StaleKeyFile int
+
+const (
+	NoStaleKeyFile    StaleKeyFile = iota // none, or it is the configured file itself
+	StaleSameKey                          // a copy of the key in use
+	StaleDifferentKey                     // another key, or a file that does not parse
+)
+
+// CheckStaleKeyFile looks for the key file name (KeyFile or CodeKeyFile) in
+// dataDir when the key in use, with identifier id (SigningKeyID,
+// CodeKeyID), was read from external. The file is only read, never changed
+// or removed: deleting a key is the operator's decision.
+func CheckStaleKeyFile(dataDir, name, external, id string) StaleKeyFile {
+	path := filepath.Join(dataDir, name)
+	st, err := os.Stat(path)
+	if err != nil {
+		return NoStaleKeyFile
+	}
+	if ext, err := os.Stat(external); err == nil && os.SameFile(st, ext) {
+		return NoStaleKeyFile
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // G304: operator-configured data dir plus a constant name
+	if err != nil || len(b) > maxKeyFileSize {
+		return StaleDifferentKey
+	}
+	var got string
+	switch name {
+	case KeyFile:
+		k, err := parseKey(b)
+		if err != nil {
+			return StaleDifferentKey
+		}
+		if got, err = SigningKeyID(k); err != nil {
+			return StaleDifferentKey
+		}
+	case CodeKeyFile:
+		k, err := parseCodeKey(b)
+		if err != nil {
+			return StaleDifferentKey
+		}
+		got = CodeKeyID(k)
+	default:
+		return StaleDifferentKey
+	}
+	if crypto.ConstantTimeEqual(got, id) {
+		return StaleSameKey
+	}
+	return StaleDifferentKey
 }

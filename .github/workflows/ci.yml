@@ -4,7 +4,20 @@
 # dependency-review and CodeQL have none (see the Makefile header for what
 # `make check` covers). The main ruleset requires every job
 # by name: a new job must be added to the ruleset in the same change, or it
-# blocks nothing. No path filters: every job reports on every pull request.
+# blocks nothing.
+#
+# Path gate: every job starts and reports on every pull request (no trigger
+# path filters, which would leave a required check unreported). A gated job
+# checks out with fetch-depth 2, runs .github/actions/changed with its PATHS_*
+# list below, and its other steps carry `if: steps.paths.outputs.match ==
+# 'true'`: on a pull request that changes none of its paths the job passes
+# without doing work, and says so in its log and summary. Pushes to main run
+# everything and are the backstop. A change to this file or to the action runs
+# every job. A new job gets a list of everything it reads (Makefile targets,
+# embedded files, files its tests open) that errs towards running, or no gate.
+# Ungated: actionlint, zizmor (seconds), dependency-review (cheap, security),
+# and CodeQL in codeql.yml (its required check is the code-scanning result,
+# which appears only when an analysis is uploaded).
 name: CI
 
 "on":
@@ -80,6 +93,88 @@ env:
   # renovate-postgres: depName=postgres
   POSTGRES_OLDEST_IMAGE: postgres:15.20@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd
 
+  # Path lists of the gated jobs (git glob pathspecs, `!` excludes; see
+  # .github/actions/changed). ci.yml and the action always match. The gate
+  # steps carry `zizmor: ignore[self-repository]`: zizmor suggests the `$/`
+  # form of a local action, which the pinned actionlint rejects.
+  # Go source anywhere (gofmt also walks .claude/), the embedded files under
+  # cmd/ and internal/ (migrations, templates, static files, JSON), testdata,
+  # the module files, the Makefile and the linter config.
+  PATHS_GO: |
+    **/*.go
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    Makefile
+    .golangci.yml
+  # The tests also open files outside the Go tree: docs/configuration.md
+  # (internal/api/accounts), the chart templates (internal/server) and
+  # .upstream/*.json (scripts/upstream).
+  PATHS_GO_TEST: |
+    **/*.go
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    Makefile
+    .golangci.yml
+    docs/configuration.md
+    charts/wardend/templates/**
+    .upstream/**
+  # The binary: test files and testdata are not compiled into it.
+  PATHS_BUILD: |
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    Makefile
+    !**/*_test.go
+    !**/testdata/**
+  # The image: what the Dockerfile copies and builds (.dockerignore keeps out
+  # docs, scripts, the Makefile and *.md); LICENSE is copied into it.
+  PATHS_IMAGE: |
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    LICENSE
+    Dockerfile
+    .dockerignore
+    !**/*_test.go
+    !**/testdata/**
+  # The image, cmd/wardend-e2e (under cmd/) and the pinned bw CLI.
+  PATHS_E2E: |
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    LICENSE
+    Dockerfile
+    .dockerignore
+    .github/bw-cli/**
+    !**/*_test.go
+    !**/testdata/**
+  PATHS_CHART: |
+    charts/**
+    Makefile
+  # The chart, its install script and the image it installs.
+  PATHS_CHART_E2E: |
+    cmd/**
+    internal/**
+    go.mod
+    go.sum
+    LICENSE
+    Dockerfile
+    .dockerignore
+    charts/**
+    scripts/chart/**
+    !**/*_test.go
+    !**/testdata/**
+  PATHS_HADOLINT: |
+    Dockerfile
+    Makefile
+
 jobs:
   # gofmt and go vet.
   lint:
@@ -89,11 +184,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make fmt
-      - run: make vet
+      - if: steps.paths.outputs.match == 'true'
+        run: make fmt
+      - if: steps.paths.outputs.match == 'true'
+        run: make vet
 
   # golangci-lint runs through `go run`, i.e. built with the project's own Go
   # toolchain: a prebuilt binary can lag behind the go.mod version.
@@ -104,10 +207,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make lint
+      - if: steps.paths.outputs.match == 'true'
+        run: make lint
 
   test:
     runs-on: ubuntu-24.04
@@ -116,11 +226,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO_TEST }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make test
+      - if: steps.paths.outputs.match == 'true'
+        run: make test
       - name: Coverage summary
+        if: steps.paths.outputs.match == 'true'
         run: |
           {
             echo "### Coverage"
@@ -129,7 +247,8 @@ jobs:
             go tool cover -func=coverage.out | tail -n 25
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage.out
@@ -154,10 +273,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO_TEST }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Start PostgreSQL
+        if: steps.paths.outputs.match == 'true'
         run: |
           image="$POSTGRES_NEWEST_IMAGE"
           [ "$PG_WHICH" = newest ] || image="$POSTGRES_OLDEST_IMAGE"
@@ -173,7 +299,8 @@ jobs:
           done
           docker logs postgres >&2
           exit 1
-      - run: make test
+      - if: steps.paths.outputs.match == 'true'
+        run: make test
       - name: PostgreSQL logs
         if: failure()
         run: docker logs postgres 2>&1 | tail -n 200
@@ -187,10 +314,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make fuzz FUZZTIME=20s
+      - if: steps.paths.outputs.match == 'true'
+        run: make fuzz FUZZTIME=20s
       # A failing input is written to testdata/fuzz/<Name>/; keep it.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -207,10 +341,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make vuln
+      - if: steps.paths.outputs.match == 'true'
+        run: make vuln
 
   # go mod verify checks the module cache against go.sum; tidy must be a no-op.
   modules:
@@ -220,10 +361,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_GO }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: make tidy
+      - if: steps.paths.outputs.match == 'true'
+        run: make tidy
 
   # Native cross-compilation, CGO off: the binary must be fully static.
   build:
@@ -237,15 +385,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_BUILD }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build linux/${{ matrix.goarch }}
+        if: steps.paths.outputs.match == 'true'
         env:
           GOOS: linux
           GOARCH: ${{ matrix.goarch }}
         run: make build
       - name: Check the binary is static
+        if: steps.paths.outputs.match == 'true'
         shell: bash
         run: |
           info="$(file bin/wardend)"
@@ -259,7 +415,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_HADOLINT }}
       - name: Install hadolint
+        if: steps.paths.outputs.match == 'true'
         # Verified against the SHA-256 digest GitHub records for the asset.
         env:
           GH_TOKEN: ${{ github.token }}
@@ -270,7 +432,8 @@ jobs:
           want="$(gh api "repos/hadolint/hadolint/releases/tags/$HADOLINT_VERSION" --jq ".assets[] | select(.name == \"$asset\") | .digest")"
           echo "${want#sha256:}  $RUNNER_TEMP/$asset" | sha256sum -c --strict -
           install -m 0755 "$RUNNER_TEMP/$asset" "$bin/hadolint"
-      - run: make hadolint
+      - if: steps.paths.outputs.match == 'true'
+        run: make hadolint
 
   actionlint:
     runs-on: ubuntu-24.04
@@ -346,10 +509,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_IMAGE }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=${{ env.BUILDKIT_IMAGE }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -361,6 +531,7 @@ jobs:
           cache-from: type=gha,scope=ci-${{ matrix.arch }}
           cache-to: type=gha,scope=ci-${{ matrix.arch }},mode=max
       - name: Install trivy
+        if: steps.paths.outputs.match == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TRIVY_OS: ${{ matrix.trivy-os }}
@@ -375,10 +546,12 @@ jobs:
       # Fails on a fixable HIGH or CRITICAL finding: the Go toolchain, a
       # module, or the web vault's bundled files.
       - name: Trivy scan
+        if: steps.paths.outputs.match == 'true'
         run: |
           trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
             --exit-code 1 wardend:ci
       - name: Image properties
+        if: steps.paths.outputs.match == 'true'
         run: |
           user="$(docker image inspect wardend:ci --format '{{.Config.User}}')"
           test "$user" = "65532:65532"
@@ -407,16 +580,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_E2E }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - if: steps.paths.outputs.match == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=${{ env.BUILDKIT_IMAGE }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
@@ -426,12 +608,14 @@ jobs:
             COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=ci-amd64
       - name: Install the Bitwarden CLI
+        if: steps.paths.outputs.match == 'true'
         run: |
           npm ci --ignore-scripts --prefix .github/bw-cli
           echo "$GITHUB_WORKSPACE/.github/bw-cli/node_modules/.bin" >> "$GITHUB_PATH"
       # A throwaway CA and a leaf certificate for localhost, valid for a day.
       # Written to the runner temp directory, never to the workspace.
       - name: Create a test CA and certificate
+        if: steps.paths.outputs.match == 'true'
         run: |
           set -euo pipefail
           pki="$RUNNER_TEMP/pki" && mkdir -p "$pki"
@@ -469,6 +653,7 @@ jobs:
       # WARDEND_DOMAIN carries the public https origin, so links and origins
       # match what the clients see; signups are on for the test account.
       - name: Start wardend and the TLS proxy
+        if: steps.paths.outputs.match == 'true'
         run: |
           docker network create wardend-e2e
           docker volume create wardend-e2e-data
@@ -523,18 +708,21 @@ jobs:
           docker logs wardend >&2
           exit 1
       - name: Probe /alive over TLS
+        if: steps.paths.outputs.match == 'true'
         run: curl -fsS --cacert "$RUNNER_TEMP/pki/ca.pem" "${E2E_URL}/alive"
       # The Bitwarden CLI cannot register an account; cmd/wardend-e2e does the
       # client-side key derivation and key generation and exits 0 only when
       # the account exists and can log in. Go trusts the test CA through
       # SSL_CERT_FILE (added to the system roots on Linux).
       - name: Register the test account
+        if: steps.paths.outputs.match == 'true'
         run: |
           SSL_CERT_FILE="$RUNNER_TEMP/pki/ca.pem" go run ./cmd/wardend-e2e register \
             --server "$E2E_URL" \
             --email "$E2E_EMAIL" \
             --password-env BW_PASSWORD
       - name: Drive the server with bw
+        if: steps.paths.outputs.match == 'true'
         env:
           BW_NOINTERACTION: "true"
         run: |
@@ -568,7 +756,7 @@ jobs:
           test "$(bw get password "$id")" = s3cret
           bw logout
       - name: Data is in PostgreSQL
-        if: matrix.db == 'postgres'
+        if: matrix.db == 'postgres' && steps.paths.outputs.match == 'true'
         run: |
           set -euo pipefail
           n="$(docker exec postgres psql -U wardend -d wardend -tAc "select count(*) from ciphers")"
@@ -603,10 +791,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_CHART }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
       - name: Install helm-unittest, helm-docs, kubeconform
+        if: steps.paths.outputs.match == 'true'
         # Each asset is verified against the SHA-256 digest GitHub records.
         env:
           GH_TOKEN: ${{ github.token }}
@@ -629,7 +824,8 @@ jobs:
           fetch yannh/kubeconform "$KUBECONFORM_VERSION" kubeconform-linux-amd64.tar.gz
           tar -xz -C "$bin" -f "$RUNNER_TEMP/kubeconform-linux-amd64.tar.gz" kubeconform
           helm plugin list
-      - run: make chart
+      - if: steps.paths.outputs.match == 'true'
+        run: make chart
 
   # Installs the chart on a kind cluster with the image built in this run
   # (loaded into the node, pullPolicy Never) in a namespace that enforces the
@@ -645,10 +841,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          fetch-depth: 2
+      - id: paths
+        uses: ./.github/actions/changed # zizmor: ignore[self-repository]
+        with:
+          paths: ${{ env.PATHS_CHART_E2E }}
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=${{ env.BUILDKIT_IMAGE }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - if: steps.paths.outputs.match == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
@@ -658,10 +861,12 @@ jobs:
             VERSION=chart-e2e
             COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=ci-amd64
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - if: steps.paths.outputs.match == 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
       - name: Install kind and kubectl
+        if: steps.paths.outputs.match == 'true'
         # kind is verified against the digest GitHub records, kubectl against
         # the .sha256 file Kubernetes publishes next to the binary.
         env:
@@ -678,8 +883,10 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/kubectl" "$bin/kubectl"
           kind version
           kubectl version --client
-      - run: scripts/chart/e2e.sh wardend:chart-e2e
+      - if: steps.paths.outputs.match == 'true'
+        run: scripts/chart/e2e.sh wardend:chart-e2e
       - name: Install kubectl for the CloudNativePG variant
+        if: steps.paths.outputs.match == 'true'
         run: |
           bin="$RUNNER_TEMP/bin-cnpg" && mkdir -p "$bin"
           url="https://dl.k8s.io/release/${KUBECTL_VERSION_CNPG}/bin/linux/amd64/kubectl"
@@ -687,6 +894,7 @@ jobs:
           echo "$(curl -fsSL --retry 3 "$url.sha256")  $RUNNER_TEMP/kubectl-cnpg" | sha256sum -c --strict -
           install -m 0755 "$RUNNER_TEMP/kubectl-cnpg" "$bin/kubectl"
       - name: Chart e2e with CloudNativePG
+        if: steps.paths.outputs.match == 'true'
         run: |
           PATH="$RUNNER_TEMP/bin-cnpg:$PATH" E2E_VARIANT=cnpg CLUSTER=wardend-e2e-cnpg \
             KIND_NODE_IMAGE="$KIND_NODE_IMAGE_CNPG" scripts/chart/e2e.sh wardend:chart-e2e

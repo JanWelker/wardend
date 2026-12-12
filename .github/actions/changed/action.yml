@@ -1,0 +1,110 @@
+---
+# Path gate for the jobs of ci.yml. The ruleset requires every job by name, so
+# a path filter on the trigger (or a job-level `if`) cannot be used: a filtered
+# workflow never reports and blocks the pull request. Instead every job starts,
+# runs checkout and this action, and its other steps carry
+# `if: steps.paths.outputs.match == 'true'`.
+#
+# Rules:
+# - Only pull_request events are gated. Every other event (push to main,
+#   merge_group, schedule, workflow_dispatch) is a match.
+# - The diff is the pull request's own change: the merge commit the
+#   pull_request checkout holds against its first parent (the base it was
+#   merged onto), so a branch that is behind does not count other people's
+#   changes. Needs `fetch-depth: 2` on the checkout; without it the action
+#   falls back to the event's base sha, fetched if missing.
+# - Fail open: when the diff cannot be computed the result is a match.
+# - A change to ci.yml or to this action is a match for every job.
+#
+# Each line of `paths` is a git glob pathspec (`*` stays inside one directory,
+# `**/` crosses them); a line starting with `!` excludes, for every line.
+name: Changed paths
+description: Sets match=true unless this is a pull request that changes none of the paths.
+inputs:
+  paths:
+    description: Git glob pathspecs, one per line, such as internal/**; a leading ! excludes
+    required: true
+outputs:
+  match:
+    description: "'true' or 'false'"
+    value: ${{ steps.diff.outputs.match }}
+runs:
+  using: composite
+  steps:
+    - id: diff
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+        EVENT: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        # No -e: every failure below must end in match=true, never in a skip.
+        set +e -uo pipefail
+
+        # Prints the decision, writes it to the job summary and the output.
+        # Paths are printed after a prefix, never at the start of a line, so a
+        # file name cannot be read as a workflow command.
+        decide() {
+          local match="$1" why="$2" verdict=ran
+          [ "$match" = true ] || verdict=skipped
+          echo "path gate: ${GITHUB_JOB} ${verdict}: ${why}"
+          printf '### Path gate: %s %s\n\n%s\n' "$GITHUB_JOB" "$verdict" "$why" >> "$GITHUB_STEP_SUMMARY"
+          echo "match=$match" >> "$GITHUB_OUTPUT"
+          exit 0
+        }
+
+        if [ "$EVENT" != pull_request ]; then
+          decide true "event ${EVENT} runs every job"
+        fi
+
+        # The pull_request checkout is a merge commit: parent 1 is the base,
+        # parent 2 the pull request's head.
+        base=""
+        if parents="$(git rev-list --parents -n 1 HEAD 2>/dev/null)"; then
+          read -r _ p1 p2 extra <<< "$parents"
+          if [ -n "${p2:-}" ] && [ -z "${extra:-}" ] && [ "$p2" = "$HEAD_SHA" ] &&
+            git cat-file -e "${p1}^{commit}" 2>/dev/null; then
+            base="$p1"
+          fi
+        fi
+        if [ -z "$base" ] && [ -n "$BASE_SHA" ]; then
+          # Not a merge commit or a shallow checkout: diff against the base
+          # sha. Base changes the branch lacks then count too (more runs).
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null ||
+            git fetch --quiet --no-tags --depth=1 origin "$BASE_SHA"; then
+            base="$BASE_SHA"
+          fi
+        fi
+        [ -n "$base" ] || decide true "the base commit is not available, so every job runs"
+
+        if ! all="$(git diff --name-only --no-renames "$base" HEAD)"; then
+          decide true "git diff failed, so every job runs"
+        fi
+
+        specs=(':(glob).github/workflows/ci.yml' ':(glob).github/actions/changed/**')
+        while IFS= read -r line; do
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          case "$line" in
+            '') ;;
+            '!'*) specs+=(":(glob,exclude)${line#!}") ;;
+            *) specs+=(":(glob)${line}") ;;
+          esac
+        done <<< "$PATHS"
+
+        if ! hits="$(git diff --name-only --no-renames "$base" HEAD -- "${specs[@]}")"; then
+          decide true "git diff failed, so every job runs"
+        fi
+
+        n_all=0; [ -z "$all" ] || n_all="$(printf '%s\n' "$all" | wc -l)"
+        echo "::group::files changed by this pull request (${n_all})"
+        [ -z "$all" ] || printf '%s\n' "$all" | sed 's/^/  changed: /'
+        echo "::endgroup::"
+        if [ -n "$hits" ]; then
+          n_hits="$(printf '%s\n' "$hits" | wc -l)"
+          first="$(printf '%s\n' "$hits" | head -n 1)"
+          more=""; [ "$n_hits" -le 1 ] || more=" and $((n_hits - 1)) more"
+          decide true "relevant change: ${first}${more}"
+        fi
+        decide false "no relevant change (${n_all} files changed, none in this job's paths); the steps below did no work"

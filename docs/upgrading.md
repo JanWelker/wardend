@@ -62,3 +62,12 @@ When a release adds, renames or changes the default of a `WARDEND_*` variable, i
 notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
 [configuration.md](configuration.md)), so after an upgrade compare your settings with the
 reference.
+
+Changes worth checking after an upgrade:
+
+- `WARDEND_INVITATIONS_ALLOWED=false` now also covers organization invitations: an invitation of
+  an address without an account is recorded but mails nothing, and no organization invitation,
+  also one sent before the upgrade, lets an address register while the setting is off. Pending
+  invitees of such addresses register under the signup rules, or after you turn the setting on.
+- `WARDEND_HTTP_MAX_CONNECTIONS` (default 16384) caps open connections. An installation that
+  holds more WebSocket clients than that raises it.

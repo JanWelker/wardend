@@ -95,7 +95,8 @@ events), `twofactor` (2FA providers, passkey login), `emergency`, `admin`, `icon
 (web vault static files, /api/config, /alive), `sso` (OpenID Connect login: authorize/callback,
 the `authorization_code` grant, set-password, the provider session at refresh). `accounts` exports `Profile`, `UserDecryption`,
 `AccountKeys`, `PublicKeys`, `DeleteUser`, `CheckPassword`, `CheckPasswordLimited` (use on
-authenticated endpoints: per-user and global hashing caps), `CheckSecret` (password or
+authenticated endpoints: per-user and global hashing caps; routes without an access token take
+`d.Limits.UnauthHashSlot` or the `UnauthHashing` middleware before hashing), `CheckSecret` (password or
 protected-action OTP), `SaveWithNewStamp`; `identity` exports `CompleteLogin`, `LookupDevice` and
 `CheckClientVersion`; `vault` exports `AttachmentJSON`, `DownloadURL`, `ReadOnlyCipherJSON`; `orgs` exports
 `DeleteOrganization` (the one org-delete cascade, also used by admin). Cipher and collection

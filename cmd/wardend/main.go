@@ -87,10 +87,15 @@ func run() error {
 	defer func() { log.Info("stopped", "uptime", time.Since(started).Round(time.Second).String()) }()
 	srv.StartJobs()
 	hs := srv.HTTPServer()
+	ln, lerr := srv.Listen(ctx)
 	errc := make(chan error, 1)
 	go func() {
+		if lerr != nil {
+			errc <- lerr // shut down like a failed Serve
+			return
+		}
 		log.Info("listening", "version", version, "addr", cfg.ListenAddr, "domain", cfg.Domain)
-		errc <- hs.ListenAndServe()
+		errc <- hs.Serve(ln)
 	}()
 
 	var runErr error

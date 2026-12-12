@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
@@ -104,6 +105,16 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if !d.Limits.Login.Allow(httpx.IPKey(ip)) {
 		return tooMany()
 	}
+	// Every path below hashes once (the real check or its dummy twin): the
+	// server-wide cap of unauthenticated hashing applies.
+	// The slot is given back right after the check, not at the end of the
+	// request: the second factor that follows can wait on the user.
+	release, err := d.Limits.UnauthHashSlot(ctx)
+	if err != nil {
+		return err
+	}
+	release = sync.OnceFunc(release)
+	defer release()
 	u, err := d.Store.GetUserByEmail(ctx, email)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
@@ -142,6 +153,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	} else if !accounts.CheckPassword(u, password) {
 		return fail("password", msgBadCredentials)
 	}
+	release()
 	refund()
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"syscall"
 
 	"github.com/JanWelker/wardend/internal/db"
@@ -27,6 +28,8 @@ type Error struct {
 	Body any
 	// Compact selects the smaller error shape some newer endpoints use.
 	Compact bool
+	// RetryAfter, in seconds, is sent as the Retry-After header when set.
+	RetryAfter int
 }
 
 func (e *Error) Error() string {
@@ -64,6 +67,13 @@ func NotFound(msg string) *Error {
 // TooManyRequests returns a 429.
 func TooManyRequests() *Error {
 	return &Error{Status: http.StatusTooManyRequests, Message: "Too many requests, try again later."}
+}
+
+// Busy returns a 503 with Retry-After: the server is at a capacity limit
+// that is not the client's own (a shared concurrency cap), so the client
+// may try again shortly.
+func Busy() *Error {
+	return &Error{Status: http.StatusServiceUnavailable, Message: "The server is busy, try again later.", RetryAfter: 1}
 }
 
 // Internal wraps err as a generic 500.
@@ -177,6 +187,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 			attrs = append(attrs, "ip", ip.String())
 		}
 		log.Log(r.Context(), lvl, "request error", attrs...)
+	}
+	if he.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(he.RetryAfter))
 	}
 	var body any
 	switch {

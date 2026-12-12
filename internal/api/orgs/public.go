@@ -163,7 +163,10 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 					return err
 				}
 				created = true
-				if !mail {
+				// As an invite (members.go): with invitations of new
+				// addresses off the placeholder gets neither the invitation
+				// row nor the mail that would let it register.
+				if !mail && h.d.Config.InvitationsAllowed {
 					if err := tx.AddInvitation(ctx, email); err != nil {
 						return err
 					}
@@ -181,7 +184,7 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return httpx.Internal(err)
 		}
-		if mail {
+		if mail && (h.d.Config.InvitationsAllowed || !created) {
 			if err := h.sendInvite(ctx, u, o, nm.ID, &o.BillingEmail); err != nil {
 				app.Compensate(ctx, h.d.Log, "remove undelivered invitation", func(ctx context.Context) error {
 					if created {

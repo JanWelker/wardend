@@ -879,6 +879,15 @@ func deviceJSON(dv *model.Device) map[string]any {
 	}
 }
 
+// knownDevice answers the unauthenticated question the official clients ask
+// before login: has this e-mail address logged in from this device
+// identifier? They use the answer only to offer "log in with device". It
+// is true only for an identifier the account's own device sent, which is a
+// 128-bit random value the client generated: a caller who does not already
+// hold that device's identifier learns nothing, in particular not whether
+// the address has an account (false either way). The answer costs one
+// query whether or not the address exists, and the route is rate limited
+// per IP (Unauth), as upstream and vaultwarden answer it.
 func (h *handler) knownDevice(w http.ResponseWriter, r *http.Request) error {
 	b64 := strings.TrimRight(r.Header.Get("X-Request-Email"), "=")
 	devID := r.Header.Get("X-Device-Identifier")
@@ -967,6 +976,10 @@ func (h *handler) putDeviceToken(w http.ResponseWriter, r *http.Request) error {
 // (random, client-chosen) device id, so the effect is limited on purpose:
 // it can only switch push off for that device until the app registers
 // again, never read or change anything else, and it is rate limited per IP.
+// The answer is 200 whether or not such a device exists (upstream answers
+// 404 for an unknown one), so it cannot be used to probe identifiers. The
+// current official web, desktop and mobile clients do not call it; it stays
+// for older apps, as in vaultwarden.
 func (h *handler) clearDeviceToken(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	if !crypto.IsUUID(id) {

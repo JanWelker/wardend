@@ -20,6 +20,7 @@ written. Test yours with the checks at the end.
 | `Origin` | Pass the `Origin` header on unchanged. A WebSocket upgrade whose `Origin` is neither empty, nor `WARDEND_DOMAIN`'s origin, nor a browser extension or desktop app origin is refused. |
 | Body size | Attachments up to `WARDEND_MAX_ATTACHMENT_SIZE` (100 MiB), file Sends up to `WARDEND_MAX_SEND_FILE_SIZE` (100 MiB) and imports up to `WARDEND_MAX_IMPORT_BODY` (64 MiB) are accepted by default. The proxy's limit must be at least as large as the largest of the values you use. |
 | Path prefix | With `WARDEND_DOMAIN=https://example.com/vault` the server removes `/vault` itself. The proxy must forward the path unchanged, not strip it. |
+| Connections | The server holds at most `WARDEND_HTTP_MAX_CONNECTIONS` (16384) open connections and answers 503 past that, health routes excepted. Behind a proxy these are the proxy's connections: one per WebSocket plus its keep-alive pool. Limit client connections at the proxy (nginx `worker_connections`, `limit_conn`; upstream `max_conns`) to stay below it, so the proxy queues or refuses clients before the server refuses the proxy. |
 | Timeouts | The server allows 10 minutes to read a whole request (`WARDEND_HTTP_READ_TIMEOUT`), so a slow upload can take that long. No proxy timeout shorter than the slowest upload you want to allow should sit in front of it. |
 
 The server takes the client address from the right of `X-Forwarded-For`, skipping every address in

@@ -210,9 +210,16 @@ func completable(ctx context.Context, st *store.Store, u *model.User, info app.R
 // admin invitation token, or an emergency access invitation that was mailed
 // to the address. An emergency invitation link handed to the grantor (no
 // mail) proves nothing about who uses it, and any user may create one, so it
-// needs the signup rules like any other registration.
+// needs the signup rules like any other registration. With invitations of
+// new addresses off (WARDEND_INVITATIONS_ALLOWED=false) no invitation
+// permits anything: organizations still invite addresses without an
+// account, so that the answer does not tell whether one exists, but such an
+// invitation does not open registration.
 func (h *handler) invitePermits(info app.RegistrationInfo) bool {
-	return info.OrgMemberID != "" || (info.EmergencyAccessID != "" && info.EmailVerified && h.d.Config.InvitationsAllowed)
+	if !h.d.Config.InvitationsAllowed {
+		return false
+	}
+	return info.OrgMemberID != "" || (info.EmergencyAccessID != "" && info.EmailVerified)
 }
 
 // registrationPossible mirrors the checks of the registration transaction
@@ -529,8 +536,13 @@ func (h *handler) register(w http.ResponseWriter, r *http.Request, legacy bool) 
 	} else if !ok {
 		return notAllowed
 	}
+	release, err := d.Limits.UnauthHashSlot(ctx)
+	if err != nil {
+		return err
+	}
 	pw := &model.User{}
 	accounts.SetPassword(d.Config, pw, data.hash)
+	release()
 	err = d.Store.Tx(ctx, func(tx *store.Store) error {
 		existing, err := tx.GetUserByEmail(ctx, email)
 		switch {

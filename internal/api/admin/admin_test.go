@@ -1040,3 +1040,63 @@ func TestUsersPageShowsKDFAndMarksWeak(t *testing.T) {
 		t.Errorf("weak Argon2 account: %s", r)
 	}
 }
+
+// "Sign out all users" ends every session of every user, as Deauthorize does
+// for one, after a confirmation page.
+func TestSignOutAllUsers(t *testing.T) {
+	srv := newSrv(t)
+	ctx := context.Background()
+	alice := srv.NewUser("alice@example.com")
+	bob := srv.NewUser("bob@example.com")
+	before, err := srv.Deps.Store.GetUserByEmail(ctx, alice.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(t, srv)
+	b.mustLogin()
+	csrf := b.pageCSRF()
+
+	resp, page := b.do(http.MethodGet, "/admin/users/sign-out-all", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(page, `action="/admin/users/sign-out-all"`) || !strings.Contains(page, "Yes, sign out all users") {
+		t.Fatalf("confirmation page: %d %s", resp.StatusCode, page)
+	}
+	for _, c := range []*testutil.Client{alice, bob} {
+		if st := c.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+			t.Fatalf("precondition %s: %d", c.Email, st)
+		}
+	}
+	if resp, body := b.post("/admin/users/sign-out-all", csrf, nil); resp.StatusCode != http.StatusOK || !strings.Contains(body, "2 users") {
+		t.Fatalf("sign out all: %d %s", resp.StatusCode, body)
+	}
+	for _, c := range []*testutil.Client{alice, bob} {
+		if st := c.GetJSON("/api/accounts/profile", nil); st != http.StatusUnauthorized {
+			t.Errorf("%s: access token still valid: %d", c.Email, st)
+		}
+		if st, _ := c.Refresh(); st == http.StatusOK {
+			t.Errorf("%s: refresh token still valid", c.Email)
+		}
+		uid := c.UserID
+		if uid == "" {
+			u, err := srv.Deps.Store.GetUserByEmail(ctx, c.Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uid = u.ID
+		}
+		pushed := false
+		for _, n := range srv.Notifier.Recorded() {
+			pushed = pushed || (n.Type == app.LogOut && n.ObjectID == uid)
+		}
+		if !pushed {
+			t.Errorf("%s: no logout push", c.Email)
+		}
+	}
+	if err := srv.Deps.Store.UpdateUser(ctx, before); !errors.Is(err, store.ErrStale) {
+		t.Errorf("write-back of the user loaded before: %v, want ErrStale", err)
+	}
+	// They log in again as usual.
+	alice.MustLogin()
+	if st := alice.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+		t.Errorf("login after sign-out: %d", st)
+	}
+}

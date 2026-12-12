@@ -18,8 +18,8 @@ These are the entries a first start creates, with what losing each one costs.
 | Entry | What it is | If you lose it |
 | --- | --- | --- |
 | `db.sqlite3` (with `-wal` and `-shm` while the server runs) | The SQLite database. Not used with PostgreSQL. | Everything in it: accounts, vault items, organizations, settings. This is the vault. |
-| `rsa_key.pem` | Key that signs access tokens and the links the server mails or hands out (invitations, verification, downloads, "remember this device", admin session). Mode `0600`; the server refuses to start with a file group- or world-readable. | A new key is created at the next start. Access tokens, invitation and verification links, download links and remembered devices stop working. Refresh tokens are stored in the database and are not signed with this key, so clients normally get new access tokens by themselves, but do not count on it. |
-| `code.key` | Secret that protects short codes (mailed e-mail codes, Send codes) and encrypts the tokens the identity provider gave for SSO sessions. Mode `0600`. | A new one is created at the next start. Pending codes stop working, and SSO sessions can no longer check the provider: those users log in again through the provider. |
+| `rsa_key.pem` | Key that signs access tokens and the links the server mails or hands out (invitations, verification, account deletion, downloads, admin session). Mode `0600`: the server sets a group- or world-readable file of its own back to `0600` with a warning, and refuses to start when it cannot. | A new key is created at the next start, and every user is signed out: all sessions, links signed with the old key and remembered two-step login devices end, and everyone logs in again with their master password. |
+| `code.key` | Secret that protects short codes (mailed e-mail codes, Send codes) and encrypts the tokens the identity provider gave for SSO sessions. Mode `0600`, handled like `rsa_key.pem`. | A new one is created at the next start, and every user is signed out as for `rsa_key.pem`. Pending codes stop working; SSO users log in again through the provider. |
 | `attachments/` | Encrypted attachment files, by item. | The files. The items stay, their attachments cannot be downloaded. |
 | `sends/` | Encrypted file Send files. | The same for file Sends. |
 | `icon_cache/` | Site icons fetched by the server. | Nothing: they are fetched again. |
@@ -29,7 +29,9 @@ These are the entries a first start creates, with what losing each one costs.
 
 The private keys (`rsa_key.pem`, `code.key`) are secrets. Whoever can read them can forge tokens
 for every user or read stored provider tokens, so the backup is as sensitive as the server.
-Encrypt it and keep it away from the server. The vault items themselves are encrypted by the
+Encrypt it and keep it away from the server. If a backup or the data directory leaks, replace the
+keys as [security-model.md](security-model.md#if-someone-reads-the-data-directory-or-a-backup)
+describes. The vault items themselves are encrypted by the
 users' keys and are not readable from a backup without the users' master passwords, but a copy of
 the database still shows e-mail addresses, organization structure and other metadata.
 

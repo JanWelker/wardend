@@ -3,7 +3,7 @@
 <p class="error">{{.Message}}</p>
 <form method="post" action="{{.Action}}" class="inline">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<button type="submit" class="danger">Yes, delete</button>
+<button type="submit" class="danger">{{if .Button}}{{.Button}}{{else}}Yes, delete{{end}}</button>
 </form>
 <a href="{{.Back}}">Cancel</a>
 {{template "foot" .}}

@@ -231,10 +231,6 @@ func TestLoadOrCreateKey(t *testing.T) {
 	if err != nil || !k1.Equal(k2) {
 		t.Fatalf("reload: %v", err)
 	}
-	os.Chmod(filepath.Join(dir, KeyFile), 0o644)
-	if _, err := LoadOrCreateKey(dir); err == nil {
-		t.Fatal("world-readable key accepted")
-	}
 	os.WriteFile(filepath.Join(dir, KeyFile), []byte("garbage"), 0o600)
 	os.Chmod(filepath.Join(dir, KeyFile), 0o600)
 	if _, err := LoadOrCreateKey(dir); err == nil {
@@ -257,11 +253,6 @@ func TestLoadOrCreateCodeKey(t *testing.T) {
 	if err != nil || string(k1) != string(k2) {
 		t.Fatalf("reload: %v", err)
 	}
-	os.Chmod(path, 0o640)
-	if _, err := LoadOrCreateCodeKey(dir); err == nil {
-		t.Fatal("group-readable code key accepted")
-	}
-	os.Chmod(path, 0o600)
 	os.WriteFile(path, []byte("abcd\n"), 0o600)
 	if _, err := LoadOrCreateCodeKey(dir); err == nil {
 		t.Fatal("short code key accepted")

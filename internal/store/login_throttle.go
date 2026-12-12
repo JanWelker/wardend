@@ -22,17 +22,28 @@ const (
 	LoginAttemptUntracked
 )
 
+// LoginDevice names the device a per-device login throttle row belongs to.
+type LoginDevice struct {
+	DeviceID string
+	UserID   string
+}
+
 // BeginLoginAttempt counts one master password check of the address whose
 // keyed hash is addressHash BEFORE the password is compared. The check and
 // the increment are one guarded UPDATE, as BeginTwoFactorAttempt: of any
 // number of parallel requests at most threshold pass between two windows, and
 // two parallel failures are both counted.
 //
-// The table holds at most maxEntries rows. A new address over that bound
-// takes the place of the least recently used address that never reached a
-// window (it has fewer than threshold failures to lose); an address with a
-// window history is kept until DeleteIdleLoginThrottles forgets it.
-func (s *Store) BeginLoginAttempt(ctx context.Context, addressHash string, now time.Time, threshold, maxEntries int) (LoginAttempt, error) {
+// The table holds at most maxEntries address rows. A new address over that
+// bound takes the place of the least recently used address that never
+// reached a window (it has fewer than threshold failures to lose); an address
+// with a window history is kept until DeleteIdleLoginThrottles forgets it.
+//
+// With dev, a new row belongs to that device (a device that completed a
+// login before): such rows are bounded by the devices table, are not counted
+// against maxEntries, are never evicted, and are deleted with the device.
+func (s *Store) BeginLoginAttempt(ctx context.Context, addressHash string, dev *LoginDevice, now time.Time,
+	threshold, maxEntries int) (LoginAttempt, error) {
 	const count = `UPDATE login_throttle SET failures = failures + 1, updated_at = ?
 		WHERE address_hash=? AND failures < ? AND (locked_until IS NULL OR locked_until <= ?)`
 	n, err := s.exec(ctx, count, tv(now), addressHash, threshold, tv(now))
@@ -58,13 +69,21 @@ func (s *Store) BeginLoginAttempt(ctx context.Context, addressHash string, now t
 			}
 			return err
 		}
+		if dev != nil {
+			if _, err := tx.exec(ctx, `INSERT INTO login_throttle (address_hash, failures, lockouts, updated_at, device_uuid, user_uuid)
+				VALUES (?, 1, 0, ?, ?, ?)`, addressHash, tv(now), dev.DeviceID, dev.UserID); err != nil {
+				return err
+			}
+			res = LoginAttemptAllowed
+			return nil
+		}
 		var rows int
-		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_throttle`).Scan(&rows); err != nil {
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_throttle WHERE device_uuid IS NULL`).Scan(&rows); err != nil {
 			return err
 		}
 		if rows >= maxEntries {
 			n, err := tx.exec(ctx, `DELETE FROM login_throttle WHERE address_hash = (SELECT address_hash FROM login_throttle
-				WHERE lockouts = 0 ORDER BY updated_at, address_hash LIMIT 1)`)
+				WHERE lockouts = 0 AND device_uuid IS NULL ORDER BY updated_at, address_hash LIMIT 1)`)
 			if err != nil {
 				return err
 			}

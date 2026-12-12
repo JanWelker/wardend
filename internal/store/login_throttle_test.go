@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/model"
 	"github.com/JanWelker/wardend/internal/store"
 )
 
 func beginLogin(t *testing.T, s *store.Store, key string, at time.Time, maxEntries int) store.LoginAttempt {
 	t.Helper()
-	res, err := s.BeginLoginAttempt(context.Background(), key, at, 3, maxEntries)
+	res, err := s.BeginLoginAttempt(context.Background(), key, nil, at, 3, maxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,5 +85,47 @@ func TestDeleteIdleLoginThrottles(t *testing.T) {
 	}
 	if r := beginLogin(t, s, "recent", now.Add(23*time.Hour), 100); r != store.LoginAttemptAllowed {
 		t.Fatalf("recent: %v", r)
+	}
+}
+
+// Device rows do not count against the address bound, are never evicted for
+// a new address, and go with their device.
+func TestLoginThrottleDeviceRows(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := newUser("dev@example.com")
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	d := &model.Device{ID: "dev1", UserID: u.ID, CreatedAt: now, UpdatedAt: now, Name: "n", Type: 9}
+	if err := s.CreateDevice(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	dev := &store.LoginDevice{DeviceID: d.ID, UserID: u.ID}
+	res, err := s.BeginLoginAttempt(ctx, "devrow", dev, now, 3, 1)
+	if err != nil || res != store.LoginAttemptAllowed {
+		t.Fatalf("device row: %v %v", res, err)
+	}
+	// The one address slot is still free, and taking it does not evict the device row.
+	if r := beginLogin(t, s, "addr", now, 1); r != store.LoginAttemptAllowed {
+		t.Fatalf("addr: %v", r)
+	}
+	if r := beginLogin(t, s, "addr2", now.Add(time.Second), 1); r != store.LoginAttemptAllowed {
+		t.Fatalf("addr2: %v", r)
+	}
+	for range 2 {
+		if res, err := s.BeginLoginAttempt(ctx, "devrow", dev, now, 3, 1); err != nil || res != store.LoginAttemptAllowed {
+			t.Fatalf("device row evicted or refused early: %v %v", res, err)
+		}
+	}
+	if res, _ := s.BeginLoginAttempt(ctx, "devrow", dev, now, 3, 1); res != store.LoginAttemptRefused {
+		t.Fatalf("device row over threshold: %v", res)
+	}
+	if err := s.DeleteDevice(ctx, d.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.DeleteIdleLoginThrottles(ctx, now.Add(time.Hour))
+	if err != nil || n != 1 { // only addr2 is left to forget
+		t.Fatalf("rows left after the device was removed: %d %v", n, err)
 	}
 }

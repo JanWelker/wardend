@@ -108,7 +108,15 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	var account *model.User
+	if err == nil {
+		account = u
+	}
+	// A device that completed a login for the account before: exempt from
+	// the account-wide in-memory backstop, and counted on its own row of the
+	// persistent throttle.
+	knownDev := LookupKnownDevice(ctx, d, account, f.Get("device_identifier"))
+	known := knownDev != nil
 	// Charged before the password is checked and refunded once it is correct:
 	// a "blocked?" read first would let parallel guesses all pass it.
 	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
@@ -126,7 +134,7 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	var attempt *PasswordAttempt
 	if !viaAuthRequest {
 		var terr error
-		if attempt, terr = h.throttle.Begin(ctx, email, tooMany()); terr != nil {
+		if attempt, terr = h.throttle.Begin(ctx, email, knownDev, tooMany()); terr != nil {
 			refund() // nothing was checked
 			return terr
 		}
@@ -281,16 +289,6 @@ func validDeviceID(s string) bool {
 		}
 	}
 	return true
-}
-
-// knownDevice reports whether id names an existing device of u. Such a login
-// is exempt from the per-account failure backstop (app.Limiters.LoginAttempt).
-func knownDevice(ctx context.Context, d *app.Deps, u *model.User, id string) bool {
-	if u == nil || !validDeviceID(id) {
-		return false
-	}
-	_, err := d.Store.GetDevice(ctx, id, u.ID)
-	return err == nil
 }
 
 // LookupDevice returns the device named by the form's
@@ -643,7 +641,11 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	var account *model.User
+	if err == nil {
+		account = u
+	}
+	known := LookupKnownDevice(ctx, d, account, f.Get("device_identifier")) != nil
 	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
 	if !allowed {
 		return tooMany()

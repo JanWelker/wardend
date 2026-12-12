@@ -198,11 +198,20 @@ addresses the guesses come ([configuration.md](configuration.md#security-limits-
 - **The correct password is refused during a window**, with the same 429 and `Retry-After` as a
   wrong one. Otherwise the answer would tell a guesser that the guess was right, and the window
   would not slow guessing down at all.
-- **Nobody can lock an account for good.** There is no permanent lock, so an outsider who knows
-  an address can delay its owner's password logins by at most one window at a time. Sessions that
-  exist keep working (refresh tokens are not counted), and login with device and passkey login
-  still work during a window: they prove something an outsider cannot guess. The owner is mailed
-  when the first window since the last correct password starts. This is a deliberate trade-off
+- **Devices that logged in before keep working.** A request from a device that has completed a
+  login for the account before is counted on its own row, with the same limits, and the address's
+  window does not apply to it. An outsider who knows only the address cannot name such a device
+  (device identifiers are random and only the account's clients know them), so they can keep the
+  address in windows but not the owner's existing devices. Someone who holds a device identifier
+  of the account gets that device's budget, not an unlimited one; wrong passwords from a known
+  device open a window for that device only. A removed device loses this.
+- **Nobody can lock an account for good.** There is no permanent lock. During an address window a
+  new device cannot log in with the password, even the right one. The owner can wait for the
+  window to end, log in on a device that has logged in before, use a passkey, or use login with
+  device from a logged-in device. Sessions that exist keep working (refresh tokens are not
+  counted). The owner is mailed when the first window since the last correct password starts,
+  for the address or for one of their devices. A correct password on a known device resets that
+  device's count only, so an outsider's count on the address is not reset by the owner's logins. This is a deliberate trade-off
   against NIST SP 800-63B-4 section 3.2.2, which asks for at most 100 consecutive failures
   before the authenticator is disabled: wardend never disables the password, but the waiting
   windows hold a guesser to a few attempts an hour long before 100.

@@ -407,7 +407,7 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The persistent per-address count of the password grant
 	// (identity.PasswordThrottle): this form checks the master password too.
-	attempt, err := h.pw.Begin(ctx, email, httpx.TooManyRequests())
+	attempt, err := h.pw.Begin(ctx, email, nil, httpx.TooManyRequests())
 	if err != nil {
 		refund()
 		return err

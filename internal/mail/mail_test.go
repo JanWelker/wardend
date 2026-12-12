@@ -99,8 +99,11 @@ func TestRenderAllKinds(t *testing.T) {
 		{"IncompleteTwoFactorLogin", func() error { return m.SendIncompleteTwoFactorLogin(ctx, "a@example.com", "1.2.3.4", at, hostile, 9) }, "1.2.3.4"},
 		{"RecoverTwoFactor", func() error { return m.SendRecoverTwoFactor(ctx, "a@example.com", "1.2.3.4", at) }, "1.2.3.4"},
 		{"LoginLockout", func() error {
-			return m.SendLoginLockout(ctx, "a@example.com", "1.2.3.4", at, at.Add(time.Minute))
-		}, "Further failures make the pauses longer"},
+			return m.SendLoginLockout(ctx, "a@example.com", "1.2.3.4", at, at.Add(time.Minute), "", -1)
+		}, "on a new device is paused"},
+		{"LoginLockout", func() error {
+			return m.SendLoginLockout(ctx, "a@example.com", "1.2.3.4", at, at.Add(time.Minute), hostile, 9)
+		}, "Your other devices are not affected"},
 		{"TwoFactorLockout", func() error {
 			return m.SendTwoFactorLockout(ctx, "a@example.com", "1.2.3.4", at, at.Add(15*time.Minute))
 		}, "A recovery code still works"},

@@ -19,32 +19,42 @@ func passwordThrottle3(c *config.Config) {
 
 // The recovery form and the e-mail code request check the master password
 // too, so their failures count towards the same per-address windows as the
-// password grant, and a window refuses them as well.
+// password grant, and a window refuses them as well. The owner's known
+// device is not held by the address window, on either endpoint.
 func TestPasswordThrottleCoversOtherPasswordChecks(t *testing.T) {
 	srv := testutil.NewServer(t, passwordThrottle3)
 	alice := srv.NewUser("alice@example.com")
+	enableEmail(t, srv, alice)
+	outsider := srv.NewClient(alice.Email) // a device the account does not know
 	anon := srv.NewClient("anon@example.com")
 
 	anon.PostJSON("/api/two-factor/recover", map[string]any{"email": alice.Email, "masterPasswordHash": "wrong", "recoveryCode": "x"}, nil)
 	anon.PostJSON("/api/two-factor/send-email-login", map[string]any{"email": alice.Email, "masterPasswordHash": "wrong",
-		"deviceIdentifier": alice.DeviceID}, nil)
-	f := alice.LoginForm()
+		"deviceIdentifier": outsider.DeviceID}, nil)
+	f := outsider.LoginForm()
 	f.Set("password", "wrong")
-	alice.Token(f)
-	if st, out := alice.Token(alice.LoginForm()); st != http.StatusTooManyRequests {
+	outsider.Token(f)
+	if st, out := outsider.Token(outsider.LoginForm()); st != http.StatusTooManyRequests {
 		t.Fatalf("password grant after three failures on three endpoints: %d %v", st, out)
 	}
-	st := anon.PostJSON("/api/two-factor/send-email-login", map[string]any{"email": alice.Email,
-		"masterPasswordHash": alice.PasswordHash(), "deviceIdentifier": alice.DeviceID}, nil)
-	if st != http.StatusTooManyRequests {
+	emailLogin := func(deviceID string) int {
+		return anon.PostJSON("/api/two-factor/send-email-login", map[string]any{"email": alice.Email,
+			"masterPasswordHash": alice.PasswordHash(), "deviceIdentifier": deviceID}, nil)
+	}
+	if st := emailLogin(outsider.DeviceID); st != http.StatusTooManyRequests {
 		t.Fatalf("e-mail code request in a window: %d", st)
 	}
 	if st := anon.PostJSON("/api/two-factor/recover", map[string]any{"email": alice.Email,
 		"masterPasswordHash": alice.PasswordHash(), "recoveryCode": "x"}, nil); st != http.StatusTooManyRequests {
 		t.Fatalf("recovery form in a window: %d", st)
 	}
+	if st := emailLogin(alice.DeviceID); st != http.StatusOK {
+		t.Fatalf("e-mail code request from the known device during the address window: %d", st)
+	}
 	srv.Clock.Advance(time.Minute)
-	alice.MustLogin()
+	if st := emailLogin(outsider.DeviceID); st != http.StatusOK {
+		t.Fatalf("e-mail code request after the window: %d", st)
+	}
 }
 
 // Wrong second factors after a correct password count only towards the

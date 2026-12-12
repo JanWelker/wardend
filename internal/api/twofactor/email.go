@@ -384,12 +384,14 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	// Same failure accounting as the password login (app.Limiters.LoginBlocked).
-	known := false
-	if err == nil && req.DeviceIdentifier != "" && len(req.DeviceIdentifier) <= 128 {
-		_, derr := h.d.Store.GetDevice(ctx, req.DeviceIdentifier, u.ID)
-		known = derr == nil
+	// Same failure accounting as the password login (app.Limiters.LoginBlocked
+	// and identity.PasswordThrottle), with the same device lookup.
+	var account *model.User
+	if err == nil {
+		account = u
 	}
+	knownDev := identity.LookupKnownDevice(ctx, h.d, account, req.DeviceIdentifier)
+	known := knownDev != nil
 	// Charged before the password is compared, given back once it checked out.
 	refund, allowed := h.d.Limits.LoginAttempt(acct, ip, known)
 	if !allowed {
@@ -404,7 +406,7 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	var attempt *identity.PasswordAttempt
 	if req.MasterPasswordHash != "" && !noDevice {
 		var terr error
-		if attempt, terr = h.pw.Begin(ctx, email, httpx.TooManyRequests()); terr != nil {
+		if attempt, terr = h.pw.Begin(ctx, email, knownDev, httpx.TooManyRequests()); terr != nil {
 			refund()
 			return terr
 		}
@@ -418,6 +420,8 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case req.MasterPasswordHash != "":
 		if !u.HasMasterPassword() {
+			// The same hashing work as a wrong password.
+			crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
 			attempt.Failed(ctx, nil)
 			return fail()
 		}

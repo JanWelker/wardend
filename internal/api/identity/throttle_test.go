@@ -149,8 +149,12 @@ func TestPasswordWindowSurvivesRestart(t *testing.T) {
 // one with an account: status, body and Retry-After of every step agree.
 func TestPasswordThrottleSameForUnknownAddress(t *testing.T) {
 	srv := testutil.NewServer(t, throttleCfg)
-	alice := srv.NewUser("alice@example.com")
+	owner := srv.NewUser("alice@example.com")
+	alice := srv.NewClient(owner.Email)         // the right password, on a device the account does not know
 	ghost := srv.NewClient("ghost@example.com") // never registered
+	// Naming a device of another account changes nothing either.
+	ghost2 := srv.NewClient("ghost2@example.com")
+	ghost2.DeviceID = owner.DeviceID
 	srv.Mailer.Reset()
 
 	// w: wrong password, c: the client's own password, +: 30 seconds pass.
@@ -165,17 +169,21 @@ func TestPasswordThrottleSameForUnknownAddress(t *testing.T) {
 			}
 			return correct(t, c)
 		}
-		a, g := send(alice), send(ghost)
+		a, g, g2 := send(alice), send(ghost), send(ghost2)
 		if step == 'c' && a.status != http.StatusTooManyRequests {
 			t.Fatalf("step %d: the owner's password was not refused in a window: %d %s", i, a.status, a.body)
 		}
-		if a.status != g.status || a.body != g.body || a.retryAfter != g.retryAfter {
-			t.Fatalf("step %d differs:\n  account:    %d %q %s\n  no account: %d %q %s", i, a.status, a.retryAfter, a.body,
-				g.status, g.retryAfter, g.body)
+		for _, o := range []answer{g, g2} {
+			if a.status != o.status || a.body != o.body || a.retryAfter != o.retryAfter {
+				t.Fatalf("step %d differs:\n  account:    %d %q %s\n  no account: %d %q %s", i, a.status, a.retryAfter, a.body,
+					o.status, o.retryAfter, o.body)
+			}
 		}
 	}
-	if _, ok := srv.Mailer.Last("LoginLockout", ghost.Email); ok {
-		t.Error("mail to an address without an account")
+	for _, g := range []*testutil.Client{ghost, ghost2} {
+		if _, ok := srv.Mailer.Last("LoginLockout", g.Email); ok {
+			t.Error("mail to an address without an account")
+		}
 	}
 	if _, ok := srv.Mailer.Last("LoginLockout", alice.Email); !ok {
 		t.Error("no mail to the owner")
@@ -304,4 +312,78 @@ func httptestServer(t *testing.T, s *server.Server) *httptest.Server {
 		s.Close()
 	})
 	return hs
+}
+
+// outsiderWindows drives the address of c into the capped window from a
+// device the account does not know.
+func outsiderWindows(t *testing.T, srv *testutil.Server, c *testutil.Client) *testutil.Client {
+	t.Helper()
+	outsider := srv.NewClient(c.Email)
+	for _, wait := range []time.Duration{time.Minute, 2 * time.Minute, 0} {
+		failN(t, outsider, 3)
+		srv.Clock.Advance(wait)
+	}
+	requireWindow(t, correct(t, outsider), "180") // capped
+	return outsider
+}
+
+// A window that an outsider keeps open on the address does not keep the
+// owner's existing devices out; a new device waits, even with the right
+// password.
+func TestKnownDeviceIgnoresAddressWindow(t *testing.T) {
+	srv := testutil.NewServer(t, throttleCfg)
+	alice := srv.NewUser("alice@example.com")
+	outsiderWindows(t, srv, alice)
+	if a := correct(t, alice); a.status != http.StatusOK {
+		t.Fatalf("owner on a known device: %d %s", a.status, a.body)
+	}
+	newDevice := srv.NewClient(alice.Email)
+	requireWindow(t, correct(t, newDevice), "180")
+}
+
+// Wrong passwords from a known device open a window for that device only.
+func TestKnownDeviceWindowIsItsOwn(t *testing.T) {
+	srv := testutil.NewServer(t, throttleCfg)
+	alice := srv.NewUser("alice@example.com")
+	srv.Mailer.Reset()
+	failN(t, alice, 3)
+	requireWindow(t, correct(t, alice), "60")
+	m, ok := srv.Mailer.Last("LoginLockout", alice.Email)
+	if !ok || m.Args["deviceName"] != "test" {
+		t.Fatalf("device window mail: %v %+v", ok, m)
+	}
+	if a := correct(t, srv.NewClient(alice.Email)); a.status != http.StatusOK {
+		t.Fatalf("a known device's failures closed the address: %d %s", a.status, a.body)
+	}
+	srv.Clock.Advance(time.Minute)
+	if a := correct(t, alice); a.status != http.StatusOK {
+		t.Fatalf("after the device window: %d %s", a.status, a.body)
+	}
+}
+
+// A removed device is a new device again: the address window applies.
+func TestRemovedDeviceLosesExemption(t *testing.T) {
+	srv := testutil.NewServer(t, throttleCfg)
+	alice := srv.NewUser("alice@example.com")
+	outsiderWindows(t, srv, alice)
+	if st := alice.Delete("/api/devices/"+alice.DeviceID, nil); st != http.StatusOK {
+		t.Fatalf("remove device: %d", st)
+	}
+	requireWindow(t, correct(t, alice), "180")
+}
+
+// The device row is in the database too.
+func TestKnownDeviceWindowSurvivesRestart(t *testing.T) {
+	srv := testutil.NewServer(t, throttleCfg)
+	alice := srv.NewUser("alice@example.com")
+	failN(t, alice, 2)
+	cfg := *srv.Config
+	s2, err := server.New(context.Background(), &cfg, server.Options{Clock: srv.Clock, Mailer: srv.Mailer, Notifier: srv.Notifier})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.Srv = &testutil.Server{Server: httptestServer(t, s2), T: t, Deps: s2.Deps, Config: &cfg, Mailer: srv.Mailer,
+		Notifier: srv.Notifier, Clock: srv.Clock, App: s2}
+	failN(t, alice, 1)
+	requireWindow(t, correct(t, alice), "60")
 }

@@ -2,9 +2,13 @@
 
 wardend is configured only through `WARDEND_*` environment variables. There is no
 configuration file and nothing can be changed at runtime, not even from the admin
-panel. Every value is validated at startup; an unknown value, an out-of-range
+panel. Every value is validated at startup; an invalid value, an out-of-range
 number or an unsafe combination makes the server refuse to start and print the
 reason.
+
+Variable names are not checked. A misspelled name (`WARDEND_SIGNUP_ALLOWED`, missing the S, or
+any `WARDEND_` name the server does not read) is ignored without a warning and the setting stays
+at its default. After a change, look for the setting's effect rather than relying on a clean start.
 
 This list is collected from the code (`internal/config/config.go` and the settings
 readers of the modules). Run `grep -rhoE 'WARDEND_[A-Z0-9_]+' internal cmd | sort -u`
@@ -37,7 +41,7 @@ the `_FILE` variables (see the chart README).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
+| `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost`, `*.localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
 | `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys, attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
@@ -62,7 +66,10 @@ owner of the database, as CloudNativePG's `app` user is, has all of that).
 There is no tool to move an existing SQLite database to PostgreSQL. So that switching an existing
 install does not silently come up as an empty vault, wardend refuses to start on PostgreSQL when
 the data directory holds a SQLite database (`db.sqlite3`) with accounts and the PostgreSQL database
-has none; the message says what to do.
+has none. The message offers two ways out: unset `WARDEND_DATABASE_URL` to keep using SQLite, or set
+`WARDEND_DATABASE_IGNORE_SQLITE=true` to start with the empty PostgreSQL database, which copies
+nothing: the SQLite database is not deleted, but it stays in the data directory, unused. To bring
+the data over, export it from the clients and import it into the PostgreSQL instance.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -160,7 +167,7 @@ Differences an operator notices on PostgreSQL:
 | `WARDEND_ORG_EVENTS_ENABLED` | `true` | Record organization audit events. |
 | `WARDEND_EVENTS_DAYS_RETAIN` | `365` | Days to keep audit events; `0` keeps them forever (maximum 36500). |
 | `WARDEND_ORG_ATTACHMENT_LIMIT` | `0` | Total attachment bytes per organization; `0` is unlimited. |
-| `WARDEND_ATTACHMENT_PENDING_TTL` | `24h` | How long an announced attachment may wait for its file (1h to 720h). After that a background job removes it, which frees its share of the storage limit. Attachments that existed before the upgrade count as uploaded. |
+| `WARDEND_ATTACHMENT_PENDING_TTL` | `24h` | How long an announced attachment may wait for its file (1h to 720h). After that a background job removes it, which frees its share of the storage limit. |
 
 ## Vault, sends and attachments
 
@@ -214,7 +221,7 @@ directory. It does not edit configuration.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WARDEND_ADMIN_TOKEN` (and `_FILE`) | empty (panel disabled) | Argon2id PHC string, for example `$argon2id$v=19$m=...`. Plain-text tokens are refused. Create one with `echo 'a long password' \| wardend hash` (12 characters or more). |
+| `WARDEND_ADMIN_TOKEN` (and `_FILE`) | empty (panel disabled) | Argon2id PHC string, for example `$argon2id$v=19$m=...`. Plain-text tokens are refused. Create one with `echo 'a-long-password' \| wardend hash` (12 characters or more, no spaces: the command reads one word and refuses anything else). |
 | `WARDEND_ADMIN_SESSION_LIFETIME` | `20m` | Admin session lifetime (1m to 24h). Sessions are kept in memory on the server: logging out ends the session even for a copied cookie, and a restart or a changed `WARDEND_ADMIN_TOKEN` ends all of them. |
 
 ## SMTP
@@ -230,9 +237,7 @@ register) and accept. Hand the link over yourself. Server admins find it in the 
 `GET /api/organizations/{orgId}/users/{memberId}/invite-link`, which returns a `loginUrl` for an
 address that has an account and a `signupUrl` for one that has not (the inviter is not told
 which applies). The link is valid for `WARDEND_INVITATION_LIFETIME` and works only for the
-invited account. Earlier versions accepted existing accounts at once when mail was off; the
-upgrade returns every Accepted, not yet confirmed membership to Invited, so those members
-accept again with a link.
+invited account.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -309,7 +314,7 @@ At the provider, create a confidential OAuth2/OpenID client:
 | `WARDEND_SSO_SCOPES` | `email profile` | Space separated scopes requested besides `openid` (always sent). Add `offline_access` for providers that need it to issue a refresh token, and any custom scope. |
 | `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS` | empty | Extra parameters for the authorization request, URL-encoded (`prompt=login&acr_values=mfa`). Parameters wardend sets itself (`client_id`, `redirect_uri`, `response_type`, `response_mode`, `scope`, `state`, `nonce`, `code_challenge`, `code_challenge_method`, `request`, `request_uri`) are refused. |
 | `WARDEND_SSO_PKCE` | `true` | Use PKCE (S256) towards the provider. Turn off only for a provider that rejects it. Clients always use PKCE towards wardend. |
-| `WARDEND_SSO_SIGNUPS_ALLOWED` | `true` | Whether a first SSO login of an unknown email creates an account. Independent of `WARDEND_SIGNUPS_ALLOWED`; `WARDEND_SIGNUPS_DOMAINS_ALLOWED`, when set, decides instead. Invited addresses (organization or admin invitations) may always sign up; an emergency-access invitation does not count here (any user can send one to any address), nor does an invitation made before this version (invite the address again). |
+| `WARDEND_SSO_SIGNUPS_ALLOWED` | `true` | Whether a first SSO login of an unknown email creates an account. Independent of `WARDEND_SIGNUPS_ALLOWED`; `WARDEND_SIGNUPS_DOMAINS_ALLOWED`, when set, decides instead. Invited addresses (organization or admin invitations) may always sign up; an emergency-access invitation does not count here (any user can send one to any address). |
 | `WARDEND_SSO_SIGNUPS_MATCH_EMAIL` | `false` | Whether a first SSO login may link to an existing account with the same email. Off: such a login is refused and the account keeps working with its password, except under `WARDEND_SSO_ONLY`, where the password is refused too and the account cannot log in at all until it is linked (logged as a warning at startup). The admin panel can unlink an identity but has no action that links one, so to move existing accounts to SSO turn this on until they have logged in through SSO once. On: the provider must say `email_verified: true`. An account already linked to another identity is never relinked. vaultwarden's default is `true`. |
 | `WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` | `false` | Accept identities whose provider sends no `email_verified` claim (for creating and for linking accounts). `email_verified: false` is always refused. |
 | `WARDEND_SSO_AUDIENCE_TRUSTED` | empty | Regular expression for additional audiences an ID token may carry besides the client id. It must match the whole audience (wardend anchors it, vaultwarden does not). |

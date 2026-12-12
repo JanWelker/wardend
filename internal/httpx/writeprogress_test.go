@@ -103,3 +103,38 @@ func TestWriteProgressTimeoutKeepsHijack(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+// A handler that works longer than the timeout before it answers still
+// delivers its answer: the deadline counts time without write progress, not
+// the time a handler takes. Covers an answer without a body, one with a
+// body, and one that never calls WriteHeader.
+func TestWriteProgressTimeoutAllowsSlowHandlers(t *testing.T) {
+	const d = 200 * time.Millisecond
+	cases := map[string]struct {
+		answer func(w http.ResponseWriter)
+		status int
+	}{
+		"no body":       {func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }, http.StatusNoContent},
+		"body":          {func(w http.ResponseWriter) { _, _ = w.Write([]byte("ok")) }, http.StatusOK},
+		"implicit 200":  {func(http.ResponseWriter) {}, http.StatusOK},
+		"header, pause": {func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted); time.Sleep(3 * d) }, http.StatusAccepted},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := WriteProgressTimeout(d)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(3 * d)
+				c.answer(w)
+			}))
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			resp, err := http.Get(srv.URL)
+			if err != nil {
+				t.Fatalf("no answer from a handler slower than the timeout: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != c.status {
+				t.Fatalf("status %d, want %d", resp.StatusCode, c.status)
+			}
+		})
+	}
+}

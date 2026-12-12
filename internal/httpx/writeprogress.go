@@ -33,14 +33,21 @@ func WriteProgressTimeout(d time.Duration) Middleware {
 			pw := &progressWriter{ResponseWriter: w, d: d, rc: http.NewResponseController(w)}
 			pw.arm()
 			next.ServeHTTP(pw, r)
+			// The server writes what is still buffered (or the whole of an
+			// answer without a body) after the handler returns. The time
+			// the handler took is not time without write progress.
+			if !pw.hijacked {
+				pw.arm()
+			}
 		})
 	}
 }
 
 type progressWriter struct {
 	http.ResponseWriter
-	d  time.Duration
-	rc *http.ResponseController
+	d        time.Duration
+	rc       *http.ResponseController
+	hijacked bool // the connection is the handler's; its deadlines too
 }
 
 // arm renews the deadline. Not every ResponseWriter supports deadlines
@@ -61,6 +68,13 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	}
 }
 
+// WriteHeader renews the deadline: the header may be all that is written
+// before a long pause or the end of the handler.
+func (p *progressWriter) WriteHeader(status int) {
+	p.arm()
+	p.ResponseWriter.WriteHeader(status)
+}
+
 func (p *progressWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
 
 // Flush implements http.Flusher.
@@ -70,4 +84,10 @@ func (p *progressWriter) Flush() {
 }
 
 // Hijack implements http.Hijacker for websocket upgrades.
-func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) { return p.rc.Hijack() }
+func (p *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := p.rc.Hijack()
+	if err == nil {
+		p.hijacked = true
+	}
+	return c, rw, err
+}

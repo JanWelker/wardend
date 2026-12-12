@@ -26,6 +26,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/app"
@@ -49,6 +50,7 @@ type handler struct {
 	hibpKey string
 	hibpURL string // overridable in tests
 	hc      *http.Client
+	ready   readyCache
 }
 
 // Register adds the web routes.
@@ -78,6 +80,8 @@ func Register(r *httpx.Router, d *app.Deps) error {
 
 	r.Handle("GET /alive", h.alive)
 	r.Handle("GET /api/alive", h.alive)
+	r.Handle("GET /livez", h.livez)
+	r.Handle("GET /readyz", h.readyz)
 	r.Handle("GET /api/now", h.now)
 	r.Handle("GET /api/version", h.version)
 	r.Handle("GET /api/config", func(w http.ResponseWriter, _ *http.Request) error {
@@ -112,6 +116,58 @@ func (h *handler) alive(w http.ResponseWriter, r *http.Request) error {
 		return &httpx.Error{Status: http.StatusServiceUnavailable, Message: "Service unavailable."}
 	}
 	return httpx.JSON(w, h.d.Now().UTC().Format(timeFormat))
+}
+
+// Health endpoints for orchestrators. /alive keeps vaultwarden's meaning
+// (the server answers and reaches its database) for clients and monitors
+// that already call it; it is the readiness answer under its old name.
+// /livez and /readyz split it so a database outage takes the instance out
+// of rotation without the orchestrator restarting a process that is fine:
+//
+//   - /livez: the process serves HTTP. No database, no work.
+//   - /readyz: the database answers a ping (3s bound).
+//
+// Both answer an empty 200, or 503 with the generic error body: nothing
+// beyond up or down. No per-IP rate limit (probes come from the node's
+// address and would share it); instead the readiness ping runs at most
+// once a second and every caller in that second gets its answer, so the
+// request rate does not reach the database.
+func (h *handler) livez(w http.ResponseWriter, _ *http.Request) error {
+	return httpx.NoContent(w)
+}
+
+func (h *handler) readyz(w http.ResponseWriter, r *http.Request) error {
+	if !h.ready.check(r.Context(), h.d.Now(), h.ping) {
+		return &httpx.Error{Status: http.StatusServiceUnavailable, Message: "Service unavailable."}
+	}
+	return httpx.NoContent(w)
+}
+
+func (h *handler) ping(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := h.d.Store.DB().PingContext(ctx); err != nil {
+		h.d.Log.Warn("readiness: database ping failed", "err", httpx.LogErr(err))
+		return false
+	}
+	return true
+}
+
+// readyCache shares one readiness answer per second between callers.
+type readyCache struct {
+	mu sync.Mutex
+	at time.Time
+	ok bool
+}
+
+func (c *readyCache) check(ctx context.Context, now time.Time, ping func(context.Context) bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.at.IsZero() && now.Sub(c.at) >= 0 && now.Sub(c.at) < time.Second {
+		return c.ok
+	}
+	c.ok, c.at = ping(ctx), now
+	return c.ok
 }
 
 func (h *handler) now(w http.ResponseWriter, _ *http.Request) error {

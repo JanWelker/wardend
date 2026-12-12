@@ -269,7 +269,10 @@ func (h *handler) fetchOnce(ctx context.Context, client, domain, name string) (o
 			// fail everyone waiting on this domain; still bounded in time.
 			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.s.fetchTimeout)
 			defer cancel()
-			h.fetchAndStore(fctx, domain, name)
+			// The fetch parses untrusted remote HTML and images: a decoder
+			// panic must not end the process, and the flight is still
+			// released below so later requests for the domain work.
+			app.Protect(h.d.Log, "icon fetch", func() { h.fetchAndStore(fctx, domain, name) })
 			h.mu.Lock()
 			delete(h.flights, domain)
 			h.perIP[client]--

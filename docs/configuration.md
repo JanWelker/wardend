@@ -211,6 +211,7 @@ the proxy and shares one bucket.
 | `WARDEND_HTTP_BODY_READ_TIMEOUT` | `30s` | Time allowed to read a JSON or form request body (1s to 1h). Streamed uploads (attachments, file sends) and routes that opt out keep `WARDEND_HTTP_READ_TIMEOUT`. Unauthenticated endpoints also accept at most 64 KiB (256 KiB for registration), whatever `WARDEND_MAX_JSON_BODY` says. |
 | `WARDEND_HTTP_IDLE_TIMEOUT` | `2m` | Keep-alive idle timeout (1s to 1h). |
 | `WARDEND_HTTP_MAX_HEADER_BYTES` | `65536` | Largest request header block (4096 to 1048576). |
+| `WARDEND_HTTP_SHUTDOWN_TIMEOUT` | `10s` | At SIGTERM or SIGINT, time allowed for in-flight requests before their connections are closed (1s to 10m). Jobs and the websocket hub (up to 12s), the mail queue (up to 12s) and closing the database (up to 5s) follow with their own budgets; a container's stop grace period should cover the sum. A second signal exits at once with status 1. |
 
 ## Admin panel
 

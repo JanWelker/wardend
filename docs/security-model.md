@@ -130,10 +130,14 @@ and keep that machine's access small.
 
 - **Bitwarden's push relay**, if you enable mobile push: device push tokens, user ids and event
   metadata, not vault data ([configuration.md](configuration.md#mobile-push-relay)).
+- **The websites in your vault**, with the default icon service (`WARDEND_ICON_SERVICE=internal`,
+  set `none` to turn it off): the server fetches the icon from the site of every domain in a vault
+  item, and again when the cached copy expires. The site sees the server's IP address and the time
+  of the fetch, so it can learn that someone on this server has an item for it.
 - **Icon services**, if you redirect clients to one (`WARDEND_ICON_REDIRECT_URL`): the domains of
   your items, from each client.
 - **Have I Been Pwned**, if you set an API key for the breach report: the server calls it for
-  the clients.
+  the clients and sends the e-mail address or user name being checked, together with the key.
 - Mail goes through your SMTP server in the clear form it is sent.
 
 ## Out of scope

@@ -200,8 +200,9 @@ only unless `WARDEND_WEB_VAULT_DIR` points at a web vault directory.
 - Configuration fails closed: unknown values, plain-text admin tokens, `http` for a public
   domain and over-broad trusted proxy ranges stop the server from starting.
 - Tokens and passwords are stored hashed. Admin panel: no JavaScript, CSRF tokens, own CSP,
-  off unless configured. No outbound calls except the ones you enable (mail, icon fetching,
-  breach report).
+  off unless configured. No outbound calls except mail, push, single sign-on, the breach
+  report when an API key is set, and icon fetching (on by default; `WARDEND_ICON_SERVICE=none`
+  turns it off).
 - The image is `FROM scratch`, runs as a non-root user and supports a read-only root filesystem.
 - Encrypted values are validated when they are written, and writes that change a user's keys
   or vault data are guarded against concurrent changes.

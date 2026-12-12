@@ -27,6 +27,13 @@ in between: they are built from commit subjects, so a chart change may not be
 flagged as breaking there; this section is the authoritative list. `helm template` with your values against the new chart shows what changes.
 This section lists the changes that need an operator's attention, newest first.
 
+- **New render failures:** `persistence.enabled: false` now fails with every
+  way of using PostgreSQL, including `secrets.keys.databaseUrl` and a
+  `WARDEND_DATABASE_URL` in `extraEnv`. `extraEnv` can no longer set the
+  variables the chart owns (`WARDEND_DOMAIN`, `WARDEND_DATA_DIR`,
+  `WARDEND_LISTEN_ADDR`, the database pool and SSO settings) and no longer
+  carries a secret setting as a literal `value`; use `secrets.keys`, or a
+  `valueFrom` reference to a Secret.
 - **Probes** (data-safety and network follow-ups): the liveness probe now
   requests `<prefix>/api/version` instead of `/alive`, so the pod is replaced
   once on upgrade. A database outage no longer restarts wardend; readiness
@@ -124,6 +131,13 @@ and sets the matching `WARDEND_*_FILE` variable, so no secret appears in the
 pod spec or the process environment. The server reads secrets at startup:
 restart the pod after changing the Secret.
 
+`extraEnv` is not a place for secrets: a literal `value` lands in the pod
+spec, in the Helm release Secret and in `helm get values`. The render fails
+when `extraEnv` names a variable the chart owns, or sets a secret setting
+(`WARDEND_SMTP_PASSWORD`, `WARDEND_DATABASE_URL` and the others in
+`secrets.keys`) with a `value`. Put the secret in the Secret and map it in
+`secrets.keys`; a `valueFrom` reference to another Secret is accepted.
+
 ### Single sign-on (OpenID Connect)
 
 `sso.enabled` turns on sign-in through an OpenID Connect provider. The chart
@@ -172,10 +186,33 @@ provider's addresses in `sso.egress.cidrs`.
 `persistence.enabled` (default) creates a PersistentVolumeClaim for `/data`;
 `persistence.existingClaim` uses one you own instead, and the chart creates
 none. With `enabled: false` the data directory is an `emptyDir` and every pod
-restart wipes the vault: for tests only. Back up the volume with snapshots or
-the admin panel's database backup; the database runs in WAL mode, so a file
-copy of the running database is not a backup. With PostgreSQL the volume still
-holds the keys and files, see below, and `enabled: false` fails the render.
+restart wipes the vault: for tests only. Back up the volume with snapshots,
+or with a copy that leaves it. The admin panel's database backup is a
+consistent copy, but it is written to `backups/` on the same volume, so it is
+lost with the volume and is not an off-volume backup; the image has no `tar`,
+so `kubectl cp` cannot fetch it. Copy it out with an ephemeral debug container
+that mounts the volume (one that has `tar`), or snapshot the volume; the
+database runs in WAL mode, so a file copy of the running database is not a
+backup. With PostgreSQL the volume still holds the keys and files, see below,
+and `enabled: false` fails the render, however the database URL is set
+(`postgres.external`, `postgres.cnpg`, `secrets.keys.databaseUrl` or
+`extraEnv`).
+
+```sh
+kubectl debug -n wardend <pod> -it --image=alpine --target=wardend -- sh
+# the volume is at /proc/1/root/data; copy backups/ out with tar
+```
+
+(Not run against a cluster.)
+
+Do not copy the data directory to a place others can read: it holds the
+signing keys, see [Backup and restore](https://github.com/JanWelker/wardend/blob/main/docs/backup.md).
+
+Do not use `helm rollback` after an upgrade that changed the database schema.
+There are no down migrations and an older server does not check the schema
+version; restore the volume and the database from the backup taken before the
+upgrade, then install the older chart version. See
+[Upgrading](https://github.com/JanWelker/wardend/blob/main/docs/upgrading.md#downgrading).
 
 The claim the chart creates carries `helm.sh/resource-policy: keep`
 (`persistence.keep`, default `true`): `helm uninstall` leaves it and its data in
@@ -395,6 +432,14 @@ upgraded connections early (`httpRoute.timeouts`, or your ingress controller's
 timeout annotations). Set `config.WARDEND_TRUSTED_PROXIES` to the proxy's
 address range, or every client looks like the proxy to the rate limits.
 
+The WebSocket URL (`/notifications/hub?access_token=...`) and the attachment
+and Send download URLs carry a token in the query string. Most ingress
+controllers log the whole request line, so their access logs then hold tokens
+that are valid for hours. Log the path without the query string (for
+ingress-nginx, a `log-format-upstream` that prints `$uri` instead of `$request`)
+or switch the access log off for these routes; see
+[Reverse proxy](https://github.com/JanWelker/wardend/blob/main/docs/reverse-proxy.md#access-logs).
+
 wardend exposes no metrics endpoint, so the chart has no ServiceMonitor.
 `/alive` is the health endpoint and it pings the database. The startup and
 readiness probes use it, so a database outage takes the pod out of the Service.
@@ -480,7 +525,7 @@ Kubernetes: `>=1.29.0-0`
 | config | object | `{}` | `WARDEND_*` settings, keyed by variable name (see docs/configuration.md in the repository). Values may be strings, numbers or booleans. Not allowed here: `WARDEND_DOMAIN`, `WARDEND_DATA_DIR`, `WARDEND_LISTEN_ADDR` (the chart owns them) and the secret settings of `secrets.keys`. |
 | deploymentAnnotations | object | `{}` | Annotations of the Deployment. |
 | domain | string | `"https://vault.example.com"` | Public base URL clients use (`WARDEND_DOMAIN`): an absolute `https://` URL without credentials, query or fragment (`http` only for localhost, `*.localhost` and loopback addresses; the server refuses any other `http` domain). A path prefix is supported (`https://example.com/vault`) and is used for the probes and the default route path. Replace the placeholder. |
-| extraEnv | list | `[]` | Extra environment variables for the container (a list of `name`/`value` or `valueFrom` entries). Prefer `config` and `secrets`. |
+| extraEnv | list | `[]` | Extra environment variables for the container (a list of `name`/`value` or `valueFrom` entries). Prefer `config` and `secrets`. Names the chart owns fail the render, and so does a literal `value` for a secret setting: it would land in the pod spec and the Helm release. |
 | extraEnvFrom | list | `[]` | Extra `envFrom` sources (ConfigMaps or Secrets) for the container. |
 | extraVolumeMounts | list | `[]` | Extra volume mounts for the container. |
 | extraVolumes | list | `[]` | Extra volumes for the pod. |
@@ -520,7 +565,7 @@ Kubernetes: `>=1.29.0-0`
 | nodeSelector | object | `{}` | Node selector. |
 | persistence.accessModes | list | `["ReadWriteOnce"]` | Access modes of the created claim. Keep `ReadWriteOnce`: one pod owns the database. |
 | persistence.annotations | object | `{}` | Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`). |
-| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: SQLite tests only; the render fails together with `postgres.external` or `postgres.cnpg`. |
+| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: SQLite tests only; the render fails together with any PostgreSQL setup (`postgres.external`, `postgres.cnpg`, `secrets.keys.databaseUrl`). |
 | persistence.existingClaim | string | `""` | Use this existing PersistentVolumeClaim; the chart then creates none. |
 | persistence.keep | bool | `true` | Keep the created claim when the release is uninstalled (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with PostgreSQL the signing keys and attachments. A reinstall under another name does not find it: point `existingClaim` at it. Set `false` for throwaway installs. |
 | persistence.size | string | `"5Gi"` | Size of the created claim. |

@@ -109,3 +109,41 @@ tests:
       replicas: 2
     asserts:
       - failedTemplate: {}
+  - it: extraEnv cannot set a variable the chart owns
+    set:
+      extraEnv:
+        - name: WARDEND_DOMAIN
+          value: http://other.example.org
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraEnv WARDEND_DOMAIN is managed by the chart"
+  - it: extraEnv cannot set the data directory through a reference either
+    set:
+      extraEnv:
+        - name: WARDEND_DATA_DIR
+          valueFrom:
+            configMapKeyRef: {name: c, key: k}
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraEnv WARDEND_DATA_DIR is managed by the chart"
+  - it: extraEnv refuses a literal secret value
+    set:
+      extraEnv:
+        - name: WARDEND_SMTP_PASSWORD
+          value: hunter2
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraEnv WARDEND_SMTP_PASSWORD carries a secret"
+  - it: extraEnv takes a secret setting from a reference
+    set:
+      extraEnv:
+        - name: WARDEND_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: mail, key: password}
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content:
+            name: WARDEND_SMTP_PASSWORD
+            valueFrom:
+              secretKeyRef: {name: mail, key: password}

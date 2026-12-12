@@ -96,6 +96,50 @@ WebSocket because of the server's 15-second ping. `128m` leaves room above the 1
 Start the server with `WARDEND_DOMAIN=https://vault.example.com` and
 `WARDEND_TRUSTED_PROXIES=127.0.0.1/32`.
 
+## Access logs
+
+Some URLs carry a token in the query string, because a browser WebSocket and a plain download link
+cannot send an `Authorization` header: `/notifications/hub?access_token=...` (an access token, valid
+for two hours), the attachment download (`?token=`) and the Send file download (`?t=`). A proxy
+that logs the full request line writes those tokens to its access log, which is often read by more
+people than the proxy itself. Keep the query string out of the log.
+
+For nginx, define a format without it and use it for the server (`$uri` is the path without the
+query string; put the `log_format` in the `http` block):
+
+```nginx
+log_format wardend '$remote_addr - [$time_local] "$request_method $uri" '
+                   '$status $body_bytes_sent "$http_user_agent"';
+
+server {
+    access_log /var/log/nginx/wardend.access.log wardend;
+    # ...
+}
+```
+
+For Caddy, delete the query from the logged URI:
+
+```caddyfile
+vault.example.com {
+	log {
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					delete access_token
+					delete token
+					delete t
+				}
+			}
+		}
+	}
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+The same holds for an ingress controller, a load balancer and a CDN in front of the proxy: check
+what they log. (These snippets were written from the proxies' documentation and not run.)
+
 ## Docker networks
 
 Which address the server sees as the proxy depends on how the two are connected, so let the

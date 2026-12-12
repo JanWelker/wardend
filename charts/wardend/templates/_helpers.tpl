@@ -212,9 +212,33 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
   value: {{ printf "%s/%s" $.Values.secrets.mountPath $i.key | quote }}
 {{- end }}
 {{- include "wardend.databaseEnv" . }}
+{{- include "wardend.checkExtraEnv" . }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}
+{{- end -}}
+
+{{/*
+extraEnv may not set what the chart owns: a second entry of the same name wins
+over the chart's own. A secret setting may come from a `valueFrom` reference
+(a Secret the chart does not mount), and its `_FILE` form is only a path; a
+literal secret `value` would end up in the release history and the pod spec.
+*/}}
+{{- define "wardend.checkExtraEnv" -}}
+{{- $reserved := include "wardend.reservedVars" . | fromJsonArray -}}
+{{- $secretEnv := values (include "wardend.secretVars" . | fromYaml) -}}
+{{- range $e := .Values.extraEnv -}}
+{{- if has $e.name $reserved -}}
+{{- if not (has $e.name $secretEnv) -}}
+{{- if not (hasSuffix "_FILE" $e.name) -}}
+{{- fail (printf "extraEnv %s is managed by the chart (domain, data directory, listen address, database, SSO settings); remove it from extraEnv" $e.name) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has $e.name $secretEnv) (or $e.value (not $e.valueFrom)) -}}
+{{- fail (printf "extraEnv %s carries a secret as a literal value, which lands in the pod spec and the Helm release; put it in the Secret named by secrets.existingSecret and map it in secrets.keys, or use valueFrom" $e.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -254,8 +278,11 @@ files in every database mode. On an emptyDir a restart signs everyone out and
 loses the files while the database rows survive, so that is refused.
 */}}
 {{- define "wardend.checkPersistence" -}}
-{{- if and (include "wardend.pgMode" .) (not .Values.persistence.enabled) -}}
-{{- fail "persistence.enabled=false with postgres.external or postgres.cnpg: the data directory still holds the signing keys, attachments and Send files, which an emptyDir loses at every restart; enable persistence" -}}
+{{- $envNames := list -}}
+{{- range .Values.extraEnv -}}{{- $envNames = append $envNames .name -}}{{- end -}}
+{{- $urlSet := or .Values.secrets.keys.databaseUrl (has "WARDEND_DATABASE_URL" $envNames) (has "WARDEND_DATABASE_URL_FILE" $envNames) -}}
+{{- if and (or (include "wardend.pgMode" .) $urlSet) (not .Values.persistence.enabled) -}}
+{{- fail "persistence.enabled=false with PostgreSQL (postgres.external, postgres.cnpg, secrets.keys.databaseUrl or a WARDEND_DATABASE_URL in extraEnv): the data directory still holds the signing keys, attachments and Send files, which an emptyDir loses at every restart; enable persistence" -}}
 {{- end -}}
 {{- end -}}
 

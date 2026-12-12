@@ -42,10 +42,17 @@ file that is missing recent writes or is inconsistent. Use one of these instead.
 
 ```sh
 docker stop wardend
-docker run --rm -v wardend-data:/data:ro -v "$PWD":/backup alpine \
-  tar czf /backup/wardend-$(date +%Y%m%d).tar.gz -C /data .
+umask 077
+docker run --rm -v wardend-data:/data:ro alpine tar cz -C /data . \
+  | age -r age1yourpublickey... > wardend-$(date +%Y%m%d).tar.gz.age
 docker start wardend
 ```
+
+The archive holds the signing keys and the database, so it is written encrypted (here with
+[age](https://age-encryption.org/); `gpg --encrypt` or `openssl enc` work as well) and with mode
+`0600`: `umask 077` makes the file private, and the archive never touches the disk unencrypted.
+Without an encryption step, run `chmod 600` on the file at once and encrypt it before it leaves
+the host.
 
 (Checked against the `Dockerfile`'s `VOLUME /data`; not run, there is no container runtime on the
 machine where this page was written.)
@@ -55,7 +62,9 @@ copy the files:
 
 - In the admin panel, **Diagnostics**, the database backup button writes a consistent copy into
   `backups/` of the data directory (it uses SQLite's `VACUUM INTO`). The admin panel exists only
-  when `WARDEND_ADMIN_TOKEN` is set ([README](../README.md#admin-token)).
+  when `WARDEND_ADMIN_TOKEN` is set ([README](../README.md#admin-token)). This copy lives on
+  the same volume as the database: it is a consistent starting point, not an off-volume backup,
+  and it is lost with the volume. Copy it out (and encrypt it) as below.
 - Or, with the `sqlite3` command line tool on the host: `sqlite3 /path/to/db.sqlite3 ".backup '/backup/db.sqlite3'"`.
 
 Copy the database copy first, then `rsa_key.pem`, `code.key`, `attachments/` and `sends/`. With
@@ -68,8 +77,17 @@ Back up the database with `pg_dump` (or your operator's backups), and the data d
 above. Take both at about the same time.
 
 ```sh
-pg_dump --format=custom --file=wardend-$(date +%Y%m%d).dump "$DATABASE_URL"
+umask 077
+PGPASSFILE=$HOME/.pgpass pg_dump --format=custom \
+  "postgresql://wardend@db.example.com/wardend?sslmode=verify-full" \
+  | age -r age1yourpublickey... > wardend-$(date +%Y%m%d).dump.age
 ```
+
+Do not put the password in the connection URL: it is visible to every user of the host in the
+process list. Keep it in a password file (`~/.pgpass`, mode `0600`, one line
+`db.example.com:5432:wardend:wardend:the-password`) or in `PGPASSWORD` read from a file, and name
+only the host, user and database on the command line. The dump holds the whole database, so it is
+encrypted and private like the data directory archive.
 
 `pg_dump` and `pg_restore` of your PostgreSQL version are needed. The command was not run. The
 admin panel's backup button does not work with PostgreSQL; it says so and points to `pg_dump`. The

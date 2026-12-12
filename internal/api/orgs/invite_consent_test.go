@@ -376,7 +376,7 @@ func TestAcceptChecksOnEveryPath(t *testing.T) {
 }
 
 // A user who registers with a pending invitation (mail off, signups closed:
-// the invitation row lets them register) is not accepted by registering;
+// the invitation link lets them register) is not accepted by registering;
 // they accept with the link like everyone else, so the accept-time checks
 // run.
 func TestRegistrationDoesNotAcceptInvitations(t *testing.T) {
@@ -387,7 +387,7 @@ func TestRegistrationDoesNotAcceptInvitations(t *testing.T) {
 		t.Fatalf("invite: %d", st)
 	}
 	nu := e.NewClient("new@example.com")
-	nu.MustRegister()
+	e.registerInvited(owner, o, nu, e.membership(o, nu.Email).ID)
 	nu.MustLogin()
 	m := e.membership(o, nu.Email)
 	if m.Status != model.MembershipInvited {

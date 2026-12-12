@@ -269,28 +269,6 @@ func (s *Store) RestoredStatus(ctx context.Context, id, orgID string) (int, erro
 		FROM users_organizations WHERE uuid=? AND org_uuid=?`, id, orgID)
 }
 
-// AcceptInvitedMemberships moves every invited membership of the user to
-// accepted and returns the ones it changed.
-func (s *Store) AcceptInvitedMemberships(ctx context.Context, userID string) ([]*model.Membership, error) {
-	var out []*model.Membership
-	err := s.Tx(ctx, func(tx *Store) error {
-		ms, err := collect(ctx, tx, scanMembership, `SELECT `+memberCols+` FROM users_organizations
-			WHERE user_uuid=? AND status=0`, userID)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.exec(ctx, `UPDATE users_organizations SET status=1 WHERE user_uuid=? AND status=0`, userID); err != nil {
-			return err
-		}
-		for _, m := range ms {
-			m.Status = model.MembershipAccepted
-		}
-		out = ms
-		return nil
-	})
-	return out, err
-}
-
 // CountInvitedMemberships returns the user's memberships still waiting for acceptance.
 func (s *Store) CountInvitedMemberships(ctx context.Context, userID string) (int, error) {
 	return queryInt(ctx, s, `SELECT COUNT(*) FROM users_organizations WHERE user_uuid=? AND status=0`, userID)

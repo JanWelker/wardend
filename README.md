@@ -32,7 +32,8 @@ Implemented:
   credentials), recovery code. Passkey (WebAuthn) login.
 - Single sign-on through an OpenID Connect provider, optionally as the only way in
   (`WARDEND_SSO_*`). The master password still decrypts the vault.
-- Emergency access, with a minimum waiting time and notices to the grantor.
+- Emergency access, with a minimum waiting time and notices to the grantor. A contact joins only
+  by accepting their invitation; without mail the grantor hands the invitation link over.
 - Storage in SQLite (default, a file in the data directory) or PostgreSQL 15 or newer
   (`WARDEND_DATABASE_URL`, see `docs/configuration.md`; TLS verifies the server unless told otherwise).
 - Admin panel at `/admin` (users with their KDF settings, organizations, diagnostics, database backup on SQLite, test mail).

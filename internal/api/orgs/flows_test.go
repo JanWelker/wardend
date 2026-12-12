@@ -109,12 +109,12 @@ func TestInviteNewUserWithoutMail(t *testing.T) {
 	if m := e.membership(o, "new@example.com"); m.Status != model.MembershipInvited {
 		t.Fatalf("status %d", m.Status)
 	}
-	// The invitation lets the new user register although signups are closed;
-	// they then accept with the invite link.
-	nu := e.NewClient("new@example.com")
-	nu.MustRegister()
-	nu.MustLogin()
+	// The invitation link lets the new user register although signups are
+	// closed; they then accept with the same link.
 	m := e.membership(o, "new@example.com")
+	nu := e.NewClient("new@example.com")
+	e.registerInvited(srvOwner, o, nu, m.ID)
+	nu.MustLogin()
 	e.accept(srvOwner, o, nu, m.ID, nil)
 	e.confirm(srvOwner, o, nu, m.ID)
 	// Inviting an existing member again fails.

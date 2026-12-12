@@ -171,6 +171,10 @@ type EmergencyInviteClaims struct {
 	EmergencyID  string `json:"emer_id"`
 	GrantorName  string `json:"grantor_name"`
 	GrantorEmail string `json:"grantor_email"`
+	// Handover marks a token returned to the grantor (no mail) rather than
+	// mailed to the address: it lets the invited person accept, but it does
+	// not prove the address, so it does not let it register.
+	Handover bool `json:"handover,omitempty"`
 }
 
 // RegisterVerifyClaims are carried by the registration verification email

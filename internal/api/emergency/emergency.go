@@ -46,6 +46,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"crypto/rsa"
@@ -218,6 +219,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("POST /api/emergency-access/{id}/delete", h.delete)
 	a.Handle("POST /api/emergency-access/invite", h.invite)
 	a.Handle("POST /api/emergency-access/{id}/reinvite", h.reinvite)
+	a.Handle("GET /api/emergency-access/{id}/invite-link", h.inviteLink)
 	a.Handle("POST /api/emergency-access/{id}/accept", h.accept)
 	a.Handle("POST /api/emergency-access/{id}/confirm", h.confirm)
 	a.Handle("POST /api/emergency-access/{id}/initiate", h.initiate)
@@ -230,13 +232,14 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("GET /api/emergency-access/{id}/{cipherId}/attachment/{attId}", h.attachment)
 
 	// An email with a pending emergency invitation may register even when
-	// open signups are closed (the invitation itself is the permission), but,
-	// like an organization invitation, only with proof of the address: the
+	// open signups are closed, but only with proof of the address: the
 	// invite token from the mail (handled by identity, which skips this hook)
-	// or a mailed verification token. Without mail nothing can prove it and
-	// the invitation alone is the permission.
+	// or a mailed verification token. Any user may invite any address, so
+	// without mail, where nothing proves the address, an emergency
+	// invitation never opens registration: the invited person registers
+	// like anyone else and then accepts with the invite link.
 	d.Hooks.OnRegistrationAllowed(func(ctx context.Context, email string, emailVerified bool) (bool, error) {
-		if !d.Config.EmergencyAccessAllowed || (d.Config.MailEnabled() && !emailVerified) {
+		if !d.Config.EmergencyAccessAllowed || !d.Config.InvitationsAllowed || !d.Config.MailEnabled() || !emailVerified {
 			return false, nil
 		}
 		return d.Store.HasEmergencyInvite(ctx, email)
@@ -533,14 +536,16 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request) error {
 
 // ---- invitations ----
 
-func (h *handler) inviteToken(e *model.EmergencyAccess, grantor *model.User, email string) (string, error) {
-	c := &auth.EmergencyInviteClaims{Email: email, EmergencyID: e.ID, GrantorName: grantor.Name, GrantorEmail: grantor.Email}
+// inviteToken signs the token that accepts invitation e. handover marks one
+// returned to the grantor instead of mailed to email (see inviteLink).
+func (h *handler) inviteToken(e *model.EmergencyAccess, grantor *model.User, email string, handover bool) (string, error) {
+	c := &auth.EmergencyInviteClaims{Email: email, EmergencyID: e.ID, GrantorName: grantor.Name, GrantorEmail: grantor.Email, Handover: handover}
 	c.Subject = e.ID
 	return h.d.Auth.Sign(auth.KindEmergencyInvite, c, h.d.Config.InvitationLifetime)
 }
 
 func (h *handler) sendInvite(ctx context.Context, e *model.EmergencyAccess, grantor *model.User, email, granteeUserID string) error {
-	tok, err := h.inviteToken(e, grantor, email)
+	tok, err := h.inviteToken(e, grantor, email, false)
 	if err != nil {
 		return err
 	}
@@ -581,9 +586,10 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 	case err != nil:
 		return httpx.Internal(err)
 	}
-	if grantee == nil && !h.d.Config.InvitationsAllowed {
-		return httpx.BadRequest("Grantee user does not exist: " + email)
-	}
+	// No "user does not exist" answer when invitations of new addresses are
+	// off: the grant is created either way, so the answer does not tell the
+	// grantor whether the address has an account (mailInvite skips the mail
+	// to an address that could not register).
 	granteeID, granteeUserID := "", ""
 	if grantee != nil {
 		granteeID, granteeUserID = grantee.ID, grantee.ID
@@ -629,23 +635,27 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 	h.touch(ctx, grantor.ID)
 	h.noticeFor(ctx, e, app.EmergencyNoticeInvited)
 
-	hasAccount := grantee != nil && grantee.HasMasterPassword()
-	if h.d.Config.MailEnabled() {
-		if err := h.sendInvite(ctx, e, grantor, email, granteeUserID); err != nil {
-			app.Compensate(ctx, h.d.Log, "remove undelivered emergency invitation", func(ctx context.Context) error {
-				return h.d.Store.DeleteEmergencyAccess(ctx, e.ID)
-			})
-			return httpx.Internal(fmt.Errorf("sending emergency invite: %w", err))
-		}
-	} else if hasAccount {
-		// No mail to carry a token: existing users are linked at once, as upstream.
-		if err := h.link(ctx, e, grantee, grantor); err != nil {
-			return err
-		}
-	} else if err := h.d.Store.AddEmergencyInvitation(ctx, email); err != nil {
-		return httpx.Internal(err)
+	// Without mail the grant stays Invited, also for an existing account:
+	// the grantee accepts with the link the grantor hands over (inviteLink),
+	// never on the grantor's word. Deviation from vaultwarden, which links
+	// existing accounts at once.
+	if err := h.mailInvite(ctx, e, grantor, grantee, email, granteeUserID); err != nil {
+		app.Compensate(ctx, h.d.Log, "remove undelivered emergency invitation", func(ctx context.Context) error {
+			return h.d.Store.DeleteEmergencyAccess(ctx, e.ID)
+		})
+		return httpx.Internal(fmt.Errorf("sending emergency invite: %w", err))
 	}
 	return httpx.NoContent(w)
+}
+
+// mailInvite mails the invitation when mail is enabled. An address without
+// an account gets no mail when invitations of new addresses are off
+// (WARDEND_INVITATIONS_ALLOWED): it could not register with it.
+func (h *handler) mailInvite(ctx context.Context, e *model.EmergencyAccess, grantor, grantee *model.User, email, granteeUserID string) error {
+	if !h.d.Config.MailEnabled() || (grantee == nil && !h.d.Config.InvitationsAllowed) {
+		return nil
+	}
+	return h.sendInvite(ctx, e, grantor, email, granteeUserID)
 }
 
 func (h *handler) reinvite(w http.ResponseWriter, r *http.Request) error {
@@ -663,6 +673,10 @@ func (h *handler) reinvite(w http.ResponseWriter, r *http.Request) error {
 	if err := h.allowInvite(ctx); err != nil {
 		return err
 	}
+	if !h.d.Config.MailEnabled() {
+		// Nothing to send: the grantor hands over the invite link.
+		return httpx.NoContent(w)
+	}
 	grantor := auth.User(ctx)
 	grantee, err := h.d.Store.GetUserByEmail(ctx, *e.Email)
 	switch {
@@ -675,21 +689,43 @@ func (h *handler) reinvite(w http.ResponseWriter, r *http.Request) error {
 	if grantee != nil {
 		granteeUserID = grantee.ID
 	}
-	switch {
-	case h.d.Config.MailEnabled():
-		if err := h.sendInvite(ctx, e, grantor, *e.Email, granteeUserID); err != nil {
-			return httpx.Internal(fmt.Errorf("sending emergency invite: %w", err))
-		}
-	case grantee != nil && grantee.HasMasterPassword():
-		if err := h.link(ctx, e, grantee, grantor); err != nil {
-			return err
-		}
-	case h.d.Config.InvitationsAllowed:
-		if err := h.d.Store.AddEmergencyInvitation(ctx, *e.Email); err != nil {
-			return httpx.Internal(err)
-		}
+	if err := h.mailInvite(ctx, e, grantor, grantee, *e.Email, granteeUserID); err != nil {
+		return httpx.Internal(fmt.Errorf("sending emergency invite: %w", err))
 	}
 	return httpx.NoContent(w)
+}
+
+// inviteLink answers GET /api/emergency-access/{id}/invite-link: the link
+// that accepts an Invited grant, for a grantor who must deliver it without
+// mail (the invited person opens it, logs in or registers, and accepts).
+// One link serves both cases, so the answer does not tell the grantor
+// whether the address has an account. The token works only for the invited
+// address, and it is marked as handed over: it does not let the address
+// register on a server whose signups are closed (the grantor holds it).
+func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request) error {
+	if err := h.enabled(); err != nil {
+		return err
+	}
+	e, err := h.asGrantor(r)
+	if err != nil {
+		return err
+	}
+	if e.Status != StatusInvited || e.Email == nil {
+		return httpx.BadRequest("The grantee user is already accepted or confirmed for emergency access")
+	}
+	grantor := auth.User(r.Context())
+	tok, err := h.inviteToken(e, grantor, *e.Email, true)
+	if err != nil {
+		return httpx.Internal(err)
+	}
+	q := url.Values{"id": {e.ID}, "name": {grantor.Name}, "email": {*e.Email}, "token": {tok}}
+	return httpx.JSON(w, map[string]any{
+		"object":     "emergencyAccessInviteLink",
+		"id":         e.ID,
+		"email":      *e.Email,
+		"url":        strings.TrimRight(h.d.Config.Domain, "/") + "/#/accept-emergency/?" + q.Encode(),
+		"expiration": h.d.Now().Add(h.d.Config.InvitationLifetime).UTC().Format(store.TimeFormat),
+	})
 }
 
 // link records that the grantee account accepted: Invited -> Accepted.
@@ -740,45 +776,33 @@ func (h *handler) accept(w http.ResponseWriter, r *http.Request) error {
 	if !crypto.ConstantTimeEqual(grantor.Email, c.GrantorEmail) {
 		return httpx.BadRequest("Emergency access invitation error.")
 	}
-	if _, err := h.d.Store.TakeInvitation(ctx, me.Email); err != nil {
-		return httpx.Internal(err)
-	}
 	if err := h.link(ctx, e, me, grantor); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)
 }
 
-// afterRegister links open invitations to a freshly registered account. When
-// the email was proven (mail verification or an invite link) or the server
-// has no mail at all (nothing can prove it), all invitations to that address
-// are accepted; otherwise the invitee still has to use the link in the mail.
+// afterRegister accepts the invitation whose link the new account registered
+// with: opening the link is the invited person's consent. Other invitations
+// to the address stay Invited until the person accepts them with their own
+// links; registering with an address is no consent to every grant made to
+// it (vaultwarden accepts them all, with mail off or a verified address).
 func (h *handler) afterRegister(ctx context.Context, u *model.User, info app.RegistrationInfo) error {
-	if !h.d.Config.EmergencyAccessAllowed {
+	if !h.d.Config.EmergencyAccessAllowed || info.EmergencyAccessID == "" {
 		return nil
 	}
-	if !info.EmailVerified && h.d.Config.MailEnabled() && info.EmergencyAccessID == "" {
-		return nil
+	e, err := h.d.Store.GetEmergencyAccessForInvitee(ctx, info.EmergencyAccessID, u.Email)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // revoked meanwhile
 	}
-	list, err := h.d.Store.ListEmergencyInvitedByEmail(ctx, u.Email)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, e := range list {
-		if info.EmergencyAccessID != "" && e.ID != info.EmergencyAccessID && h.d.Config.MailEnabled() && !info.EmailVerified {
-			continue
-		}
-		grantor, err := h.d.Store.GetUser(ctx, e.GrantorID)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := h.link(ctx, e, u, grantor); err != nil {
-			errs = append(errs, err)
-		}
+	grantor, err := h.d.Store.GetUser(ctx, e.GrantorID)
+	if err != nil {
+		return err
 	}
-	return errors.Join(errs...)
+	return h.link(ctx, e, u, grantor)
 }
 
 func (h *handler) confirm(w http.ResponseWriter, r *http.Request) error {

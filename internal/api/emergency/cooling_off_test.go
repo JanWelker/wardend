@@ -69,6 +69,10 @@ func TestStolenTokenCannotTakeOverAtOnce(t *testing.T) {
 	var l struct{ Data []struct{ ID string } }
 	victim.MustGetJSON("/api/emergency-access/trusted", &l)
 	id := l.Data[0].ID
+	_, tok := inviteLink(t, victim, id)
+	if st := mallory.PostJSON("/api/emergency-access/"+id+"/accept", map[string]any{"token": tok}, nil); st/100 != 2 {
+		t.Fatalf("accept: %d", st)
+	}
 	junk, err := testutil.RSAEncrypt(mallory.PublicKey, testutil.NewSymmetricKey().Bytes())
 	if err != nil {
 		t.Fatal(err)

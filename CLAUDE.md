@@ -39,7 +39,7 @@ locally without `-race` and failed in CI.
 - Conventional commits, no emojis, no attribution trailers. The type matters: `release.yml` runs
   on every push to `main`, and git-cliff computes the next version from the commits since the
   last tag (below 1.0 a breaking change bumps the minor, a `feat` the patch). A push that touches
-  no shipped path (`cmd/`, `internal/`, `Dockerfile`, `go.mod`, `go.sum`) releases nothing.
+  no shipped path (`cmd/`, `internal/`, `Dockerfile`, `go.mod`, `go.sum`, `go.work*`, `vendor/`) releases nothing.
 - A new job in `ci.yml` must also be added to the ruleset's required checks, or it blocks nothing.
   Jobs are gated by path (never by a trigger `paths:` filter, which leaves a required check
   unreported): checkout with `fetch-depth: 2`, then `.github/actions/changed` with the job's

@@ -36,8 +36,8 @@ spec:
     spec:
       serviceAccountName: {{ include "wardend.serviceAccountName" . }}
       automountServiceAccountToken: false
-      # Service links would inject variables such as WARDEND_SERVICE_HOST and
-      # WARDEND_PORT, which look like server settings.
+      # Service links would inject variables named after the Service (its host and
+      # port), which look like server settings.
       enableServiceLinks: false
       {{- if not (kindIs "invalid" .Values.hostUsers) }}
       hostUsers: {{ .Values.hostUsers }}

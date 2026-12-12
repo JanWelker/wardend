@@ -132,3 +132,31 @@ func TestPerClientConcurrentFetchCap(t *testing.T) {
 		<-done
 	}
 }
+
+// Made-up names below a zone use up its quota, but the zone's main site still
+// gets its icon, and the refusal given to other names is short-lived and
+// private instead of a public multi-day 404.
+func TestQuotaDoesNotHideTheMainSite(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "example.com" && r.URL.Path == "/favicon.ico" {
+			w.Write(pngBytes)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	fakeNet(t, mux)
+	srv := newIconServer(t, nil)
+	for i := range 16 {
+		get(t, srv, fmt.Sprintf("/icons/nx%d.example.com/icon.png", i))
+	}
+	resp, _ := get(t, srv, "/icons/other.example.com/icon.png")
+	cc := resp.Header.Get("Cache-Control")
+	if resp.StatusCode != http.StatusNotFound || !strings.HasPrefix(cc, "private") || strings.Contains(cc, "public") {
+		t.Fatalf("quota refusal: status %d, Cache-Control %q", resp.StatusCode, cc)
+	}
+	resp, _ = get(t, srv, "/icons/example.com/icon.png")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("main site: status %d, want its icon", resp.StatusCode)
+	}
+}

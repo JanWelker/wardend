@@ -343,7 +343,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request, s *session) err
 			"Mail is not enabled; "+email+" can register without an email being sent.", usersBack)
 	}
 	if err := h.sendInvite(r, email, ""); err != nil {
-		h.d.Log.Error("admin invite mail failed", "err", err)
+		h.d.Log.Error("admin invite mail failed", "err", httpx.LogErr(err))
 		return h.result(w, s, http.StatusBadGateway, "Invitation created",
 			"The invitation was saved but the email could not be sent; see the server log.", usersBack)
 	}
@@ -366,7 +366,7 @@ func (h *handler) mailInvite(w http.ResponseWriter, r *http.Request, s *session,
 		return h.result(w, s, http.StatusBadRequest, "Resend failed", "Mail is not enabled.", usersBack)
 	}
 	if err := h.sendInvite(r, email, userID); err != nil {
-		h.d.Log.Error("admin invite mail failed", "err", err)
+		h.d.Log.Error("admin invite mail failed", "err", httpx.LogErr(err))
 		return h.result(w, s, http.StatusBadGateway, "Resend failed", "The email could not be sent; see the server log.", usersBack)
 	}
 	h.audit(r, "resend_invite", email)
@@ -504,7 +504,7 @@ func (h *handler) testSMTP(w http.ResponseWriter, r *http.Request, s *session) e
 	}
 	h.audit(r, "test_smtp", email)
 	if err := h.d.Mailer.SendTest(r.Context(), email); err != nil {
-		h.d.Log.Error("admin test mail failed", "err", err)
+		h.d.Log.Error("admin test mail failed", "err", httpx.LogErr(err))
 		return h.result(w, s, http.StatusBadGateway, "Test mail failed", "Sending failed; see the server log for the reason.", back)
 	}
 	return h.result(w, s, http.StatusOK, "Test mail sent", "A test mail was sent to "+email+".", back)

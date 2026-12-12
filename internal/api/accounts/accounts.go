@@ -618,6 +618,14 @@ func (h *handler) postVerifyEmail(w http.ResponseWriter, r *http.Request) error 
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
+	if u.VerifiedAt != nil {
+		return httpx.NoContent(w) // nothing to verify, nothing to send
+	}
+	// Same budgets as the other mail routes: per user, and per recipient plus
+	// the global hourly cap that every mail anyone can trigger shares.
+	if !h.d.Limits.TwoFactor.Allow("mail:"+u.ID) || !h.d.MailAllowed(app.MailKindVerifyEmail, u.Email) {
+		return httpx.TooManyRequests()
+	}
 	tok, err := VerifyEmailToken(h.d, u)
 	if err != nil {
 		return httpx.Internal(err)

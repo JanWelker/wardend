@@ -166,3 +166,48 @@ func TestCompleteSendFileOnce(t *testing.T) {
 		t.Fatalf("after completions: size=%d pending=%v data=%s", got.FileSize, got.FilePending, got.Data)
 	}
 }
+
+// RemoveSendPassword changes only the password columns and is guarded by the
+// revision date the caller read.
+func TestRemoveSendPasswordIsNarrowAndGuarded(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	u := newUser("u@example.com")
+	u.ID = "u1"
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	hash, salt, iter, emails := []byte("h"), []byte("s"), 5, "a@example.com"
+	sd := &model.Send{ID: "s1", UserID: "u1", Name: "n", Data: "{}", AKey: "k", AuthType: 1, PasswordHash: hash, PasswordSalt: salt,
+		PasswordIter: &iter, Emails: &emails, CreationDate: now, RevisionDate: now, DeletionDate: now.Add(24 * time.Hour)}
+	if err := s.CreateSend(ctx, sd); err != nil {
+		t.Fatal(err)
+	}
+	// Someone else edits the Send after it was read.
+	edited := *sd
+	edited.Disabled, edited.RevisionDate = true, now.Add(time.Minute)
+	if err := s.UpdateSend(ctx, &edited); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveSendPassword(ctx, "s1", "u1", now, now.Add(2*time.Minute), 2); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("stale revision: %v, want ErrConflict", err)
+	}
+	if err := s.RemoveSendPassword(ctx, "s1", "other", now.Add(time.Minute), now.Add(2*time.Minute), 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("other user: %v, want ErrNotFound", err)
+	}
+	got, _ := s.GetSend(ctx, "s1")
+	if got.PasswordHash == nil || got.AuthType != 1 {
+		t.Fatal("a refused call changed the row")
+	}
+	if err := s.RemoveSendPassword(ctx, "s1", "u1", now.Add(time.Minute), now.Add(2*time.Minute), 2); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetSend(ctx, "s1")
+	if got.PasswordHash != nil || got.PasswordSalt != nil || got.PasswordIter != nil || got.Emails != nil || got.AuthType != 2 {
+		t.Fatalf("password not removed: %+v", got)
+	}
+	if !got.Disabled || !got.RevisionDate.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("other columns changed: disabled=%v rev=%v", got.Disabled, got.RevisionDate)
+	}
+}

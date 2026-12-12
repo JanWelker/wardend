@@ -44,10 +44,10 @@ A chart-only change is released with the next change to the server itself, not a
 
 ## Downgrading
 
-Do not. There are no down migrations, and an older binary does not check the database's version:
-it applies the migrations it knows, ignores the ones it does not, and then runs on a schema it was
-not written for. To go back, stop the server and restore the backup you made before the upgrade
-(database and data directory together), then start the older version.
+Do not. There are no down migrations. An older server that finds a database a newer one has
+migrated refuses to start and names the schema version it found; it does not touch the database.
+To go back, stop the server and restore the backup you made before the upgrade (database and data
+directory together), then start the older version.
 
 ## Settings that changed
 

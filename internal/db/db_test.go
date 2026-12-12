@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -110,5 +112,34 @@ func TestOutOfOrderMigrationApplied(t *testing.T) {
 	d.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version=9200").Scan(&n)
 	if n != 0 {
 		t.Fatal("failed migration recorded")
+	}
+}
+
+// A database that a newer wardend migrated is refused, untouched, with the
+// version and the way out in the message; the same database opens again
+// once the binary knows that version.
+func TestNewerSchemaRefused(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, filepath.Join(t.TempDir(), "n.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (9999, 'from_the_future', '2030-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	err = Migrate(ctx, d)
+	if !errors.Is(err, ErrSchemaNewer) {
+		t.Fatalf("Migrate on a newer schema: %v", err)
+	}
+	for _, want := range []string{"9999", "newer image", "restore the backup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %q: %v", want, err)
+		}
+	}
+	ms, _ := Migrations()
+	known := Migration{Version: 9999, Name: "from_the_future", SQL: "SELECT 1"}
+	if err := apply(ctx, d, append(ms, known)); err != nil {
+		t.Fatalf("a binary that knows the version must start: %v", err)
 	}
 }

@@ -22,9 +22,13 @@
 package icons
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -173,6 +177,17 @@ type flight struct {
 	done chan struct{}
 }
 
+// quotaRefusedMaxAge is how long a client may keep the 404 given because the
+// registrable domain's miss quota is used up. The refusal says nothing about
+// this host (the name was never looked at), so it is short and private: it
+// must not stay in browsers and shared caches for the days a real miss does.
+const quotaRefusedMaxAge = 5 * time.Minute
+
+func (h *handler) quotaRefused(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", int64(quotaRefusedMaxAge.Seconds())))
+	w.WriteHeader(http.StatusNotFound)
+}
+
 func (h *handler) notFound(w http.ResponseWriter, ttl time.Duration) {
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int64(ttl.Seconds())))
 	w.WriteHeader(http.StatusNotFound)
@@ -210,7 +225,7 @@ func (h *handler) serveInternal(w http.ResponseWriter, r *http.Request, domain s
 	}
 	if h.neg.Full(domain) {
 		// Too many misses below this registrable domain: do not fetch more.
-		h.notFound(w, h.s.negTTL)
+		h.quotaRefused(w)
 		return
 	}
 	// Cache miss: this costs outbound traffic, so it is rate limited per IP.
@@ -340,10 +355,31 @@ func (h *handler) cached(name string) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	// Re-check what is on disk, and serve the sanitised form: entries cached
-	// before icons were sanitised may still carry metadata or trailing data.
-	clean, _, ok := sanitizeIcon(b)
-	return clean, ok
+	// A ".v2.png" entry is written only by fetchAndStore from sanitizeIcon's
+	// output, so it is served as stored: decoding and encoding it again on
+	// every hit would let anyone with a cached 1024x1024 icon spend CPU and
+	// memory at will. Only what costs microseconds is re-checked here: the
+	// format and, from the header alone, the dimensions.
+	if !storedIconOK(b) {
+		return nil, false
+	}
+	return b, true
+}
+
+// storedIconOK reports whether b still looks like what sanitizeIcon writes
+// (a PNG or JPEG within the dimension limit). It reads headers only.
+func storedIconOK(b []byte) bool {
+	var cfg image.Config
+	var err error
+	switch detectImage(b) {
+	case "image/png":
+		cfg, err = png.DecodeConfig(bytes.NewReader(b))
+	case "image/jpeg":
+		cfg, err = jpeg.DecodeConfig(bytes.NewReader(b))
+	default:
+		return false
+	}
+	return err == nil && dimsOK(cfg.Width, cfg.Height)
 }
 
 func (h *handler) write(w http.ResponseWriter, data []byte) {

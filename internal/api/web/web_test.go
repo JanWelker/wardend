@@ -227,11 +227,30 @@ func TestHealthEndpoints(t *testing.T) {
 	if st := getJSON(t, srv, "/api/version", &v); st != 200 || v == "" {
 		t.Fatalf("version %d %q", st, v)
 	}
+	for _, p := range []string{"/livez", "/readyz"} {
+		if st, _, body := rawGet(t, srv, "GET", p); st != 200 || body != "" {
+			t.Fatalf("%s: %d %q", p, st, body)
+		}
+	}
 	// the DB is really pinged: closing it makes /alive fail with a generic body
 	srv.App.Close()
 	st, _, body := rawGet(t, srv, "GET", "/alive")
 	if st != 503 || strings.Contains(strings.ToLower(body), "sql") {
 		t.Fatalf("alive after db close: %d %q", st, body)
+	}
+	// Liveness does not depend on the database: an outage must not make the
+	// orchestrator restart a process that serves HTTP fine.
+	if st, _, body := rawGet(t, srv, "GET", "/livez"); st != 200 || body != "" {
+		t.Fatalf("livez after db close: %d %q", st, body)
+	}
+	// Readiness shares one answer per second, then sees the outage.
+	if st, _, _ := rawGet(t, srv, "GET", "/readyz"); st != 200 {
+		t.Fatalf("readyz within the cached second: %d", st)
+	}
+	srv.Clock.Advance(time.Second)
+	st, _, body = rawGet(t, srv, "GET", "/readyz")
+	if st != 503 || strings.Contains(strings.ToLower(body), "sql") || strings.Contains(body, "database") {
+		t.Fatalf("readyz after db close: %d %q", st, body)
 	}
 }
 

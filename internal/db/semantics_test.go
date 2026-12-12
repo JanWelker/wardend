@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,26 @@ func probe(t *testing.T) *sql.DB {
 	return d
 }
 
+// rendezvous returns a function each of n transactions calls between its read
+// and its write. It returns as soon as all n have arrived, or after wait if
+// they cannot all be inside a transaction at once, which is the case exactly
+// when the writer lock serialises them. With a broken lock the overlap the
+// lost update needs is therefore guaranteed instead of hoped for, and with a
+// working lock the cost is the bounded wait per transaction.
+func rendezvous(n int, wait time.Duration) func() {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	return func() {
+		if int(arrived.Add(1)) == n {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(wait):
+		}
+	}
+}
+
 // Read-then-write transactions never lose an update: every transaction
 // holds the write lock from its start.
 func TestTransactionsSerialiseReadThenWrite(t *testing.T) {
@@ -37,6 +58,7 @@ func TestTransactionsSerialiseReadThenWrite(t *testing.T) {
 	ctx := context.Background()
 	const n = 16
 	var wg sync.WaitGroup
+	overlap := rendezvous(n, 2*time.Millisecond)
 	errs := make(chan error, n)
 	for range n {
 		wg.Add(1)
@@ -53,7 +75,7 @@ func TestTransactionsSerialiseReadThenWrite(t *testing.T) {
 				errs <- err
 				return
 			}
-			time.Sleep(2 * time.Millisecond) // widen the window a lost update needs
+			overlap() // all transactions inside their read-to-write window at once, if the lock allows it
 			if _, err := tx.ExecContext(ctx, `UPDATE lock_probe SET x=? WHERE id=?`, x+1, 1); err != nil {
 				errs <- err
 				return

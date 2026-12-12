@@ -35,7 +35,6 @@ func TestParallelInvitesCreateOneGrant(t *testing.T) {
 		})
 	}()
 	<-locked
-	go func() { time.Sleep(500 * time.Millisecond); close(release) }()
 
 	const n = 5
 	var wg sync.WaitGroup
@@ -51,6 +50,15 @@ func TestParallelInvitesCreateOneGrant(t *testing.T) {
 		}(i)
 	}
 	close(start)
+	// Every invite must be parked at its transaction start (BEGIN waits for
+	// the write lock while holding a pooled connection) before the lock is
+	// released: the lock holder plus n waiters. Only then have all of them
+	// passed the handler's early existence check.
+	db := srv.Deps.Store.DB()
+	testutil.Eventually(t, 10*time.Second, "all invites waiting for the write lock", func() bool {
+		return db.Stats().InUse >= n+1
+	})
+	close(release)
 	wg.Wait()
 	if err := <-txDone; err != nil {
 		t.Fatal(err)
@@ -59,6 +67,8 @@ func TestParallelInvitesCreateOneGrant(t *testing.T) {
 	for _, c := range codes {
 		if c == http.StatusOK || c == http.StatusNoContent {
 			ok++
+		} else if c != http.StatusBadRequest {
+			t.Errorf("losing invite answered %d, want 400 (codes %v)", c, codes)
 		}
 	}
 	if ok != 1 {

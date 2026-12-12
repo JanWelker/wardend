@@ -259,10 +259,7 @@ func TestSingleFlightAndConcurrencyCap(t *testing.T) {
 	for i := 0; i < 2; i++ { // same domain: de-duplicated
 		go func() { resp, _ := get(t, srv, "/icons/same.example.com/icon.png"); done <- resp.StatusCode }()
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for inflight.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, 3*time.Second, "the fetch in flight", func() bool { return inflight.Load() > 0 })
 	// other domain while the only slot is taken: refused, not queued
 	resp, _ := get(t, srv, "/icons/other.example.com/icon.png")
 	if resp.StatusCode != http.StatusServiceUnavailable {

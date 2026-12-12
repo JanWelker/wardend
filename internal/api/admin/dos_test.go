@@ -14,6 +14,7 @@ import (
 	"github.com/JanWelker/wardend/internal/api/admin"
 	"github.com/JanWelker/wardend/internal/config"
 	"github.com/JanWelker/wardend/internal/crypto"
+	"github.com/JanWelker/wardend/internal/testutil"
 )
 
 // Rotating WARDEND_ADMIN_TOKEN must end sessions issued for the old token.
@@ -65,18 +66,19 @@ func TestLoginBoundsConcurrentVerifications(t *testing.T) {
 	const n = 8 // below the global burst, so only the semaphore rejects
 	codes := make([]int, n)
 	var wg sync.WaitGroup
+	var answered atomic.Int32
 	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			codes[i] = postLogin(h, i, "guess").Code
+			answered.Add(1)
 		}()
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && cur.Load() < 1 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond) // let the surplus requests hit the semaphore
+	// The verifications stay blocked until release, so the only requests that
+	// can answer now are the ones the semaphore refused: wait for all n-2 of
+	// them instead of sleeping and hoping they got there.
+	testutil.Eventually(t, 10*time.Second, "the surplus logins to be refused", func() bool { return answered.Load() >= n-2 })
 	close(release)
 	wg.Wait()
 

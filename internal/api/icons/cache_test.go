@@ -3,6 +3,8 @@ package icons_test
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,11 +36,19 @@ func TestCacheEntryBudgetEvictsOldest(t *testing.T) {
 	srv := newIconServer(t, func(c *config.Config) {
 		lookupWith(c, map[string]string{"WARDEND_ICON_CACHE_MAX_ENTRIES": "10"})
 	})
+	base := time.Now().Add(-time.Hour)
 	for i := range 14 {
 		if resp, _ := get(t, srv, fmt.Sprintf("/icons/site%d.example.com/icon.png", i)); resp.StatusCode != http.StatusOK {
 			t.Fatalf("site%d: %d", i, resp.StatusCode)
 		}
-		time.Sleep(15 * time.Millisecond) // distinct mtimes
+		// Eviction goes by mtime. Set distinct, increasing ones (all in the
+		// past, so the entry just written is always the newest) instead of
+		// hoping the file system clock ticked between two writes.
+		at := base.Add(time.Duration(i) * time.Second)
+		name := filepath.Join(srv.Config.DataDir, "icon_cache", fmt.Sprintf("site%d.example.com.v2.png", i))
+		if err := os.Chtimes(name, at, at); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fs := iconFiles(t, srv)
 	if len(fs) > 10 {
@@ -112,10 +122,7 @@ func TestPerClientConcurrentFetchCap(t *testing.T) {
 			done <- resp.StatusCode
 		}()
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for inflight.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.Eventually(t, 3*time.Second, "both fetches in flight", func() bool { return inflight.Load() >= 2 })
 	resp, _ := get(t, srv, "/icons/slow2.example.com/icon.png")
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("third concurrent fetch from one client: %d, want 429", resp.StatusCode)

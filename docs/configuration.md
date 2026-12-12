@@ -241,7 +241,9 @@ address that has an account and a `signupUrl` for one that has not (the inviter 
 which applies). The link is valid for `WARDEND_INVITATION_LIFETIME` and works only for the
 invited account. An invited address without an account registers through the `signupUrl`:
 registering it any other way is refused while the invitation is pending, so nobody who merely
-knows the address can register it first.
+knows the address can register it first. With mail enabled the link goes out by mail only and
+the invite-link routes (organizations and emergency access) answer 400: the mailed token proves
+control of the address, so the inviter must not hold it.
 
 Emergency access works without mail the same way: an invited contact stays Invited, also when
 the address has an account, until they open the invitation link, log in (or register) and

@@ -702,9 +702,13 @@ func (h *handler) reinvite(w http.ResponseWriter, r *http.Request) error {
 // whether the address has an account. The token works only for the invited
 // address, and it is marked as handed over: it does not let the address
 // register on a server whose signups are closed (the grantor holds it).
+// With mail enabled the link travels by mail only (400).
 func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enabled(); err != nil {
 		return err
+	}
+	if h.d.Config.MailEnabled() {
+		return httpx.BadRequest("Invitation links are sent by mail; reinvite the contact to send a new one.")
 	}
 	e, err := h.asGrantor(r)
 	if err != nil {

@@ -1,7 +1,9 @@
 package emergency_test
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +76,38 @@ func TestEmergencyInviteRateLimit(t *testing.T) {
 	alice.MustLogin()
 	if st := invite("y@example.com"); st != http.StatusOK && st != http.StatusNoContent {
 		t.Fatalf("invite after an hour: %d", st)
+	}
+}
+
+// With mail enabled the invitation link travels by mail only: the grantor
+// gets 400 from the invite-link route and the token is in no answer.
+func TestInviteLinkOnlyByMailWhenMailEnabled(t *testing.T) {
+	srv := testutil.NewServer(t, func(c *config.Config) { c.SMTP.Host, c.SMTP.From = "smtp.invalid", "wardend@example.com" })
+	alice := srv.NewUser("alice@example.com")
+	resp := alice.Do("POST", "/api/emergency-access/invite", map[string]any{"email": "dave@example.com", "type": 0, "waitTimeDays": 2})
+	answer, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("invite: %d", resp.StatusCode)
+	}
+	m, ok := srv.Mailer.Last("EmergencyInvite", "dave@example.com")
+	if !ok {
+		t.Fatal("no invite mail")
+	}
+	id, token := m.Args["emergencyID"].(string), m.Args["token"].(string)
+	answers := [][]byte{answer}
+	for _, path := range []string{"/api/emergency-access/" + id + "/invite-link", "/api/emergency-access/" + id, "/api/emergency-access/trusted"} {
+		resp := alice.Do("GET", path, nil)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.HasSuffix(path, "/invite-link") && resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invite link with mail enabled: %d", resp.StatusCode)
+		}
+		answers = append(answers, b)
+	}
+	for _, b := range answers {
+		if strings.Contains(string(b), token) {
+			t.Fatalf("an answer to the grantor carries the invitation token: %s", b)
+		}
 	}
 }

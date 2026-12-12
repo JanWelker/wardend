@@ -921,6 +921,8 @@ jobs:
         run: |
           echo "$REGISTRY_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           chart="${CHART_REGISTRY}/wardend"
+          # helm pull does not create the destination directory.
+          mkdir -p "$RUNNER_TEMP/pulled"
           if helm pull "$chart" --version "$VERSION" -d "$RUNNER_TEMP/pulled" > pull.txt 2>&1; then
             echo "skip: ${chart} ${VERSION} exists"
             pkg="$RUNNER_TEMP/pulled/wardend-${VERSION}.tgz"

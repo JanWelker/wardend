@@ -44,6 +44,7 @@ If you want to know what wardend can and cannot do, read the feature lists in th
 | What | How it behaves | Why |
 | --- | --- | --- |
 | `/events/collect` | The client date is ignored; events carry the server receipt time. Events uploaded late by an offline client show the upload time. | The audit trail cannot be back-dated. |
+| Admin panel database backup | The backup button keeps the newest 5 copies in `backups/` of the data directory and deletes older ones it wrote (`wardend-*.sqlite3`); the result page says how many. vaultwarden keeps every copy. | The copies sit on the volume of the live database; unbounded, repeated clicks fill it. Copy backups elsewhere to keep more. |
 | Collection access | "Manage" cannot be combined with "read only" or "hide passwords" (400, as upstream). Stored rows are untouched. | The combination grants more than it looks like. |
 | Policy dependencies | Account recovery, Session timeout, Default URI match detection, Vault banner and Activate fill assist need Single organization. Single organization cannot be turned off while one of them is on (400). Existing inconsistent organizations are not repaired. | As upstream. |
 | Single organization | The policy of other organizations is evaluated when a member accepts, is confirmed or is restored, also as Admin or Owner. Admins and Owners of those other organizations are exempt. An invite is not checked. | As upstream. |

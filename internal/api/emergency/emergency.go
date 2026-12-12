@@ -632,7 +632,9 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 	hasAccount := grantee != nil && grantee.HasMasterPassword()
 	if h.d.Config.MailEnabled() {
 		if err := h.sendInvite(ctx, e, grantor, email, granteeUserID); err != nil {
-			_ = h.d.Store.DeleteEmergencyAccess(ctx, e.ID)
+			app.Compensate(ctx, h.d.Log, "remove undelivered emergency invitation", func(ctx context.Context) error {
+				return h.d.Store.DeleteEmergencyAccess(ctx, e.ID)
+			})
 			return httpx.Internal(fmt.Errorf("sending emergency invite: %w", err))
 		}
 	} else if hasAccount {

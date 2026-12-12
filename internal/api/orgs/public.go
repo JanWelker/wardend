@@ -8,6 +8,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/api/identity"
+	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
@@ -182,11 +183,12 @@ func (h *handler) publicImport(w http.ResponseWriter, r *http.Request) error {
 		}
 		if mail {
 			if err := h.sendInvite(ctx, u, o, nm.ID, &o.BillingEmail); err != nil {
-				if created {
-					_ = h.d.Store.DeleteUser(ctx, u.ID)
-				} else {
-					_ = h.d.Store.DeleteMembership(ctx, nm.ID, orgID)
-				}
+				app.Compensate(ctx, h.d.Log, "remove undelivered invitation", func(ctx context.Context) error {
+					if created {
+						return h.d.Store.DeleteUser(ctx, u.ID)
+					}
+					return h.d.Store.DeleteMembership(ctx, nm.ID, orgID)
+				})
 				return httpx.BadRequest("Error sending invite").WithErr(err)
 			}
 		}

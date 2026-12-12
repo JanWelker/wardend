@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+// Begin would take the writer lock with no deadline; it must refuse
+// without touching the connection (a nil inner connection would panic).
+func TestPgConnBeginRefused(t *testing.T) {
+	if tx, err := (&pgConn{}).Begin(); err == nil || tx != nil {
+		t.Fatalf("Begin = %v, %v; want an error", tx, err)
+	}
+}
+
 func TestRebind(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"none", "SELECT 1", "SELECT 1"},

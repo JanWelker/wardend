@@ -176,6 +176,13 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		}
 	}
 
+	// Every module has read its settings now; a WARDEND_* variable nothing
+	// read is most likely misspelled (config.UnreadVars says why this warns
+	// rather than refuses). Only the name is logged, never the value.
+	for _, name := range cfg.UnreadVars() {
+		log.Warn("WARDEND_ variable has no effect: misspelled, or its feature is not configured", "var", name)
+	}
+
 	// In redirect mode the web vault loads icons from the external service.
 	iconCSP, err := icons.CSPSources(cfg)
 	if err != nil {

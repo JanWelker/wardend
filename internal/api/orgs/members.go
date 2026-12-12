@@ -687,11 +687,12 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 		if mail {
 			if err := h.sendInvite(ctx, u, o, m.ID, &inviter); err != nil {
 				// Undo, as upstream: the invitation could not be delivered.
-				if created {
-					_ = h.d.Store.DeleteUser(ctx, u.ID)
-				} else {
-					_ = h.d.Store.DeleteMembership(ctx, m.ID, o.ID)
-				}
+				app.Compensate(ctx, h.d.Log, "remove undelivered invitation", func(ctx context.Context) error {
+					if created {
+						return h.d.Store.DeleteUser(ctx, u.ID)
+					}
+					return h.d.Store.DeleteMembership(ctx, m.ID, o.ID)
+				})
 				return httpx.BadRequest("Error sending invite").WithErr(err)
 			}
 		}

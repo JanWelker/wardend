@@ -79,7 +79,9 @@ Not implemented:
 ## Quick start
 
 wardend listens on plain HTTP. The Bitwarden clients require HTTPS, so run it behind a
-reverse proxy that terminates TLS (see below). `WARDEND_DOMAIN` is required and must be the
+reverse proxy that terminates TLS (see [Reverse proxy](#reverse-proxy)). To try it on your own
+machine first, with a login at the end, follow [docs/quick-start.md](docs/quick-start.md).
+`WARDEND_DOMAIN` is required and must be the
 public URL clients use; `http` is accepted only for `localhost`, `*.localhost` and loopback addresses.
 
 ```sh
@@ -159,15 +161,23 @@ variable. In an environment file or compose `environment:` entry, `$` needs esca
 
 ### Reverse proxy
 
-- Terminate TLS at the proxy and forward to port 8080. Official clients refuse plain HTTP,
-  and `WARDEND_DOMAIN` has to match the public `https://` URL.
-- Forward WebSocket upgrades for `/notifications/hub` (and `/notifications/anonymous-hub`).
-- Set `WARDEND_TRUSTED_PROXIES` to the proxy's address or network, so that rate limits see the
-  real client address from `X-Forwarded-For` (change the header with `WARDEND_CLIENT_IP_HEADER`).
-  Without it every client looks like the proxy.
-- A path prefix works: `WARDEND_DOMAIN=https://example.com/vault`.
+Terminate TLS at a proxy and forward to port 8080, with WebSocket upgrades for
+`/notifications/hub`, a request body limit of at least the largest attachment or import you allow,
+and `WARDEND_TRUSTED_PROXIES` set to the proxy's address. A complete Caddy and nginx
+configuration, with the reasons for each line, is in
+[docs/reverse-proxy.md](docs/reverse-proxy.md).
 
-Every variable is listed in [docs/configuration.md](docs/configuration.md).
+## Documentation
+
+- [Quick start on your own machine](docs/quick-start.md), ending in a login.
+- [Reverse proxy and TLS](docs/reverse-proxy.md).
+- [Backup and restore](docs/backup.md).
+- [Moving from vaultwarden, or from SQLite to PostgreSQL](docs/migrating.md).
+- [Upgrading](docs/upgrading.md) and where breaking changes are announced.
+- [Troubleshooting](docs/troubleshooting.md): the first errors and what they mean.
+- [Configuration](docs/configuration.md): every variable.
+- [Verifying releases](docs/verifying.md).
+- [Differences from upstream](docs/differences.md): a reference for reviewers.
 
 ## Building from source
 

@@ -1,0 +1,115 @@
+# Backup and restore
+
+A password manager you cannot restore is worse than none. Read this page before you put real
+data into wardend, and try a restore once.
+
+wardend keeps its state in two places: the database (SQLite file or PostgreSQL) and the data
+directory (`WARDEND_DATA_DIR`, `/data` in the container). With PostgreSQL the data directory is
+still needed: only the database moves. A backup has to cover both, taken at about the same time.
+
+A client export of the vault is a useful extra copy, but it does not replace a backup of the
+server: it carries less (see [migrating.md](migrating.md)) and it is readable by anyone if you
+export it unencrypted. Keep exports offline and delete the unencrypted ones.
+
+## What is in the data directory
+
+These are the entries a first start creates, with what losing each one costs.
+
+| Entry | What it is | If you lose it |
+| --- | --- | --- |
+| `db.sqlite3` (with `-wal` and `-shm` while the server runs) | The SQLite database. Not used with PostgreSQL. | Everything in it: accounts, vault items, organizations, settings. This is the vault. |
+| `rsa_key.pem` | Key that signs access tokens and the links the server mails or hands out (invitations, verification, downloads, "remember this device", admin session). Mode `0600`; the server refuses to start with a file group- or world-readable. | A new key is created at the next start. Access tokens, invitation and verification links, download links and remembered devices stop working. Refresh tokens are stored in the database and are not signed with this key, so clients normally get new access tokens by themselves, but do not count on it. |
+| `code.key` | Secret that protects short codes (mailed e-mail codes, Send codes) and encrypts the tokens the identity provider gave for SSO sessions. Mode `0600`. | A new one is created at the next start. Pending codes stop working, and SSO sessions can no longer check the provider: those users log in again through the provider. |
+| `attachments/` | Encrypted attachment files, by item. | The files. The items stay, their attachments cannot be downloaded. |
+| `sends/` | Encrypted file Send files. | The same for file Sends. |
+| `icon_cache/` | Site icons fetched by the server. | Nothing: they are fetched again. |
+| `tmp/` | Uploads in progress. | Nothing. |
+| `removals/` | Markers for files whose database rows were deleted and that are being removed. | Files of deleted items may stay on disk until you remove them. |
+| `backups/` | Database copies made by the admin panel button (SQLite only). | The copies. It lies inside the data directory, so it is lost with the volume: copy it elsewhere. |
+
+The private keys (`rsa_key.pem`, `code.key`) are secrets. Whoever can read them can forge tokens
+for every user or read stored provider tokens, so the backup is as sensitive as the server.
+Encrypt it and keep it away from the server. The vault items themselves are encrypted by the
+users' keys and are not readable from a backup without the users' master passwords, but a copy of
+the database still shows e-mail addresses, organization structure and other metadata.
+
+## SQLite
+
+The database runs in WAL mode, so copying `db.sqlite3` alone while the server runs can give a
+file that is missing recent writes or is inconsistent. Use one of these instead.
+
+**Stop the server, then copy the whole data directory.** This is the simplest consistent backup:
+
+```sh
+docker stop wardend
+docker run --rm -v wardend-data:/data:ro -v "$PWD":/backup alpine \
+  tar czf /backup/wardend-$(date +%Y%m%d).tar.gz -C /data .
+docker start wardend
+```
+
+(Checked against the `Dockerfile`'s `VOLUME /data`; not run, there is no container runtime on the
+machine where this page was written.)
+
+**While the server runs.** Make a consistent copy of the database with SQLite's own tools, then
+copy the files:
+
+- In the admin panel, **Diagnostics**, the database backup button writes a consistent copy into
+  `backups/` of the data directory (it uses SQLite's `VACUUM INTO`). The admin panel exists only
+  when `WARDEND_ADMIN_TOKEN` is set ([README](../README.md#admin-token)).
+- Or, with the `sqlite3` command line tool on the host: `sqlite3 /path/to/db.sqlite3 ".backup '/backup/db.sqlite3'"`.
+
+Copy the database copy first, then `rsa_key.pem`, `code.key`, `attachments/` and `sends/`. With
+that order a file added in between is an extra file in the backup, which is harmless; the other
+order can leave a database that points to a file the backup does not have.
+
+## PostgreSQL
+
+Back up the database with `pg_dump` (or your operator's backups), and the data directory as
+above. Take both at about the same time.
+
+```sh
+pg_dump --format=custom --file=wardend-$(date +%Y%m%d).dump "$DATABASE_URL"
+```
+
+`pg_dump` and `pg_restore` of your PostgreSQL version are needed. The command was not run. The
+admin panel's backup button does not work with PostgreSQL; it says so and points to `pg_dump`. The
+data directory holds no database then, so it can be copied while the server runs, with the same
+caveat about files added meanwhile. With the Helm chart and CloudNativePG, the operator's backups
+cover the database only: see the [chart README](../charts/wardend/README.md) for how the volume of the
+data directory is kept and restored.
+
+## Restore
+
+1. Stop the server.
+2. Put the data directory back (empty target directory, same owner as the server user; the image
+   runs as user 65532). With SQLite this includes `db.sqlite3`. A restored SQLite file from the
+   admin panel or `.backup` is named differently; rename it to `db.sqlite3` and make sure no old
+   `db.sqlite3-wal` or `db.sqlite3-shm` remains next to it.
+3. With PostgreSQL, restore into an empty database: `pg_restore --no-owner --dbname "$DATABASE_URL" wardend-YYYYMMDD.dump`.
+   The schema needs a case-insensitive ICU collation, which the dump should carry; PostgreSQL has to be
+   built with ICU (see [configuration.md](configuration.md#database)).
+4. Start the server **of the same or a newer version** than the one that made the backup. Pending
+   migrations run at startup. Never start an older version on a newer backup: see
+   [upgrading.md](upgrading.md).
+5. Log in and check that your items and an attachment are there.
+
+Restoring a data directory and a database from different moments mixes states: attachments added
+after the database copy have no row and are never shown, rows added after the file copy have no
+file.
+
+### Try a restore
+
+A backup you have not restored is a guess. Do it once on a spare machine or in a temporary
+directory, on a different port and with a different `WARDEND_DOMAIN` (`http://localhost:8081`):
+copy the backup into a new directory, start the server with `WARDEND_DATA_DIR` pointing to it, and
+check that registering your own e-mail address is refused because the account already exists
+(with `WARDEND_SIGNUPS_ALLOWED=true`; the answer is "Registration not allowed or user already
+exists"). This was done for this page with the SQLite data directory of a running test instance,
+copied while it was stopped: the copy came up with the account in it.
+
+## What to keep, in short
+
+- The database (SQLite file or PostgreSQL dump), `rsa_key.pem`, `code.key`, `attachments/`, `sends/`.
+- The admin password you made the admin token hash from, in your password manager (not in this server).
+- The environment (`WARDEND_*` settings, SMTP and SSO secrets) in your own configuration management.
+  The server does not store its configuration.

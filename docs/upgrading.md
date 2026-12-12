@@ -1,0 +1,58 @@
+# Upgrading
+
+## Versions
+
+wardend uses plain semantic versions (`0.1.0`), and releases are computed from the commit messages
+(git-cliff reads them; the rules are in [CLAUDE.md](../CLAUDE.md#git-and-releases)). While the
+version is below 1.0:
+
+- A change that breaks something for operators or users raises the **minor** number (0.1.x to
+  0.2.0). A minor release is the signal to read the release notes before upgrading.
+- A new feature raises only the **patch** number. So 0.1.1 can contain features, but is not
+  meant to break anything.
+- Fixes and all other changes are patch releases too.
+
+Whether a change counts as breaking is decided by the commit author (a `!` after the type, or a
+`BREAKING CHANGE` footer). The rule is only as good as that discipline; this is a one-person
+project, so read the notes of every release anyway.
+
+## Where breaking changes are announced
+
+In the release notes of the release, on the
+[releases page](https://github.com/JanWelker/wardend/releases). They are generated from the
+commit messages; a breaking change carries the marker **breaking** in its line. There is no
+separate `CHANGELOG.md` and no invented history: the release notes are the one place, so that
+nothing has to be kept in sync by hand. The chart is released together with the image under the
+same version.
+
+## How to upgrade
+
+1. Read the release notes of every release between yours and the new one.
+2. Back up ([backup.md](backup.md)): the database and the data directory. This is not optional:
+   see "Downgrading" below.
+3. Pin the new version. Use a full version tag (`ghcr.io/janwelker/wardend:<version>`) or, better, a
+   digest, and verify it ([verifying.md](verifying.md)). Do not follow `latest`. Do not follow the
+   short tag `0` either: it moves on to every 0.x release, breaking ones included.
+4. Replace the container (`docker pull`, then `docker rm -f` and `docker run` again, or
+   `docker compose pull && docker compose up -d`) or run `helm upgrade` with the new chart
+   version. The server applies the pending database migrations when it starts, each in its own
+   transaction. The chart replaces the pod instead of rolling, so there is a short outage
+   ([chart README](../charts/wardend/README.md)).
+5. Check `/alive`, log in, and look at the log for warnings.
+
+A chart-only change is released with the next change to the server itself, not alone.
+
+## Downgrading
+
+Do not. There are no down migrations, and an older binary does not check the database's version:
+it applies the migrations it knows, ignores the ones it does not, and then runs on a schema it was
+not written for. To go back, stop the server and restore the backup you made before the upgrade
+(database and data directory together), then start the older version.
+
+## Settings that changed
+
+When a release adds, renames or changes the default of a `WARDEND_*` variable, it is described in
+[configuration.md](configuration.md) and, if it can break an existing installation, in the release
+notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
+[configuration.md](configuration.md)), so after an upgrade compare your settings with the
+reference.

@@ -89,6 +89,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	srv.LogStartup(ctx)
+	started := time.Now()
+	defer func() { log.Info("stopped", "uptime", time.Since(started).Round(time.Second).String()) }()
 	srv.StartJobs()
 	hs := srv.HTTPServer()
 	errc := make(chan error, 1)

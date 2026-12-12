@@ -187,6 +187,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		h = http.StripPrefix(cfg.DomainPath, h)
 	}
 	s.Handler = httpx.Chain(h,
+		ipResolver.RequestID(), // first, so even the panic log line carries it
 		httpx.Recover(log),
 		ipResolver.Middleware(),
 		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
@@ -223,7 +224,6 @@ func openDB(ctx context.Context, cfg *config.Config, log *slog.Logger) (*sql.DB,
 		d.Close()
 		return nil, err
 	}
-	log.Info("database", "dialect", db.Postgres.String())
 	return d, nil
 }
 
@@ -263,6 +263,50 @@ func checkAbandonedSQLite(ctx context.Context, cfg *config.Config, d *sql.DB, lo
 			DBFile, n)
 	}
 	return nil
+}
+
+// LogStartup logs, once and at info, what an operator needs to know about
+// this instance when reading the log later: build, database (SQLite path,
+// or PostgreSQL host and database name, never the URL: it may carry the
+// password), schema version, data directory, listen address, domain and
+// which optional modules are on; then a warning for each risky setting.
+func (s *Server) LogStartup(ctx context.Context) {
+	cfg, log := s.Deps.Config, s.Deps.Log
+	attrs := []any{"version", cfg.Version, "commit", cfg.Commit}
+	if cfg.DatabaseURL == "" {
+		attrs = append(attrs, "database", db.SQLite.String(), "sqlite_path", filepath.Join(cfg.DataDir, DBFile))
+	} else {
+		attrs = append(attrs, "database", db.Postgres.String())
+		if pc, err := db.ParsePostgresURL(cfg.DatabaseURL); err == nil {
+			attrs = append(attrs, "postgres_host", pc.Host, "postgres_database", pc.Database)
+		}
+	}
+	var schema int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&schema); err == nil {
+		attrs = append(attrs, "schema_version", schema)
+	}
+	attrs = append(attrs,
+		"data_dir", cfg.DataDir, "listen", cfg.ListenAddr, "domain", cfg.Domain,
+		"web_vault", cfg.WebVaultEnabled, "mail", cfg.MailEnabled(), "push", s.Deps.Push != nil,
+		"sso", cfg.SSO.Enabled, "sso_only", cfg.SSO.Enabled && cfg.SSO.Only,
+		"admin_panel", cfg.AdminToken != "", "signups", cfg.SignupsAllowed,
+		"trusted_proxies", len(cfg.TrustedProxies))
+	log.Info("starting", attrs...)
+	for _, w := range startupWarnings(cfg) {
+		log.Warn(w)
+	}
+}
+
+// startupWarnings lists risky settings. The mail and SSO modules warn about
+// their own (clear-text SMTP, unverified certificates, SSO without refresh
+// tokens) when they register.
+func startupWarnings(cfg *config.Config) []string {
+	var out []string
+	if cfg.SignupsAllowed && len(cfg.SignupsDomainsAllowed) == 0 {
+		out = append(out, "WARDEND_SIGNUPS_ALLOWED is on for every e-mail domain: anyone who can reach the server can create an account; "+
+			"turn it off after creating yours, or restrict it with WARDEND_SIGNUPS_DOMAINS_ALLOWED")
+	}
+	return out
 }
 
 // HTTPServer returns an http.Server with the configured limits and timeouts.

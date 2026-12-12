@@ -1,11 +1,13 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"syscall"
 
 	"github.com/JanWelker/wardend/internal/db"
 )
@@ -120,8 +122,36 @@ func compactErrorBody(msg string) map[string]any {
 	}
 }
 
+// StatusClientClosedRequest is what the access log shows for a request the
+// client abandoned (nginx's convention); it never reaches a client.
+const StatusClientClosedRequest = 499
+
+// ClientGone reports whether err only says that the client went away: the
+// connection broke while writing, or the request's own context ended (the
+// server cancels it when the client disconnects; no middleware puts a
+// deadline on it). A deadline of a context the server derived itself, while
+// the request context is still live, is a server-side timeout and stays an
+// error.
+func ClientGone(r *http.Request, err error) bool {
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	return (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && r.Context().Err() != nil
+}
+
 // WriteError writes err to w in the Bitwarden error shape and logs it.
 func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
+	if ClientGone(r, err) {
+		// Not a server error: a mobile client dropping mid-sync must not
+		// page anyone or hide real errors. Nobody reads an answer; the
+		// status only marks the access line.
+		if log != nil {
+			log.DebugContext(r.Context(), "request ended by the client", "method", r.Method, "route", RouteOf(r),
+				"err", LogErr(err), "req_id", RequestID(r.Context()))
+		}
+		w.WriteHeader(StatusClientClosedRequest)
+		return
+	}
 	var he *Error
 	if !errors.As(err, &he) {
 		he = Internal(err)
@@ -138,7 +168,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		} else if he.Err != nil {
 			lvl = slog.LevelInfo
 		}
-		attrs := []any{"status", he.Status, "method", r.Method, "route", RouteOf(r), "msg", he.Message}
+		attrs := []any{"status", he.Status, "method", r.Method, "route", RouteOf(r), "msg", he.Message,
+			"req_id", RequestID(r.Context())}
 		if he.Err != nil {
 			attrs = append(attrs, "err", LogErr(he.Err))
 		}

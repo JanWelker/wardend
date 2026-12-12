@@ -9,15 +9,20 @@
 # The release workflow passes VERSION, COMMIT and SOURCE_DATE_EPOCH; the
 # defaults are for local builds.
 
-# ---------------------------------------------------------------- web vault
 # Pre-built web vault of dani-garcia/bw_web_builds. Renovate bumps the version
 # and the checksum together (see renovate.json); the build fails when the
-# tarball does not match the checksum.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS webvault
-SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
+# tarball does not match the checksum. Declared before the first stage: the
+# web vault stage downloads this release, and the final stage records it in
+# the image labels.
 # renovate: datasource=github-release-attachments depName=dani-garcia/bw_web_builds
 ARG WEB_VAULT_VERSION=v2026.10.1
 ARG WEB_VAULT_SHA256=354de9056c871e48db84975985e7d57c111ac6537bd4e4720488019e8638060f
+
+# ---------------------------------------------------------------- web vault
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS webvault
+SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
+ARG WEB_VAULT_VERSION
+ARG WEB_VAULT_SHA256
 # The checksum proves the download is the release asset; it does not prove
 # upstream made it (Renovate reads it from the same release). Upstream signs
 # each tarball (.asc) with the Vaultwarden security key, whose fingerprint
@@ -64,7 +69,10 @@ ADD --checksum=sha256:3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9df
 # Alpine's signatures); pinning its package revision would break the build at
 # every Alpine point release, and its only output used here is the signer's
 # fingerprint, checked against the pinned one.
-# The tarball holds a single top-level web-vault/ directory.
+# The tarball holds a single top-level web-vault/ directory. Its JavaScript
+# source maps (*.map, about half of the unpacked size) are left out: only a
+# browser's developer tools ask for them, and the sources they hold are the
+# ones linked in the NOTICE.
 # hadolint ignore=DL3018
 RUN apk add --no-cache gpgv \
  && printf '%s' "$WEB_VAULT_KEY" | base64 -d > /tmp/web-vault-key.gpg \
@@ -73,11 +81,13 @@ RUN apk add --no-cache gpgv \
  && mkdir -p /out/licenses/web-vault \
  && tar -xzf /tmp/web-vault.tar.gz -C /out \
  && test -f /out/web-vault/index.html \
+ && find /out/web-vault -type f -name '*.map' -exec rm -f {} + \
  && cp /tmp/web-vault-LICENSE.txt /out/licenses/web-vault/LICENSE.txt \
  && printf '%s\n' \
     "The web vault in /web-vault is the build of the Bitwarden web client published by" \
     "dani-garcia/bw_web_builds as release ${WEB_VAULT_VERSION}" \
     "(bw_web_${WEB_VAULT_VERSION}.tar.gz, SHA-256 ${WEB_VAULT_SHA256})," \
+    "without its source maps (*.map)," \
     "under the GNU General Public License version 3 (LICENSE.txt here)." \
     "Source: the build scripts and patches at" \
     "https://github.com/dani-garcia/bw_web_builds/tree/${WEB_VAULT_VERSION}" \
@@ -88,7 +98,10 @@ RUN apk add --no-cache gpgv \
 # -------------------------------------------------------------------- build
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 # Fail instead of downloading a different toolchain than the pinned image.
+# GOWORK=off: the module alone (go.mod, go.sum) decides the build, never a
+# go.work file in the build context.
 ENV GOTOOLCHAIN=local \
+    GOWORK=off \
     CGO_ENABLED=0
 ARG TARGETOS
 ARG TARGETARCH
@@ -147,10 +160,16 @@ RUN set -eu; \
     chmod 1777 /rootfs/tmp
 
 # ------------------------------------------------------------------- final
+# The labels name the web vault archive /web-vault was unpacked from (the
+# same values as the release SBOM's web-vault package). They are part of the
+# image configuration, so the image digest, which the signature and the build
+# provenance attestation cover, covers them too.
 FROM scratch
 
 ARG VERSION=dev
 ARG COMMIT=unknown
+ARG WEB_VAULT_VERSION
+ARG WEB_VAULT_SHA256
 
 LABEL org.opencontainers.image.title="wardend" \
       org.opencontainers.image.description="Bitwarden-compatible server in Go, one static binary with SQLite or PostgreSQL storage" \
@@ -160,7 +179,11 @@ LABEL org.opencontainers.image.title="wardend" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.vendor="JanWelker" \
       org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${COMMIT}"
+      org.opencontainers.image.revision="${COMMIT}" \
+      io.github.janwelker.wardend.web-vault.name="bw_web_${WEB_VAULT_VERSION}.tar.gz" \
+      io.github.janwelker.wardend.web-vault.version="${WEB_VAULT_VERSION}" \
+      io.github.janwelker.wardend.web-vault.sha256="${WEB_VAULT_SHA256}" \
+      io.github.janwelker.wardend.web-vault.url="https://github.com/dani-garcia/bw_web_builds/releases/download/${WEB_VAULT_VERSION}/bw_web_${WEB_VAULT_VERSION}.tar.gz"
 
 # Copying a directory's children keeps their modes (0700 /data, sticky /tmp);
 # copying the directory itself onto a path would not.

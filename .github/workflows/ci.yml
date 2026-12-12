@@ -600,6 +600,24 @@ jobs:
           user="$(docker image inspect wardend:ci --format '{{.Config.User}}')"
           test "$user" = "65532:65532"
           docker image inspect wardend:ci --format '{{json .Config.Entrypoint}} {{json .Config.Healthcheck.Test}}'
+          # The labels name the web vault archive pinned in the Dockerfile.
+          version="$(sed -n 's/^ARG WEB_VAULT_VERSION=//p' Dockerfile)"
+          sha="$(sed -n 's/^ARG WEB_VAULT_SHA256=//p' Dockerfile)"
+          labels="$(docker image inspect wardend:ci --format '{{json .Config.Labels}}')"
+          jq . <<<"$labels"
+          p=io.github.janwelker.wardend.web-vault
+          test "$(jq -r --arg k "$p.version" '.[$k]' <<<"$labels")" = "$version"
+          test "$(jq -r --arg k "$p.sha256" '.[$k]' <<<"$labels")" = "$sha"
+          test "$(jq -r --arg k "$p.name" '.[$k]' <<<"$labels")" = "bw_web_${version}.tar.gz"
+          # The web vault is there, without its source maps.
+          docker create --name files wardend:ci >/dev/null
+          docker export files | tar -t > "$RUNNER_TEMP/files.txt"
+          docker rm files >/dev/null
+          grep -qx 'web-vault/index.html' "$RUNNER_TEMP/files.txt"
+          if grep -E '^web-vault/.*\.map$' "$RUNNER_TEMP/files.txt"; then
+            echo "::error::the image holds source maps of the web vault"
+            exit 1
+          fi
 
   # Drives the built container with the official Bitwarden CLI. bw refuses
   # plain-http servers, so a Caddy container terminates TLS in front of

@@ -91,7 +91,13 @@ Verify a published chart:
 cosign verify ghcr.io/janwelker/charts/wardend@<digest> \
   --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/janwelker/charts/wardend@<digest> --repo JanWelker/wardend \
+  --signer-workflow JanWelker/wardend/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
 ```
+
+The build provenance attestation exists for charts released after 0.1.3; see
+[docs/verifying.md](../../docs/verifying.md).
 
 ## Configuration
 

@@ -131,8 +131,9 @@ The image has a health check (`wardend healthcheck`, a request to `/alive`).
 
 ### Kubernetes (Helm)
 
-A Helm chart is published with every release as an OCI artifact, signed with cosign (the
-chart of 0.1.0 is the one exception, see [docs/verifying.md](docs/verifying.md)). It runs a single pod with a
+A Helm chart is published with every release as an OCI artifact, signed with cosign and, from
+the release after 0.1.3 on, with a build provenance attestation (see
+[docs/verifying.md](docs/verifying.md)). It runs a single pod with a
 persistent volume, restricted Pod Security settings, and optional `HTTPRoute`, `Ingress` and
 network policies. Secrets (admin token, SMTP password) are read from a Secret you manage.
 
@@ -218,10 +219,10 @@ protect yourself are described in [docs/security-model.md](docs/security-model.m
 ## Verifying releases
 
 The release workflow signs the container image and the Helm chart with cosign, and publishes
-GitHub build provenance attestations for the image, the binary archives, the SBOM and
-`SHA256SUMS`. The binaries and `SHA256SUMS` are not signed with cosign; they are verified with
-`gh attestation verify`. The commands, and one exception for chart 0.1.0, are in
-[docs/verifying.md](docs/verifying.md).
+GitHub build provenance attestations (SLSA Build Level 2) for the image, the chart, the binary
+archives, the SBOM and `SHA256SUMS`. The binaries and `SHA256SUMS` are not signed with cosign;
+they are verified with `gh attestation verify`. The commands, and what the provenance records,
+are in [docs/verifying.md](docs/verifying.md).
 
 ## Development
 

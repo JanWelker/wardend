@@ -40,6 +40,33 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "emptyDir loses"
+  - it: a database URL from the Secret with persistence off is refused
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+      secrets.existingSecret: s
+      secrets.keys.databaseUrl: url
+    asserts:
+      - failedTemplate:
+          errorPattern: "emptyDir loses"
+  - it: a database URL in extraEnv with persistence off is refused
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+      extraEnv:
+        - name: WARDEND_DATABASE_URL
+          valueFrom:
+            secretKeyRef: {name: s, key: url}
+    asserts:
+      - failedTemplate:
+          errorPattern: "emptyDir loses"
+  - it: a database URL from the Secret with persistence on renders
+    template: deployment.yaml
+    set:
+      secrets.existingSecret: s
+      secrets.keys.databaseUrl: url
+    asserts:
+      - isKind: {of: Deployment}
   - it: SQLite without persistence still renders (tests only)
     template: deployment.yaml
     set:

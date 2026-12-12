@@ -62,3 +62,13 @@ When a release adds, renames or changes the default of a `WARDEND_*` variable, i
 notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
 [configuration.md](configuration.md)), so after an upgrade compare your settings with the
 reference.
+
+### SSO providers with endpoints on other hosts
+
+The provider's endpoints from its discovery document (authorization, token, keys, userinfo) must
+be on the issuer's host and port, or on a host listed in `WARDEND_SSO_ENDPOINT_HOSTS`. Releases
+before this check used any host the document named. Providers that serve everything from the
+issuer's host need nothing. Google and Microsoft Entra ID do not: set the variable before
+upgrading (values in [configuration.md](configuration.md#single-sign-on-openid-connect)), or SSO
+logins answer that the provider is unavailable and the log names the endpoint and its host.
+Existing sessions are kept while discovery fails (their refresh answers "try again later").

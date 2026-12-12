@@ -101,11 +101,18 @@ sso:
   # provider announces them (`WARDEND_SSO_ID_TOKEN_HMAC`). Anyone who knows
   # the secret can forge such a token; prefer an asymmetric signing key.
   idTokenHmac: false
+  # -- Hosts besides the issuer's on which the provider's discovery document
+  # may place its endpoints, each `host` (port 443) or `host:port`
+  # (`WARDEND_SSO_ENDPOINT_HOSTS`). Entra ID: `[graph.microsoft.com]`; Google:
+  # `[oauth2.googleapis.com, openidconnect.googleapis.com, www.googleapis.com]`.
+  # The default `cilium` egress (empty `egress.fqdns`) allows them too.
+  endpointHosts: []
   egress:
     # -- Egress to the provider, used when `sso.enabled` and
     # `networkPolicy.egress.enabled` are both on. `cilium` type: names the pod
     # may reach (`name` or `pattern`, and `ports`, default `[443]`). Empty
-    # allows the host of `sso.authority` on its port (default 443). The
+    # allows the host of `sso.authority` on its port (default 443) and the
+    # `sso.endpointHosts`. The
     # `kubernetes` type cannot match names and fails on this list; use `cidrs`.
     fqdns: []
     # -- Address ranges of the provider (`cidr`, optional `except`, `ports`

@@ -114,11 +114,9 @@ func newYubicoClient() *http.Client {
 		ForceAttemptHTTP2:      true,
 	}
 	return &http.Client{
-		Transport: tr,
-		Timeout:   yubicoTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+		Transport:     tr,
+		Timeout:       yubicoTimeout,
+		CheckRedirect: httpx.RefuseRedirects,
 	}
 }
 

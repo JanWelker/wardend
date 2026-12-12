@@ -156,7 +156,7 @@ Differences an operator notices on PostgreSQL:
 | `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |
 | `WARDEND_REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime (1h to 8760h). May not be shorter than the access token lifetime. |
 | `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `2160h` | Refresh token lifetime for mobile clients (1h to 8760h). |
-| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one ends the device's session (a copy of the token is in other hands): the device is removed, so its access tokens stop working at once too, and it logs in again as a new device. The user's other devices are not affected. |
 
 ## Organizations
 
@@ -319,6 +319,17 @@ At the provider, create a confidential OAuth2/OpenID client:
 - Scopes `openid email profile`, plus `offline_access` (or whatever your provider needs to
   issue refresh tokens) unless `WARDEND_SSO_AUTH_ONLY_NOT_SESSION` is on.
 - The token endpoint must accept `client_secret_basic` or `client_secret_post`.
+- The endpoints in the provider's discovery document (authorization, token, keys, userinfo)
+  must be on the issuer's host and port, or on a host listed in
+  `WARDEND_SSO_ENDPOINT_HOSTS`. Providers that serve everything from the issuer's host
+  (authentik, Keycloak, Authelia) need nothing. Some do not: Google
+  (`WARDEND_SSO_AUTHORITY=https://accounts.google.com`) needs
+  `WARDEND_SSO_ENDPOINT_HOSTS=oauth2.googleapis.com,openidconnect.googleapis.com,www.googleapis.com`,
+  and Microsoft Entra ID (`https://login.microsoftonline.com/<tenant id>/v2.0`) needs
+  `WARDEND_SSO_ENDPOINT_HOSTS=graph.microsoft.com` for its userinfo endpoint. When an endpoint
+  is elsewhere, SSO logins answer that the provider is unavailable and the log says which
+  endpoint is on which host; check the provider's `/.well-known/openid-configuration` before
+  adding a host.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -337,6 +348,7 @@ At the provider, create a confidential OAuth2/OpenID client:
 | `WARDEND_SSO_MASTER_PASSWORD_POLICY` | empty | Master password policy for SSO users without an organization policy, as JSON: `{"minComplexity":3,"minLength":12,"requireLower":true,"requireUpper":true,"requireNumbers":true,"requireSpecial":true,"enforceOnLogin":false}` (any subset; unknown keys are refused). The clients enforce it when the password is set. |
 | `WARDEND_SSO_AUTH_ONLY_NOT_SESSION` | `false` | Off: the wardend session follows the provider session. At every refresh of the wardend login (by default every `WARDEND_ACCESS_TOKEN_LIFETIME`) wardend refreshes the provider token, or without a refresh token checks the access token at the userinfo endpoint until it expires; a provider that ended the session ends the wardend session too. If the provider is unreachable the client is told to retry, the session is kept. On: the provider is used only for the login itself. |
 | `WARDEND_SSO_CLIENT_CACHE_EXPIRATION` | `10m` | How long the discovery document and the signing keys are cached (1m to 24h). An unknown key id triggers one early refetch, at most every 30 seconds. vaultwarden's `0` (no cache) does not exist. |
+| `WARDEND_SSO_ENDPOINT_HOSTS` | empty | Comma separated hosts, besides the issuer's, on which the discovery document may place the authorization, token, keys (`jwks_uri`) and userinfo endpoints: `host` (port 443) or `host:port`, no scheme, path or wildcard. An endpoint anywhere else, or on the issuer's host but another port, makes discovery fail, so the client secret, the provider's tokens and the keys that decide which ID tokens are believed only come from hosts you named. See the provider notes above for Google and Entra ID. The end-session endpoint is not used. |
 | `WARDEND_SSO_ID_TOKEN_HMAC` | `false` | Accept ID tokens signed with HMAC (HS256/384/512) using the client secret, when the provider announces them. Off by default: such a token can be forged by anyone who knows the client secret. |
 
 Provider tokens (refresh and access tokens) are stored encrypted with a key derived from the

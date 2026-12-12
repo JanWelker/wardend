@@ -275,6 +275,43 @@ func TestRefreshTokenReuseRevokesChain(t *testing.T) {
 	}
 }
 
+// When reuse is detected, the access tokens of that device end with its
+// refresh chain, whichever copy of the chain they came from; the user's
+// other devices keep their session.
+func TestRefreshTokenReuseEndsDeviceAccessTokens(t *testing.T) {
+	srv := testutil.NewServer(t)
+	v := srv.NewUser("v@example.com")
+	laptop := otherDevice(v)
+	laptop.MustLogin()
+	superseded := v.RefreshToken
+	copyHolder := *v
+	copyHolder.ExtraHeaders = http.Header{}
+	if st, _ := copyHolder.Refresh(); st != http.StatusOK {
+		t.Fatalf("refresh with the copy: %d", st)
+	}
+	srv.Clock.Advance(2 * time.Minute)
+	if st, _ := refreshWith(v, superseded); st != http.StatusBadRequest {
+		t.Fatalf("superseded token accepted: %d", st)
+	}
+	if st := copyHolder.GetJSON("/api/accounts/profile", nil); st != http.StatusUnauthorized {
+		t.Fatalf("access token from the reused chain still works: %d", st)
+	}
+	if st := v.GetJSON("/api/accounts/profile", nil); st != http.StatusUnauthorized {
+		t.Fatalf("access token of the device still works: %d", st)
+	}
+	if st := laptop.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+		t.Fatalf("another device of the user was logged out: %d", st)
+	}
+	if st, _ := laptop.Refresh(); st != http.StatusOK {
+		t.Fatalf("refresh of another device: %d", st)
+	}
+	// The device logs in again and gets a working session.
+	v.MustLogin()
+	if st := v.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+		t.Fatalf("after a new login: %d", st)
+	}
+}
+
 // Two client processes refreshing with the same token within the grace
 // window get the same successor; the chain does not fork.
 func TestRefreshGraceDoesNotFork(t *testing.T) {

@@ -13,6 +13,21 @@ tests:
     asserts:
       - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: idp.example.com}
       - equal: {path: "spec.egress[0].toPorts[0].ports[0].port", value: "443"}
+  - it: a Cilium policy also allows the endpoint hosts by default
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.allowDns: false
+      sso.enabled: true
+      sso.authority: https://login.microsoftonline.com/tenant/v2.0
+      sso.clientId: wardend
+      sso.endpointHosts: [graph.microsoft.com, keys.example.com:8443]
+    asserts:
+      - equal: {path: "spec.egress[0].toFQDNs[0].matchName", value: login.microsoftonline.com}
+      - equal: {path: "spec.egress[1].toFQDNs[0].matchName", value: graph.microsoft.com}
+      - equal: {path: "spec.egress[1].toPorts[0].ports[0].port", value: "443"}
+      - equal: {path: "spec.egress[2].toFQDNs[0].matchName", value: keys.example.com}
+      - equal: {path: "spec.egress[2].toPorts[0].ports[0].port", value: "8443"}
   - it: a Cilium policy uses the explicit port of the authority
     set:
       networkPolicy.type: cilium

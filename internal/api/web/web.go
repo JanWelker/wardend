@@ -9,7 +9,8 @@
 //   - static files are opened through an os.Root, so ".." segments, absolute
 //     paths and symlinks cannot reach outside the web vault directory;
 //   - dotfiles and directories are never served;
-//   - the HIBP proxy requires a logged-in user and talks only to a fixed host;
+//   - the HIBP proxy requires a logged-in user and talks only to a fixed host,
+//     without following redirects;
 //   - the dynamic stylesheet is generated in Go (no SCSS toolchain).
 package web
 
@@ -76,7 +77,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	}
 
 	h := &handler{d: d, flags: flags, hibpKey: hibpKey, hibpURL: "https://haveibeenpwned.com/api/v3/breachedaccount/",
-		hc: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: httpx.ProxyFromEnv().For, MaxIdleConns: 2}}}
+		hc: newHIBPClient()}
 
 	r.Handle("GET /alive", h.alive)
 	r.Handle("GET /api/alive", h.alive)
@@ -242,6 +243,17 @@ func (h *handler) appleAssociation(w http.ResponseWriter, _ *http.Request) error
 	return json.NewEncoder(w).Encode(map[string]any{
 		"webcredentials": map[string]any{"apps": []string{"LTZ2PFU5D6.com.8bit.bitwarden", "LTZ2PFU5D6.com.8bit.bitwarden.beta"}},
 	})
+}
+
+// newHIBPClient is the client of the breach check. It never follows a
+// redirect: the request carries the operator's API key in a header that a
+// redirect would hand to whichever host it names (see httpx.RefuseRedirects).
+func newHIBPClient() *http.Client {
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     &http.Transport{Proxy: httpx.ProxyFromEnv().For, MaxIdleConns: 2},
+		CheckRedirect: httpx.RefuseRedirects,
+	}
 }
 
 // hibp proxies the breach check for a username. Without an API key it returns

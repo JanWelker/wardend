@@ -241,13 +241,10 @@ func (h *handler) createCipher(w http.ResponseWriter, r *http.Request) error {
 	if err := checkEncryptedFor(&req, u, req.OrganizationID != nil); err != nil {
 		return err
 	}
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
+	var ua *userAccess
 	c := newCipher(h.d.Now(), req.Type)
 	var users []string
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 		if _, err := h.saveCipher(ctx, tx, ua, u, c, &req, saveOpts{enforcePolicy: true, isNew: true}); err != nil {
 			return err
 		}
@@ -292,13 +289,10 @@ func (h *handler) updateCipher(sc scope) httpx.HandlerFunc {
 		if sc == scopeAdmin && req.OrganizationID == nil {
 			return errNoCipher()
 		}
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var c *model.Cipher
 		var before, after []string
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			var acc cipherAccess
 			var err error
 			c, _, acc, err = h.loadCipher(ctx, tx, ua, r.PathValue("id"), sc)
@@ -346,19 +340,18 @@ func (h *handler) partialUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
-	c, cols, _, err := h.loadCipher(ctx, h.d.Store, ua, r.PathValue("id"), scopeUser)
-	if err != nil {
-		return err
-	}
 	folder := ""
 	if req.FolderID != nil {
 		folder = *req.FolderID
 	}
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	var ua *userAccess
+	var c *model.Cipher
+	var cols []colAccess
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
+		var err error
+		if c, cols, _, err = h.loadCipher(ctx, tx, ua, r.PathValue("id"), scopeUser); err != nil {
+			return err
+		}
 		if folder != "" {
 			if _, err := tx.GetFolder(ctx, folder, u.ID); err != nil {
 				return httpx.BadRequest("Invalid folder")

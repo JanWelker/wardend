@@ -196,15 +196,12 @@ func (h *handler) createCipherShared(sc scope) httpx.HandlerFunc {
 		if sc == scopeAdmin && req.Cipher.OrganizationID == nil {
 			return httpx.BadRequest("Cipher is not owned by an organization")
 		}
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		c := newCipher(h.d.Now(), req.Cipher.Type)
 		uid := u.ID
 		c.UserID = &uid
 		var res *shareResult
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			var err error
 			res, err = h.shareInto(ctx, tx, ua, u, c, true, &req, sc)
 			return err
@@ -235,12 +232,9 @@ func (h *handler) shareCipher(w http.ResponseWriter, r *http.Request) error {
 	if err := checkEncryptedFor(&req.Cipher, u, true); err != nil {
 		return err
 	}
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
+	var ua *userAccess
 	var res *shareResult
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 		c, err := tx.GetCipher(ctx, r.PathValue("id"))
 		if err != nil || c.UserID == nil || *c.UserID != u.ID {
 			return errNoCipher()
@@ -308,12 +302,9 @@ func (h *handler) shareMany(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
+	var ua *userAccess
 	var results []*shareResult
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 		for i := range req.Ciphers {
 			c, err := tx.GetCipher(ctx, *req.Ciphers[i].ID)
 			if err != nil || c.UserID == nil || *c.UserID != u.ID {
@@ -385,13 +376,10 @@ func (h *handler) updateCollections(sc scope, variant collectionsVariant) httpx.
 		}
 		ctx := r.Context()
 		u := auth.User(ctx)
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var c *model.Cipher
 		var users, posted []string
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			var cols []colAccess
 			var acc cipherAccess
 			var err error

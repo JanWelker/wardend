@@ -151,6 +151,47 @@ func (s *Store) TakeSSOAuth(ctx context.Context, codeHash string, now time.Time)
 	return n == 1, nil
 }
 
+// SetSSOAuthDevice records the device and user a redeemed code was
+// exchanged for, so that a later presentation of the same code can end
+// that session.
+func (s *Store) SetSSOAuthDevice(ctx context.Context, codeHash, deviceID, userID string) error {
+	_, err := s.exec(ctx, `UPDATE sso_auth SET device_uuid=?, user_uuid=? WHERE code_hash=? AND redeemed_at IS NOT NULL`,
+		deviceID, userID, codeHash)
+	if err != nil {
+		return fmt.Errorf("set sso auth device: %w", err)
+	}
+	return nil
+}
+
+// SSORedemption is what a redeemed one-time code still tells: the client
+// binding it was issued with, and the device and user it was exchanged for
+// ("" when none was recorded).
+type SSORedemption struct {
+	ClientID, RedirectURI, ClientChallenge string
+	DeviceID, UserID                       string
+}
+
+// GetRedeemedSSOAuth returns the redemption of a code that was already
+// exchanged, if its login was completed after notBefore; ErrNotFound for
+// any other code.
+func (s *Store) GetRedeemedSSOAuth(ctx context.Context, codeHash string, notBefore time.Time) (*SSORedemption, error) {
+	if codeHash == "" {
+		return nil, ErrNotFound
+	}
+	var r SSORedemption
+	var dev, user *string
+	err := s.q.QueryRowContext(ctx, `SELECT client_id, redirect_uri, client_challenge, device_uuid, user_uuid FROM sso_auth
+		WHERE code_hash=? AND created_at>=? AND redeemed_at IS NOT NULL`, codeHash, tv(notBefore)).
+		Scan(&r.ClientID, &r.RedirectURI, &r.ClientChallenge, &dev, &user)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if dev != nil && user != nil {
+		r.DeviceID, r.UserID = *dev, *user
+	}
+	return &r, nil
+}
+
 // PurgeSSOAuth deletes logins completed before t.
 func (s *Store) PurgeSSOAuth(ctx context.Context, t time.Time) (int64, error) {
 	return s.exec(ctx, `DELETE FROM sso_auth WHERE created_at<?`, tv(t))

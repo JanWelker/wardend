@@ -35,7 +35,27 @@ linters:
     - unconvert
     - usestdlibvars
     - revive
+    # tests and their helpers
+    - thelper # a failing helper reports the caller's line, not its own
+    - usetesting
+    # no hit today; keep it that way
+    - asasalint
+    - bidichk # hidden bidirectional unicode in source
+    - durationcheck
+    - fatcontext
+    - gocheckcompilerdirectives
+    - gochecknoinits # the review found no init(); order-dependent setup stays out
+    - nilnesserr
+    - nosprintfhostport
+    - predeclared
+    - reassign
   settings:
+    thelper:
+      # Only the t.Helper() check: parameter names and order are style.
+      test: {first: false, name: false}
+      fuzz: {first: false, name: false}
+      benchmark: {first: false, name: false}
+      tb: {first: false, name: false}
     errcheck:
       check-type-assertions: true
     govet:

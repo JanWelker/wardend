@@ -36,6 +36,7 @@ func key(_ testing.TB) *rsa.PrivateKey {
 }
 
 func newAuth(t testing.TB) (*Auth, *clock.Fake) {
+	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	return New(key(t), "https://vault.example.com", clk), clk
 }

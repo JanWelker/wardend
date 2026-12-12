@@ -169,6 +169,7 @@ func partialSuffix(partial bool) string {
 }
 
 func sqliteSchema(t *testing.T, d *sql.DB) schema {
+	t.Helper()
 	s := schema{Columns: map[string]column{}}
 	tables := strs(t, d, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
 	for _, tb := range tables {
@@ -250,6 +251,7 @@ func sortedCopy(v []string) []string {
 }
 
 func postgresSchema(t *testing.T, d *sql.DB) schema {
+	t.Helper()
 	s := schema{Columns: map[string]column{}}
 	each(t, d, func(scan func(...any)) {
 		var tb, col, typ, nullable, coll string

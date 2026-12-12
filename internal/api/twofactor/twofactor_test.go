@@ -20,6 +20,7 @@ import (
 
 // totpCode is an independent TOTP implementation for the tests.
 func totpCode(t testing.TB, key string, at time.Time) string {
+	t.Helper()
 	k, err := base32.StdEncoding.DecodeString(key)
 	if err != nil {
 		t.Fatal(err)

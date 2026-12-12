@@ -9,6 +9,7 @@ import (
 )
 
 func newKey(t *testing.T, srv *testutil.Server) *softKey {
+	t.Helper()
 	return newSoftKey(t, srv.Config.DomainOrigin, srv.Config.DomainURL.Hostname())
 }
 

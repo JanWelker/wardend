@@ -62,6 +62,7 @@ func TestRememberTokenEndsWithStampRotation(t *testing.T) {
 			c.MustPostJSON("/api/accounts/security-stamp", pw(c), nil)
 		}},
 		{"admin deauthorize", func(t *testing.T, srv *testutil.Server, c *testutil.Client) {
+			t.Helper()
 			// The admin panel's deauthorize and disable actions call exactly
 			// this on the loaded user, without deleting the devices.
 			u, err := srv.Deps.Store.GetUser(t.Context(), c.UserID)

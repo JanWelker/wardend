@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -474,6 +476,14 @@ func changePassword(t *testing.T, c *testutil.Client, newPw string) {
 	c.Password, c.MasterKey, c.StretchedKey = newPw, mk, testutil.StretchMasterKey(mk)
 }
 
+// signalReader calls onRead on the first Read.
+type signalReader struct {
+	io.ReadCloser
+	onRead func()
+}
+
+func (s *signalReader) Read(p []byte) (int, error) { s.onRead(); return s.ReadCloser.Read(p) }
+
 // A request that loaded the user before a password change must not write the
 // old stamp and hash back when it completes afterwards.
 func TestStaleUserWriteRefused(t *testing.T) {
@@ -496,8 +506,18 @@ func TestStaleUserWriteRefused(t *testing.T) {
 	// password changes.
 	c.MustLogin()
 	stolen = c.AccessToken
+	// A second listener on the same handler tells the test when the handler
+	// has started reading the body: auth (which loads the user) has run by
+	// then, so the password change below is guaranteed to come after the load.
+	reading := make(chan struct{})
+	var once sync.Once
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &signalReader{ReadCloser: r.Body, onRead: func() { once.Do(func() { close(reading) }) }}
+		srv.App.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(probe.Close)
 	pr, pw := io.Pipe()
-	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/accounts/profile", pr)
+	req, _ := http.NewRequest(http.MethodPut, probe.URL+"/api/accounts/profile", pr)
 	req.Header.Set("Authorization", "Bearer "+stolen)
 	req.Header.Set("Content-Type", "application/json")
 	done := make(chan int, 1)
@@ -511,12 +531,20 @@ func TestStaleUserWriteRefused(t *testing.T) {
 		done <- resp.StatusCode
 	}()
 	pw.Write([]byte(`{"name":"`))
-	time.Sleep(200 * time.Millisecond) // let the server authenticate and start reading
+	select {
+	case <-reading:
+	case st := <-done:
+		t.Fatalf("request answered %d before the handler read its body", st)
+	case <-time.After(10 * time.Second):
+		t.Fatal("handler never started reading the body")
+	}
 	changePassword(t, c, "third password here")
 	pw.Write([]byte(`attacker"}`))
 	pw.Close()
-	if st := <-done; st == http.StatusOK {
-		t.Fatal("stale profile update succeeded")
+	// 409 is the stale-write refusal; a 401 would mean auth saw the new stamp
+	// and the guarded write never ran.
+	if st := <-done; st != http.StatusConflict {
+		t.Fatalf("stale profile update = %d, want 409", st)
 	}
 	// The stolen token stays dead and only the newest password works.
 	c2 := *c

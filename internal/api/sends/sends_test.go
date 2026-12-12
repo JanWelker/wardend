@@ -28,6 +28,7 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, opts ...func(*config.Config)) *fixture {
+	t.Helper()
 	return &fixture{srv: testutil.NewServer(t, opts...), t: t}
 }
 

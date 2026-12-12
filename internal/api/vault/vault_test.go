@@ -64,6 +64,7 @@ type org struct {
 }
 
 func newOrg(t *testing.T, srv *testutil.Server) *org {
+	t.Helper()
 	id := crypto.NewUUID()
 	exec(t, srv, `INSERT INTO organizations (uuid, name, billing_email) VALUES (?, 'Org', 'org@example.com')`, id)
 	return &org{srv, id}
@@ -71,6 +72,7 @@ func newOrg(t *testing.T, srv *testutil.Server) *org {
 
 // member inserts a membership and returns its id.
 func (o *org) member(t *testing.T, c *testutil.Client, typ, status int, accessAll bool) string {
+	t.Helper()
 	id := crypto.NewUUID()
 	exec(t, o.srv, `INSERT INTO users_organizations (uuid, user_uuid, org_uuid, access_all, akey, status, atype) VALUES (?, ?, ?, ?, 'k', ?, ?)`,
 		id, c.UserID, o.ID, accessAll, status, typ)
@@ -78,6 +80,7 @@ func (o *org) member(t *testing.T, c *testutil.Client, typ, status int, accessAl
 }
 
 func (o *org) collection(t *testing.T, defaultUser string) string {
+	t.Helper()
 	id := crypto.NewUUID()
 	var du any
 	if defaultUser != "" {
@@ -88,11 +91,13 @@ func (o *org) collection(t *testing.T, defaultUser string) string {
 }
 
 func (o *org) grant(t *testing.T, c *testutil.Client, col string, ro, hide, manage bool) {
+	t.Helper()
 	exec(t, o.srv, `INSERT INTO users_collections (user_uuid, collection_uuid, read_only, hide_passwords, manage) VALUES (?, ?, ?, ?, ?)`,
 		c.UserID, col, ro, hide, manage)
 }
 
 func (o *org) group(t *testing.T, accessAll bool, memberIDs ...string) string {
+	t.Helper()
 	id := crypto.NewUUID()
 	now := "2026-01-01T00:00:00.000000Z"
 	exec(t, o.srv, `INSERT INTO groups (uuid, organizations_uuid, name, access_all, creation_date, revision_date) VALUES (?, ?, 'g', ?, ?, ?)`,
@@ -104,6 +109,7 @@ func (o *org) group(t *testing.T, accessAll bool, memberIDs ...string) string {
 }
 
 func (o *org) groupGrant(t *testing.T, group, col string, ro, hide bool) {
+	t.Helper()
 	exec(t, o.srv, `INSERT INTO collections_groups (collections_uuid, groups_uuid, read_only, hide_passwords) VALUES (?, ?, ?, ?)`,
 		col, group, ro, hide)
 }
@@ -742,6 +748,7 @@ func TestDomains(t *testing.T) {
 // ---- attachments ----
 
 func multipartBody(t *testing.T, key string, data []byte) (body io.Reader, contentType string) {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if key != "" {

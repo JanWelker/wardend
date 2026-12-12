@@ -94,6 +94,7 @@ func routeModes(t *testing.T) map[string]struct {
 	srv   *testutil.Server
 	allow map[string]string
 } {
+	t.Helper()
 	both := map[string]string{}
 	for k, v := range unauthenticatedRoutes {
 		both[k] = v
@@ -118,6 +119,7 @@ func TestEveryRouteRequiresAuth(t *testing.T) {
 }
 
 func everyRouteRequiresAuth(t *testing.T, srv *testutil.Server, allow map[string]string) {
+	t.Helper()
 	routes := srv.App.Router.Routes()
 	if len(routes) < 100 {
 		t.Fatalf("only %d routes enumerated", len(routes))

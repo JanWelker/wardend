@@ -365,6 +365,7 @@ func TestCurrentEntry(t *testing.T) {
 
 // Fuzz targets per decoder path. Each must never panic, and must return PNG.
 func fuzzDecoder(f *testing.F, decode func([]byte) []byte, seeds ...[]byte) {
+	f.Helper()
 	for _, s := range seeds {
 		f.Add(s)
 	}

@@ -56,6 +56,7 @@ func TestKeyRotationRefusesVaultChangedMeanwhile(t *testing.T) {
 		act  func(t *testing.T, s *store.Store, userID, cipherID string)
 	}{
 		{"cipher created", func(t *testing.T, s *store.Store, userID, _ string) {
+			t.Helper()
 			now := time.Now().UTC()
 			c := &model.Cipher{ID: crypto.NewUUID(), CreatedAt: now, UpdatedAt: now, UserID: &userID, Type: 1, Name: "2.a|b|c"}
 			if err := s.CreateCipher(context.Background(), c); err != nil {
@@ -63,6 +64,7 @@ func TestKeyRotationRefusesVaultChangedMeanwhile(t *testing.T) {
 			}
 		}},
 		{"folder created", func(t *testing.T, s *store.Store, userID, _ string) {
+			t.Helper()
 			now := time.Now().UTC()
 			f := &model.Folder{ID: crypto.NewUUID(), CreatedAt: now, UpdatedAt: now, UserID: userID, Name: "2.a|b|c"}
 			if err := s.CreateFolder(context.Background(), f); err != nil {
@@ -70,6 +72,7 @@ func TestKeyRotationRefusesVaultChangedMeanwhile(t *testing.T) {
 			}
 		}},
 		{"send created", func(t *testing.T, s *store.Store, userID, _ string) {
+			t.Helper()
 			now := time.Now().UTC()
 			sd := &model.Send{ID: crypto.NewUUID(), UserID: userID, Name: "2.a|b|c", Data: "{}", AKey: "2.a|b|c",
 				CreationDate: now, RevisionDate: now, DeletionDate: now.Add(time.Hour)}
@@ -78,6 +81,7 @@ func TestKeyRotationRefusesVaultChangedMeanwhile(t *testing.T) {
 			}
 		}},
 		{"cipher deleted", func(t *testing.T, s *store.Store, _, cipherID string) {
+			t.Helper()
 			if err := s.DeleteCipher(context.Background(), cipherID); err != nil {
 				t.Error(err)
 			}

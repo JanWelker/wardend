@@ -43,6 +43,7 @@ func (f *fixture) markers() int {
 // failCommits makes the upload transactions report a failure although they
 // committed (a commit whose outcome is unknown) until the test ends.
 func failCommits(t *testing.T) {
+	t.Helper()
 	sends.SetAfterUploadTx(func(err error) error {
 		if err == nil {
 			return errors.New("injected: commit outcome unknown")

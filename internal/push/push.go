@@ -193,7 +193,8 @@ func (p *Pusher) warnLimited(key, msg string, args ...any) {
 func (p *Pusher) worker() {
 	defer p.wg.Done()
 	for j := range p.ch {
-		p.run(j)
+		// A panic ends this delivery only; the worker keeps serving the queue.
+		app.Protect(p.log, "push delivery", func() { p.run(j) })
 	}
 }
 

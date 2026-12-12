@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/api/admin"
@@ -187,6 +188,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		h = http.StripPrefix(cfg.DomainPath, h)
 	}
 	s.Handler = httpx.Chain(h,
+		ipResolver.RequestID(), // first, so even the panic log line carries it
 		httpx.Recover(log),
 		ipResolver.Middleware(),
 		httpx.BodyReadTimeout(cfg.HTTPBodyReadTimeout),
@@ -223,7 +225,6 @@ func openDB(ctx context.Context, cfg *config.Config, log *slog.Logger) (*sql.DB,
 		d.Close()
 		return nil, err
 	}
-	log.Info("database", "dialect", db.Postgres.String())
 	return d, nil
 }
 
@@ -265,6 +266,50 @@ func checkAbandonedSQLite(ctx context.Context, cfg *config.Config, d *sql.DB, lo
 	return nil
 }
 
+// LogStartup logs, once and at info, what an operator needs to know about
+// this instance when reading the log later: build, database (SQLite path,
+// or PostgreSQL host and database name, never the URL: it may carry the
+// password), schema version, data directory, listen address, domain and
+// which optional modules are on; then a warning for each risky setting.
+func (s *Server) LogStartup(ctx context.Context) {
+	cfg, log := s.Deps.Config, s.Deps.Log
+	attrs := []any{"version", cfg.Version, "commit", cfg.Commit}
+	if cfg.DatabaseURL == "" {
+		attrs = append(attrs, "database", db.SQLite.String(), "sqlite_path", filepath.Join(cfg.DataDir, DBFile))
+	} else {
+		attrs = append(attrs, "database", db.Postgres.String())
+		if pc, err := db.ParsePostgresURL(cfg.DatabaseURL); err == nil {
+			attrs = append(attrs, "postgres_host", pc.Host, "postgres_database", pc.Database)
+		}
+	}
+	var schema int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&schema); err == nil {
+		attrs = append(attrs, "schema_version", schema)
+	}
+	attrs = append(attrs,
+		"data_dir", cfg.DataDir, "listen", cfg.ListenAddr, "domain", cfg.Domain,
+		"web_vault", cfg.WebVaultEnabled, "mail", cfg.MailEnabled(), "push", s.Deps.Push != nil,
+		"sso", cfg.SSO.Enabled, "sso_only", cfg.SSO.Enabled && cfg.SSO.Only,
+		"admin_panel", cfg.AdminToken != "", "signups", cfg.SignupsAllowed,
+		"trusted_proxies", len(cfg.TrustedProxies))
+	log.Info("starting", attrs...)
+	for _, w := range startupWarnings(cfg) {
+		log.Warn(w)
+	}
+}
+
+// startupWarnings lists risky settings. The mail and SSO modules warn about
+// their own (clear-text SMTP, unverified certificates, SSO without refresh
+// tokens) when they register.
+func startupWarnings(cfg *config.Config) []string {
+	var out []string
+	if cfg.SignupsAllowed && len(cfg.SignupsDomainsAllowed) == 0 {
+		out = append(out, "WARDEND_SIGNUPS_ALLOWED is on for every e-mail domain: anyone who can reach the server can create an account; "+
+			"turn it off after creating yours, or restrict it with WARDEND_SIGNUPS_DOMAINS_ALLOWED")
+	}
+	return out
+}
+
 // HTTPServer returns an http.Server with the configured limits and timeouts.
 // WriteTimeout stays 0: websockets and large downloads are long-lived;
 // ReadHeaderTimeout and ReadTimeout bound slow clients.
@@ -298,28 +343,79 @@ func (s *Server) StartJobs() {
 	}()
 }
 
+// ShutdownTimeouts bound each step of Shutdown on its own, so a step that
+// uses up its time cannot leave the next one with an expired deadline (a
+// slow download once left the mail drain nothing, dropping queued security
+// mails). The HTTP drain before Shutdown has its own budget too
+// (WARDEND_HTTP_SHUTDOWN_TIMEOUT, see DrainHTTP).
+type ShutdownTimeouts struct {
+	Jobs time.Duration // jobs and services: websocket hub, push queue drain (10s by default)
+	Mail time.Duration // mail queue drain; WARDEND_SMTP_DRAIN_TIMEOUT also bounds it
+	DB   time.Duration // closing the database (SQLite checkpoints its WAL)
+}
+
+// DefaultShutdownTimeouts leave room for the push drain (10s by default)
+// inside the jobs step and the default mail drain (10s).
+var DefaultShutdownTimeouts = ShutdownTimeouts{Jobs: 12 * time.Second, Mail: 12 * time.Second, DB: 5 * time.Second}
+
+// DrainHTTP stops accepting requests and waits up to timeout for in-flight
+// ones; then it closes the remaining connections, so that no handler is
+// left reading or writing a client while the rest shuts down.
+func DrainHTTP(hs *http.Server, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := hs.Shutdown(ctx)
+	if err != nil {
+		_ = hs.Close() // the error that matters is the drain's
+		return fmt.Errorf("HTTP requests still running after %s, connections closed: %w", timeout, err)
+	}
+	return nil
+}
+
 // Shutdown stops the application after the HTTP server stopped accepting
-// requests (http.Server.Shutdown): it stops jobs and services (the websocket
-// hub closes its connections, which http.Server.Shutdown does not track),
-// drains the mail queue, then closes the database. Order matters: jobs and
-// queued mails may still use the store.
-func (s *Server) Shutdown(ctx context.Context) error {
+// requests (DrainHTTP): it stops jobs and services (the websocket hub
+// closes its connections, which http.Server.Shutdown does not track),
+// drains the mail queue, then closes the database, each with its own time
+// from t. Order matters: jobs and queued mails may still use the store.
+// When jobs do not stop in time the database stays open: closing it under
+// a job that is still writing would fail that job half-way, while the
+// process exit right after this leaves every transaction either committed
+// or not.
+func (s *Server) Shutdown(t ShutdownTimeouts) error {
 	var errs []error
+	jobsStopped := true
 	if s.jobsCancel != nil {
 		s.jobsCancel()
+		timer := time.NewTimer(t.Jobs)
 		select {
 		case <-s.jobsDone:
-		case <-ctx.Done():
-			errs = append(errs, fmt.Errorf("jobs did not stop: %w", ctx.Err()))
+		case <-timer.C:
+			jobsStopped = false
+			errs = append(errs, fmt.Errorf("jobs still running after %s; database left open", t.Jobs))
 		}
+		timer.Stop()
 	}
 	if c, ok := s.Deps.Mailer.(mail.Closer); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), t.Mail)
 		if err := c.Close(ctx); err != nil {
 			errs = append(errs, err)
 		}
+		cancel()
 	}
-	if err := s.Close(); err != nil {
-		errs = append(errs, err)
+	if !jobsStopped {
+		return errors.Join(errs...) // the file store stays open for the same reason
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Close() }()
+	timer := time.NewTimer(t.DB)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			errs = append(errs, err)
+		}
+	case <-timer.C:
+		errs = append(errs, fmt.Errorf("database not closed after %s", t.DB))
 	}
 	return errors.Join(errs...)
 }

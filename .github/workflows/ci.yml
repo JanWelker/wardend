@@ -172,6 +172,7 @@ jobs:
         run: docker logs postgres 2>&1 | tail -n 200
 
   # Short smoke run of every Fuzz* function; long fuzzing is not a PR gate.
+  # make fuzz runs four targets at a time (FUZZJOBS), each for the full 20s.
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

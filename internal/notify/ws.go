@@ -210,31 +210,87 @@ func (a *wsAPI) serveAnonymous(w http.ResponseWriter, r *http.Request) error {
 // revalidate returns the periodic check of an authenticated connection: the
 // user must still exist, be enabled and carry the security stamp the
 // connection was opened with, and the device must still exist. This closes
-// connections of sessions that were revoked without a Logout push.
-func (a *wsAPI) revalidate(c *conn) func(context.Context) bool {
-	return func(ctx context.Context) bool {
+// connections of sessions that were revoked without a Logout push. A store
+// error other than "not found" (busy or unreachable database) is no answer:
+// it yields sessionUnchecked, and writeLoop asks again on the next tick
+// instead of closing every connection at once during a database blip.
+func (a *wsAPI) revalidate(c *conn) func(context.Context) sessionCheck {
+	return func(ctx context.Context) sessionCheck {
 		u, err := a.d.Store.GetUser(ctx, c.user)
+		if errors.Is(err, store.ErrNotFound) {
+			return sessionEnded
+		}
 		if err != nil {
-			return errors.Is(err, context.Canceled)
+			return a.unchecked(ctx, err)
 		}
 		if !u.Enabled || !crypto.ConstantTimeEqual(u.SecurityStamp, c.stamp) {
-			return false
+			return sessionEnded
 		}
 		_, err = a.d.Store.GetDevice(ctx, c.device, c.user)
-		return err == nil
+		switch {
+		case err == nil:
+			return sessionValid
+		case errors.Is(err, store.ErrNotFound):
+			return sessionEnded
+		default:
+			return a.unchecked(ctx, err)
+		}
+	}
+}
+
+// unchecked logs a failed check, except when the connection is ending anyway.
+func (a *wsAPI) unchecked(ctx context.Context, err error) sessionCheck {
+	if ctx.Err() == nil {
+		a.d.Log.Warn("websocket: session check failed, retrying on the next tick", "err", httpx.LogErr(err))
+	}
+	return sessionUnchecked
+}
+
+// sessionCheck is the answer of a periodic session re-check.
+type sessionCheck int
+
+const (
+	sessionValid     sessionCheck = iota
+	sessionEnded                  // definite: user, stamp or device gone
+	sessionUnchecked              // the store could not answer
+)
+
+// uncheckedTicks bounds how long a connection stays open while its session
+// cannot be checked: after this many failed re-checks in a row (with the
+// default 2 minute interval, 6 minutes without an answer) it ends, so a
+// session revoked during a database outage does not stay connected for the
+// length of the outage. Fail closed, but not on the first blip.
+const uncheckedTicks = 3
+
+// recheckState tracks the re-checks of one connection.
+type recheckState struct{ unchecked int }
+
+// keep reports whether the connection stays open after a check answered res.
+func (r *recheckState) keep(res sessionCheck) bool {
+	switch res {
+	case sessionValid:
+		r.unchecked = 0
+		return true
+	case sessionUnchecked:
+		r.unchecked++
+		return r.unchecked < uncheckedTicks
+	default:
+		return false
 	}
 }
 
 // run serves c until it ends: reads the handshake, then pumps queued frames
 // and pings out while a reader discards (and validates) client messages.
-func (h *Hub) run(c *conn, valid func(context.Context) bool) {
+func (h *Hub) run(c *conn, valid func(context.Context) sessionCheck) {
 	defer c.kill()
 	ready := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer c.kill()
-		h.writeLoop(c, ready, valid)
+		// Outside the request goroutine, so httpx.Recover does not cover
+		// it: a panic ends this connection only.
+		app.Protect(h.log, "websocket writer", func() { h.writeLoop(c, ready, valid) })
 	}()
 	h.readLoop(c, ready)
 	c.kill()
@@ -270,7 +326,7 @@ func (h *Hub) readLoop(c *conn, ready chan struct{}) {
 	}
 }
 
-func (h *Hub) writeLoop(c *conn, ready <-chan struct{}, valid func(context.Context) bool) {
+func (h *Hub) writeLoop(c *conn, ready <-chan struct{}, valid func(context.Context) sessionCheck) {
 	select {
 	case <-ready:
 	case <-c.ctx.Done():
@@ -289,6 +345,7 @@ func (h *Hub) writeLoop(c *conn, ready <-chan struct{}, valid func(context.Conte
 	ping := time.NewTicker(h.opt.PingInterval)
 	defer ping.Stop()
 	var recheck <-chan time.Time
+	var checks recheckState
 	if valid != nil && h.opt.Revalidate > 0 {
 		t := time.NewTicker(h.opt.Revalidate)
 		defer t.Stop()
@@ -316,7 +373,7 @@ func (h *Hub) writeLoop(c *conn, ready <-chan struct{}, valid func(context.Conte
 				return
 			}
 		case <-recheck:
-			if !valid(c.ctx) {
+			if !checks.keep(valid(c.ctx)) {
 				c.ws.Close(websocket.StatusPolicyViolation, "session ended")
 				return
 			}

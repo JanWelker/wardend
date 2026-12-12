@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/store"
 )
 
@@ -19,11 +20,18 @@ const (
 	// MailKindChangeEmail is used by the authenticated email-change start, for
 	// the token mail and the notice to an existing owner alike.
 	MailKindChangeEmail = "change-email"
+	// MailKindVerifyEmail is the authenticated "send me the verification mail again".
+	MailKindVerifyEmail = "verify-email"
+	// MailKindSendOTP is the code mail of an e-mail protected Send.
+	MailKindSendOTP = "send-otp"
 )
 
-// mailAllowed charges one mail of kind to the normalised recipient and to
-// the global hourly budget of unauthenticated mails.
-func (d *Deps) mailAllowed(kind, to string) bool {
+// MailAllowed charges one mail of kind to the normalised recipient and to
+// the global hourly budget of unauthenticated mails. Endpoints that mail an
+// address a caller names and do not need MailUniformly's uniform timing (the
+// answer is the same either way) call it directly and drop the mail when it
+// says no.
+func (d *Deps) MailAllowed(kind, to string) bool {
 	if d.Limits == nil || d.Limits.MailRecipient == nil {
 		return true
 	}
@@ -45,7 +53,7 @@ func (d *Deps) mailAllowed(kind, to string) bool {
 // answers faster for unknown emails and has no per-recipient limit.
 func (d *Deps) MailUniformly(ctx context.Context, kind, to string, send func(context.Context) error) {
 	deadline := time.Now().Add(EnumerationFloor)
-	if send != nil && !d.mailAllowed(kind, to) {
+	if send != nil && !d.MailAllowed(kind, to) {
 		d.Log.Info("mail suppressed by rate limit", "mail", kind)
 		send = nil
 	}
@@ -58,7 +66,7 @@ func (d *Deps) MailUniformly(ctx context.Context, kind, to string, send func(con
 			// send is the caller's code and may outlive the request.
 			Protect(d.Log, "mail "+kind, func() {
 				if err := send(mctx); err != nil {
-					d.Log.Error("sending mail", "mail", kind, "err", err)
+					d.Log.Error("sending mail", "mail", kind, "err", httpx.LogErr(err))
 				}
 			})
 		}()

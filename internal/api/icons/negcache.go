@@ -74,16 +74,27 @@ func (c *negCache) Has(domain string) bool {
 	return ok
 }
 
+// exempt reports whether domain is the registrable domain itself or its
+// "www." name: the sites people actually keep in their vaults. The quota
+// exists to stop endless made-up sub-domains, and names that anyone can
+// invent below a zone must not be able to use it up for the zone's own main
+// site. Fetches of these two names stay bounded by the per-client limiter and
+// the global fetch cap.
+func exempt(domain, reg string) bool { return domain == reg || domain == "www."+reg }
+
 // Full reports whether domain's registrable domain has used up its quota, in
-// which case the caller must answer "no icon" without fetching.
+// which case the caller must answer "no icon" without fetching. The
+// registrable domain itself and its "www." name are never refused.
 func (c *negCache) Full(domain string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.expireLocked()
-	return c.count[registrable(domain)] >= c.perDomain
+	reg := registrable(domain)
+	return !exempt(domain, reg) && c.count[reg] >= c.perDomain
 }
 
-// Add records a miss. Past the registrable-domain quota it is a no-op.
+// Add records a miss. Past the registrable-domain quota it is a no-op, except
+// for the names Full never refuses (the whole set stays bounded by max).
 func (c *negCache) Add(domain string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -92,7 +103,7 @@ func (c *negCache) Add(domain string) {
 		return
 	}
 	reg := registrable(domain)
-	if c.count[reg] >= c.perDomain {
+	if c.count[reg] >= c.perDomain && !exempt(domain, reg) {
 		return
 	}
 	for c.ll.Len() >= c.max {

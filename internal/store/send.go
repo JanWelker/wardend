@@ -62,6 +62,28 @@ func (s *Store) UpdateSend(ctx context.Context, send *model.Send) error {
 	return nil
 }
 
+// RemoveSendPassword drops the password and the e-mail list of a Send and
+// makes it open to anyone with the link. It writes only those columns and
+// the revision date, and only while the row still has the revision date the
+// decision was based on (readRev), so an edit that landed in between (a
+// disabled flag, a shorter expiry) is never written back over. ErrConflict
+// when the row changed, ErrNotFound when it is not userID's.
+func (s *Store) RemoveSendPassword(ctx context.Context, id, userID string, readRev, now time.Time, authNone int) error {
+	n, err := s.exec(ctx, `UPDATE sends SET auth_type=?, password_hash=NULL, password_salt=NULL, password_iter=NULL,
+		emails=NULL, revision_date=? WHERE uuid=? AND user_uuid=? AND revision_date=?`,
+		authNone, tv(now), id, userID, tv(readRev))
+	if err != nil {
+		return fmt.Errorf("remove send password: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := s.GetSendForUser(ctx, id, userID); err != nil {
+		return err
+	}
+	return ErrConflict
+}
+
 // GetSend returns the send with id, whoever owns it. Only for anonymous
 // access paths; owner endpoints use GetSendForUser.
 func (s *Store) GetSend(ctx context.Context, id string) (*model.Send, error) {

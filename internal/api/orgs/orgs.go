@@ -115,9 +115,10 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	owner.Handle("POST "+o, h.putOrg)
 	owner.Handle("DELETE "+o, h.deleteOrg)
 	owner.Handle("POST "+o+"/delete", h.deleteOrg)
-	// Any member who is not revoked may leave, Invited and Accepted ones
-	// included (declining); upstream lets only confirmed members leave.
-	member.Handle("POST "+o+"/leave", h.leaveOrg)
+	// Any member may leave, Invited, Accepted and Revoked ones included
+	// (declining, or ending a revoked membership); upstream lets only
+	// confirmed members leave.
+	a.With(h.guardRevoked(isMember, true)).Handle("POST "+o+"/leave", h.leaveOrg)
 	member.Handle("GET "+o+"/public-key", h.getPublicKey)
 	member.Handle("GET "+o+"/keys", h.getPublicKey)
 	recovery.Handle("POST "+o+"/keys", h.postOrgKeys)

@@ -39,3 +39,25 @@ func TestNegCacheTTLBoundAndQuota(t *testing.T) {
 		t.Fatalf("cache grew past its bound: %d", c.ll.Len())
 	}
 }
+
+// The registrable domain itself and its www name are not refused when made-up
+// sub-domains have used up the quota, and their own misses are still recorded.
+func TestNegCacheQuotaSparesMainNames(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := newNegCache(time.Hour, 100, 3, func() time.Time { return now })
+	for i := range 5 {
+		c.Add(fmt.Sprintf("n%d.bank.example.com", i))
+	}
+	if !c.Full("other.bank.example.com") {
+		t.Fatal("quota not used up")
+	}
+	for _, d := range []string{"example.com", "www.example.com"} {
+		if c.Full(d) {
+			t.Fatalf("%s refused because of made-up sub-domains", d)
+		}
+		c.Add(d)
+		if !c.Has(d) {
+			t.Fatalf("miss for %s not recorded", d)
+		}
+	}
+}

@@ -209,8 +209,8 @@ Do not copy the data directory to a place others can read: it holds the
 signing keys, see [Backup and restore](https://github.com/JanWelker/wardend/blob/main/docs/backup.md).
 
 Do not use `helm rollback` after an upgrade that changed the database schema.
-There are no down migrations and an older server does not check the schema
-version; restore the volume and the database from the backup taken before the
+There are no down migrations: an older server refuses to start on a newer
+schema (versions up to 0.1.1 start without checking); restore the volume and the database from the backup taken before the
 upgrade, then install the older chart version. See
 [Upgrading](https://github.com/JanWelker/wardend/blob/main/docs/upgrading.md#downgrading).
 

@@ -131,3 +131,16 @@ func TestJobPanicLogsStack(t *testing.T) {
 		t.Errorf("job panic without stack:\n%s", out)
 	}
 }
+
+// A failed send is logged without the recipient the SMTP server echoed.
+func TestMailUniformlySendErrorLogHoldsNoAddress(t *testing.T) {
+	var buf syncBuf
+	d := &Deps{Log: slog.New(slog.NewTextHandler(&buf, nil))}
+	d.MailUniformly(context.Background(), MailKindPasswordHint, "marker@example.com", func(context.Context) error {
+		return errors.New("550 <marker@example.com> unknown mailbox")
+	})
+	out := buf.String()
+	if !strings.Contains(out, "unknown mailbox") || strings.Contains(out, "marker@example.com") {
+		t.Fatalf("unexpected log:\n%s", out)
+	}
+}

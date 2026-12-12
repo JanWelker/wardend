@@ -279,6 +279,32 @@ func checkSQLiteFile(ctx context.Context, path string) error {
 	return checkSchemaOwner(tables, path)
 }
 
+// ErrSchemaNewer means the database was migrated by a newer wardend than this
+// one. Running anyway would use a schema this code was not written for.
+var ErrSchemaNewer = errors.New("database schema is newer than this wardend")
+
+// checkNotNewer refuses a database whose schema_migrations holds a version
+// above every migration this binary embeds. Versions the binary does not
+// know but that lie below its newest one are fine: modules number their
+// migrations independently (see Migrate).
+func checkNotNewer(applied map[int]bool, ms []Migration) error {
+	known := 0
+	for _, m := range ms {
+		known = max(known, m.Version)
+	}
+	newest := 0
+	for v := range applied {
+		newest = max(newest, v)
+	}
+	if newest <= known {
+		return nil
+	}
+	return fmt.Errorf("%w: schema_migrations holds version %04d, the newest this wardend knows is %04d. "+
+		"An older wardend is running on a database a newer one has migrated; nothing has been changed. "+
+		"Start the newer image again, or restore the backup made before the upgrade (database and data directory together)",
+		ErrSchemaNewer, newest, known)
+}
+
 func apply(ctx context.Context, d *sql.DB, ms []Migration) error {
 	if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    INTEGER NOT NULL PRIMARY KEY,
@@ -289,6 +315,9 @@ func apply(ctx context.Context, d *sql.DB, ms []Migration) error {
 	}
 	applied, err := appliedVersions(ctx, d)
 	if err != nil {
+		return err
+	}
+	if err := checkNotNewer(applied, ms); err != nil {
 		return err
 	}
 

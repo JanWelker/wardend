@@ -64,7 +64,7 @@ func siteMux(hits *atomic.Int32) *http.ServeMux {
 
 // ---- handler tests through the real server ----
 
-func newIconServer(t *testing.T, mut func(*config.Config)) *testutil.Server {
+func newIconServer(t testing.TB, mut func(*config.Config)) *testutil.Server {
 	t.Helper()
 	return testutil.NewServer(t, func(c *config.Config) {
 		c.IconService = "internal"

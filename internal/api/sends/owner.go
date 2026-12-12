@@ -386,11 +386,20 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *handler) removePassword(w http.ResponseWriter, r *http.Request) error {
+	if !crypto.IsUUID(r.PathValue("id")) {
+		return errNotFound
+	}
+	// The same lock as update and upload, and the send is read inside it: the
+	// decision below is made on the row as it is now, and the write changes
+	// only the password columns, guarded by the revision date that was read.
+	unlock := h.locks.lock(r.PathValue("id"))
+	defer unlock()
 	s, err := h.requireSend(r)
 	if err != nil {
 		return err
 	}
 	ctx := r.Context()
+	readRev := s.RevisionDate
 	setPassword(s, nil)
 	s.Emails = nil
 	s.AuthType = authNone
@@ -398,8 +407,19 @@ func (h *handler) removePassword(w http.ResponseWriter, r *http.Request) error {
 	if err := h.enforcePolicy(ctx, s.UserID, s); err != nil {
 		return err
 	}
-	if err := h.d.Store.UpdateSend(ctx, s); err != nil {
-		return httpx.Internal(err)
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := requireStamp(ctx, tx, auth.User(ctx)); err != nil {
+			return err
+		}
+		return tx.RemoveSendPassword(ctx, s.ID, s.UserID, readRev, s.RevisionDate, authNone)
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return errNotFound
+	case errors.Is(err, store.ErrConflict):
+		return httpx.Errorf(http.StatusConflict, "The Send was changed by another request. Reload it and try again.")
+	case err != nil:
+		return asHTTP(err)
 	}
 	h.touch(ctx, s, app.SyncSendUpdate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))

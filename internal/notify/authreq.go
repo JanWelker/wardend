@@ -501,7 +501,7 @@ func (v loginVerifier) MarkUsed(ctx context.Context, id string) (bool, error) {
 	}
 	if v.d.Config.MailEnabled() {
 		if err := v.mailLogin(ctx, id); err != nil {
-			v.d.Log.Error("sending auth request login email", "err", err)
+			v.d.Log.Error("sending auth request login email", "err", httpx.LogErr(err))
 		}
 	}
 	return true, nil

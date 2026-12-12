@@ -175,7 +175,14 @@ var errNoOrg = httpx.NotFound("Organization not found.")
 // guard returns middleware that loads the caller's membership of {orgId} and
 // applies c. Non-members get 404 so organization ids cannot be probed; a
 // member lacking the role gets 403 (never 401, which logs clients out).
-func (h *handler) guard(c check) httpx.Middleware {
+func (h *handler) guard(c check) httpx.Middleware { return h.guardRevoked(c, false) }
+
+// guardRevoked is guard that can also let a revoked member through. Only the
+// routes a member needs to end their own membership use it: a revoked member
+// must be able to leave, or an administrator's revoke would keep them tied to
+// the organization (and counted by other organizations' Single organization
+// policy) for good.
+func (h *handler) guardRevoked(c check, allowRevoked bool) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -196,7 +203,7 @@ func (h *handler) guard(c check) httpx.Middleware {
 				return
 			}
 			// Defence in depth: the row must belong to the organization in the path.
-			if m.OrgID != orgID || m.UserID != u.ID || m.Status == model.MembershipRevoked || !validType(m.Type) {
+			if m.OrgID != orgID || m.UserID != u.ID || (m.Status == model.MembershipRevoked && !allowRevoked) || !validType(m.Type) {
 				fail(httpx.Forbidden("You don't have permission to call this endpoint"))
 				return
 			}

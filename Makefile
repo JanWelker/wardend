@@ -63,7 +63,7 @@ test: ## Unit tests with race detector, shuffled, with coverage
 # printed after the run, so lines of different targets never interleave; a
 # failing one is printed without a fold. The crasher stays in
 # testdata/fuzz/<Name>/ as before.
-FUZZJOBS ?= 3
+FUZZJOBS ?= 4
 FUZZPARALLEL ?= 1
 define FUZZ_ONE
 pkg="$$1"; target="$$2"

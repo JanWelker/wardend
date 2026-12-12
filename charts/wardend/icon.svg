@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="wardend">
+  <path d="M64 8 112 26v34c0 30-20 53-48 62C36 113 16 90 16 60V26z" fill="#1f4e79"/>
+  <circle cx="64" cy="54" r="12" fill="#ffffff"/>
+  <path d="M58 62h12l4 30H54z" fill="#ffffff"/>
+</svg>

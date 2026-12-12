@@ -1,0 +1,153 @@
+suite: naming and schema
+templates:
+  - deployment.yaml
+  - service.yaml
+  - persistentvolumeclaim.yaml
+  - cnpg-cluster.yaml
+  - networkpolicy.yaml
+  - tests/test-alive.yaml
+tests:
+  - it: names follow the release name by default
+    release: {name: vault}
+    asserts:
+      - equal: {path: metadata.name, value: vault-wardend}
+        template: service.yaml
+      - equal: {path: metadata.name, value: vault-wardend}
+        template: persistentvolumeclaim.yaml
+      - equal: {path: metadata.name, value: vault-wardend-test-alive}
+        template: tests/test-alive.yaml
+  - it: a release name that contains the chart name is not doubled
+    release: {name: my-wardend}
+    asserts:
+      - equal: {path: metadata.name, value: my-wardend}
+        template: service.yaml
+  - it: fullnameOverride replaces every name, nameOverride only the chart part
+    set:
+      fullnameOverride: vw
+    asserts:
+      - equal: {path: metadata.name, value: vw}
+        template: service.yaml
+      - equal: {path: metadata.name, value: vw}
+        template: persistentvolumeclaim.yaml
+      - equal: {path: "spec.template.spec.volumes[0].persistentVolumeClaim.claimName", value: vw}
+        template: deployment.yaml
+      - equal: {path: metadata.name, value: vw-test-alive}
+        template: tests/test-alive.yaml
+  - it: nameOverride changes the name and the selector label
+    release: {name: vault}
+    set:
+      nameOverride: vw
+    asserts:
+      - equal: {path: metadata.name, value: vault-vw}
+        template: service.yaml
+      - equal: {path: spec.selector, value: {app.kubernetes.io/name: vw, app.kubernetes.io/instance: vault, app.kubernetes.io/component: server}}
+        template: service.yaml
+  - it: a long release name is kept whole, the Cluster name is cut at 50 plus -db
+    release: {name: abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh}
+    set:
+      postgres.cnpg.enabled: true
+    asserts:
+      - equal: {path: metadata.name, value: abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdefgh-wardend}
+        template: service.yaml
+      - equal: {path: metadata.name, value: abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdef-db}
+        template: cnpg-cluster.yaml
+      - equal: {path: "spec.template.spec.volumes[2].projected.sources[0].secret.name", value: abcdefghij-abcdefghij-abcdefghij-abcdefghij-abcdef-db-app}
+        template: deployment.yaml
+  - it: service type and port are passed
+    set:
+      service.type: NodePort
+      service.port: 8443
+    asserts:
+      - equal: {path: spec.type, value: NodePort}
+        template: service.yaml
+      - equal: {path: "spec.ports[0].port", value: 8443}
+        template: service.yaml
+      - equal: {path: "spec.ports[0].targetPort", value: http}
+        template: service.yaml
+  - it: ingress.from keeps the listed peers and adds the helm test pod
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.ingress.from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+    asserts:
+      - lengthEqual: {path: "spec.ingress[0].from", count: 2}
+        template: networkpolicy.yaml
+      - equal: {path: "spec.ingress[0].from[0].namespaceSelector.matchLabels", value: {kubernetes.io/metadata.name: ingress-nginx}}
+        template: networkpolicy.yaml
+      - equal: {path: 'spec.ingress[0].from[1].podSelector.matchLabels["app.kubernetes.io/component"]', value: test}
+        template: networkpolicy.yaml
+  - it: an empty ingress.from admits every source
+    set:
+      networkPolicy.type: kubernetes
+    asserts:
+      - notExists: {path: "spec.ingress[0].from"}
+        template: networkpolicy.yaml
+  - it: an http domain is refused for a public host
+    set:
+      domain: http://vault.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: domain
+        template: deployment.yaml
+  - it: an http domain is accepted for localhost, a subdomain of it and loopback
+    set:
+      domain: http://localhost:8080/vault
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_DOMAIN, value: "http://localhost:8080/vault"}
+        template: deployment.yaml
+  - it: an http domain is accepted for 127.0.0.1
+    set:
+      domain: http://127.0.0.1:8080
+    asserts:
+      - hasDocuments: {count: 1}
+        template: deployment.yaml
+  - it: a host that only starts with localhost is not local
+    set:
+      domain: http://localhost.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: domain
+        template: deployment.yaml
+  - it: a misspelled probe key is refused
+    set:
+      livenessProbe.periodSecond: 10
+    asserts:
+      - failedTemplate:
+          errorPattern: periodSecond
+        template: deployment.yaml
+  - it: a probe cannot replace the handler
+    set:
+      readinessProbe.httpGet.path: /other
+    asserts:
+      - failedTemplate:
+          errorPattern: httpGet
+        template: deployment.yaml
+  - it: a misspelled security context key is refused
+    set:
+      securityContext.readOnlyRootFilesytem: false
+    asserts:
+      - failedTemplate:
+          errorPattern: readOnlyRootFilesytem
+        template: deployment.yaml
+  - it: a misspelled resources key is refused
+    set:
+      resources.limit.memory: 1Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: limit
+        template: deployment.yaml
+  - it: an extraEnv entry needs a name
+    set:
+      extraEnv:
+        - value: x
+    asserts:
+      - failedTemplate:
+          errorPattern: name
+        template: deployment.yaml
+  - it: the default probe timings, security context and resources pass the schema
+    asserts:
+      - equal: {path: "spec.template.spec.containers[0].startupProbe.failureThreshold", value: 60}
+        template: deployment.yaml

@@ -16,7 +16,8 @@
 # Install 1: default values plus open signups. Ready, `helm test`, the API,
 #   the web vault, the WebSocket negotiate route and the absent admin panel
 #   answer over a port-forward. Then the pod is replaced (Recreate) and must
-#   come back on the same, already initialised volume.
+#   come back on the same volume: an account registered before the restart
+#   must still exist and its access token must still verify.
 # Upgrade of install 1: an admin token from an existing Secret turns on the
 #   admin panel, which proves the *_FILE wiring and the Secret mount.
 # Install 2: a path prefix in the domain, no persistence, a NetworkPolicy:
@@ -25,7 +26,8 @@
 # E2E_VARIANT=cnpg (default: sqlite, the steps above) runs a different test on
 # its own cluster: the CloudNativePG operator (pinned release manifest) is
 # installed, then the chart with postgres.cnpg.enabled and small volumes. Ready,
-# `helm test`, the API, the schema in PostgreSQL, a pod replacement, and
+# `helm test`, the API, the schema in PostgreSQL, a pod replacement (an account
+# registered before it must survive), and
 # `helm uninstall` must leave the Cluster in place (helm.sh/resource-policy: keep).
 # CNPG_VERSION picks the operator release, CNPG_TIMEOUT the wait for the database.
 # The operator supports only recent Kubernetes versions: use KIND_NODE_IMAGE
@@ -150,6 +152,36 @@ expect() {
   step "$path -> $got"
 }
 
+# seed_account <release>: register an account over the open signup API and log
+# in, leaving the access token in e2e_token. The token is signed with the key in
+# the data directory and checked against the database, so `profile_ok` after a
+# pod replacement proves that both came back from the same volume; a fresh,
+# empty volume answers 401. The key and the ciphertexts are placeholders the
+# server only checks for shape.
+e2e_token=""
+seed_account() {
+  local rel="$1" enc pub
+  pub='MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlhTgArXTIsEb21b3PxzwxVT6TuBcBIkFlxWHFTS0GUO1L46MlYAk08ey+hUCF3/P+yG5uatGFWQ1FOFpO3oVg0YVPthQ34RV9Gly6kr32TONi8DYnjIQsc79xm499lACYE83jNvUeimYA2xTiYzhmyFBpDa9WTd4PDUiNBdXAXhWim1ncImMDbtfR6yhVqDSC7lYVkH4+5oyntPfUa9nw3fXLdaMcUjieiGvFwriaFGOglzqvMZdanEFXpPCfZPIOxm4A26pnKwAItpnSpGJbk7rl/P5ZPsWhONY39pYi34HVYFR8e6R4rpaswJgwF8SKyFr1HAM/HKSK54sLfH0OQIDAQAB'
+  enc='2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+  expect "$rel" /api/accounts/register 200 -X POST -H 'Content-Type: application/json' \
+    -d "{\"email\":\"e2e@example.com\",\"masterPasswordHash\":\"e2e-hash\",\"key\":\"$enc\",\"kdf\":0,\"kdfIterations\":600000,\"keys\":{\"publicKey\":\"$pub\",\"encryptedPrivateKey\":\"$enc\"}}"
+  expect "$rel" /identity/connect/token 200 -X POST \
+    --data-urlencode grant_type=password --data-urlencode username=e2e@example.com \
+    --data-urlencode password=e2e-hash --data-urlencode 'scope=api offline_access' \
+    --data-urlencode client_id=web --data-urlencode deviceType=9 \
+    --data-urlencode deviceIdentifier=00000000-0000-4000-8000-000000000001 --data-urlencode deviceName=e2e
+  e2e_token="$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' "$work/body")"
+  [ -n "$e2e_token" ] || {
+    echo "the login returned no access token" >&2
+    return 1
+  }
+}
+
+# profile_ok <release>: the account of seed_account is still there and its token still verifies.
+profile_ok() {
+  expect "$1" /api/accounts/profile 200 -H "Authorization: Bearer $e2e_token"
+}
+
 step "creating kind cluster $CLUSTER"
 kind_args=(create cluster --name "$CLUSTER" --wait 120s)
 [ -z "${KIND_NODE_IMAGE:-}" ] || kind_args+=(--image "$KIND_NODE_IMAGE")
@@ -193,11 +225,14 @@ if [ "$VARIANT" = cnpg ]; then
     exit 1
   }
   step "PostgreSQL has $tables tables"
+  seed_account one
+  profile_ok one
 
-  step "replacing the pod: it must reconnect and reuse the data volume"
+  step "replacing the pod: it must reconnect, find the account and reuse the data volume"
   k rollout restart deployment/one-wardend
   k rollout status deployment/one-wardend --timeout=3m
   helm test one -n "$NS"
+  profile_ok one
 
   step "uninstalling: the Cluster must stay"
   helm uninstall one -n "$NS"
@@ -216,8 +251,10 @@ expect one /api/config 200
 expect one /notifications/hub/negotiate 401 -X POST
 expect one /admin/ 404
 test "$(k get pvc one-wardend -o jsonpath='{.status.phase}')" = Bound
+seed_account one
+profile_ok one
 
-step "replacing the pod: the volume with the keys must be reused"
+step "replacing the pod: the volume with the database and the keys must be reused"
 old_pod="$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/component=server -o name)"
 k rollout restart deployment/one-wardend
 k rollout status deployment/one-wardend --timeout=3m
@@ -227,6 +264,8 @@ new_pod="$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/compon
   exit 1
 }
 helm test one -n "$NS"
+# The account and its token survive: same database file, same signing key.
+profile_ok one
 # The restart left no pod behind that shares the database.
 test "$(k get pods -l app.kubernetes.io/instance=one,app.kubernetes.io/component=server -o name | wc -l)" -eq 1
 
@@ -242,6 +281,7 @@ k create secret generic wardend-config --from-literal=admin-token="$hash"
 install one --set config.WARDEND_SIGNUPS_ALLOWED=true \
   --set secrets.existingSecret=wardend-config --set secrets.keys.adminToken=admin-token
 helm test one -n "$NS"
+profile_ok one
 # With a token the panel exists: it redirects to its login instead of answering 404.
 expect one /admin/ 303
 

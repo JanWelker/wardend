@@ -76,7 +76,7 @@ env:
 
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -210,7 +210,7 @@ jobs:
   test:
     needs: plan
     if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.recover != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -236,7 +236,7 @@ jobs:
   # build id or VCS stamp, a fixed timestamp in the archive.
   binaries:
     needs: [plan, test]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       matrix:
@@ -277,7 +277,7 @@ jobs:
   # added after signing.
   image:
     needs: [plan, test]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -321,7 +321,7 @@ jobs:
   scan:
     needs: [plan, image]
     if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -362,7 +362,7 @@ jobs:
   publish:
     needs: [plan, binaries, image, scan, chart-package]
     if: needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: release
     permissions:
@@ -609,7 +609,7 @@ jobs:
   recover:
     needs: plan
     if: needs.plan.outputs.recover == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: release
     permissions:
@@ -658,7 +658,7 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && (needs.image.result == 'success' || needs.recover.result == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -719,7 +719,7 @@ jobs:
       !cancelled() && needs.chart-package.result == 'success'
       && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
       && (needs.publish.result == 'success' || needs.recover.result == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read

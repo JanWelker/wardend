@@ -41,7 +41,7 @@ jobs:
   collect:
     name: collect
     if: github.repository == 'JanWelker/wardend'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -121,7 +121,7 @@ jobs:
     needs: collect
     if: needs.collect.outputs.has_commits == 'true' && !inputs.dry_run
     # Pinned image: the sandbox setup below depends on Ubuntu 24.04 (apt pin, AppArmor sysctl).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     # No write token and no secret except the model credential, which only the agent step and
     # the leak scan receive.
@@ -408,7 +408,7 @@ jobs:
     name: patch
     needs: [collect, implement]
     if: needs.implement.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # No secrets, read-only token, a runner the agent never touched.
     permissions:
@@ -453,7 +453,7 @@ jobs:
     name: open-pr
     needs: [collect, patch]
     if: needs.patch.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # The only job with write access, and it runs no AI: push the branch and open the PR.
     permissions:

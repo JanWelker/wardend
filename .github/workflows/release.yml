@@ -423,7 +423,12 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }},rewrite-timestamp=true
+          # Two exports of the same build: the image, and its root filesystem
+          # as plain files (one directory per platform) for the comparison
+          # with the release archives in the binary-match job.
+          outputs: |
+            type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }},rewrite-timestamp=true
+            type=local,dest=${{ runner.temp }}/rootfs
           build-args: |
             VERSION=${{ needs.plan.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -439,6 +444,68 @@ jobs:
           # No cache-from/cache-to: the release image is built from scratch,
           # never from a shared Actions cache another run could have written.
           no-cache: true
+      - name: Checksum the binary in the image
+        env:
+          ROOTFS: ${{ runner.temp }}/rootfs
+        run: |
+          for arch in amd64 arm64; do
+            f="$ROOTFS/linux_${arch}/wardend"
+            if [ ! -f "$f" ]; then
+              echo "::error::no /wardend in the linux/${arch} image export"
+              ls -la "$ROOTFS" || true
+              exit 1
+            fi
+            echo "$(sha256sum "$f" | cut -d' ' -f1)  ${arch}"
+          done | tee "$RUNNER_TEMP/image-binaries.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-binaries
+          path: ${{ runner.temp }}/image-binaries.sha256
+          retention-days: 7
+
+  # The binary is compiled twice, on purpose: by `make build` for the release
+  # archives (binaries) and by the Dockerfile for the image, which stays
+  # buildable from source on its own. Both use the same toolchain and flags,
+  # so the two results must be the same bytes. This job proves it for every
+  # release and dry run: a difference means the two builds drifted apart (a
+  # flag or toolchain changed in one place only) or the build stopped being
+  # reproducible, and nothing is published.
+  binary-match:
+    needs: [plan, binaries, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-binaries
+          path: image
+      - name: Compare the archive binaries with the image binaries
+        run: |
+          rc=0
+          for arch in amd64 arm64; do
+            name="wardend_${VERSION}_linux_${arch}"
+            tar -xzf "dist/${name}.tar.gz" -C "$RUNNER_TEMP" "${name}/wardend"
+            archive="$(sha256sum "$RUNNER_TEMP/${name}/wardend" | cut -d' ' -f1)"
+            image="$(awk -v a="$arch" '$2 == a {print $1}' image/image-binaries.sha256)"
+            if [[ ! "$image" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "::error::no checksum of the linux/${arch} image binary"
+              rc=1
+            elif [ "$archive" = "$image" ]; then
+              echo "linux/${arch}: identical (sha256:${archive})"
+            else
+              echo "::error::linux/${arch}: the binary in the image (sha256:${image}) differs from the one in the archive (sha256:${archive})"
+              rc=1
+            fi
+          done
+          exit "$rc"
 
   # Scans the pushed digest, so it runs only when the image job pushed.
   scan:
@@ -483,7 +550,7 @@ jobs:
   # reviewer, deployments from main only). It waits for chart-package, so a
   # chart that does not package publishes nothing.
   publish:
-    needs: [plan, binaries, image, scan, chart-package]
+    needs: [plan, binaries, image, binary-match, scan, chart-package]
     # Every needed job is checked by name. Without a status function GitHub
     # applies success() to the whole chain behind this job, and that chain
     # contains recover (through chart-package), which is skipped in every
@@ -491,7 +558,8 @@ jobs:
     # green and nothing released.
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.binaries.result == 'success'
-      && needs.image.result == 'success' && needs.scan.result == 'success'
+      && needs.image.result == 'success' && needs.binary-match.result == 'success'
+      && needs.scan.result == 'success'
       && needs.chart-package.result == 'success'
       && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04

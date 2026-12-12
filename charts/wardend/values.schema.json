@@ -109,6 +109,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "existingClaim": { "type": "string" },
+        "keep": { "type": "boolean" },
         "storageClass": { "type": "string" },
         "accessModes": {
           "type": "array",

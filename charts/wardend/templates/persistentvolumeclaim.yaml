@@ -5,7 +5,12 @@ metadata:
   name: {{ include "wardend.fullname" . }}
   labels:
     {{- include "wardend.labels" . | nindent 4 }}
-  {{- with .Values.persistence.annotations }}
+  {{- $ann := .Values.persistence.annotations }}
+  {{- if .Values.persistence.keep }}
+  {{- /* Helm leaves the claim in place on uninstall: the vault outlives the release. */}}
+  {{- $ann = merge (deepCopy $ann) (dict "helm.sh/resource-policy" "keep") }}
+  {{- end }}
+  {{- with $ann }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

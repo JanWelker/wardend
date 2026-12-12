@@ -234,6 +234,23 @@ Combining them fails the render: a pod has one database.
 {{- end -}}
 {{- end -}}
 
+{{/* Non-empty when the Cluster has a backup method (backup, plugins, or the same through extraSpec). */}}
+{{- define "wardend.cnpgBackupConfigured" -}}
+{{- $c := .Values.postgres.cnpg -}}
+{{- if or $c.backup $c.plugins $c.extraSpec.backup $c.extraSpec.plugins -}}yes{{- end -}}
+{{- end -}}
+
+{{/*
+The data directory holds the JWT signing key, the code key, attachments and Send
+files in every database mode. On an emptyDir a restart signs everyone out and
+loses the files while the database rows survive, so that is refused.
+*/}}
+{{- define "wardend.checkPersistence" -}}
+{{- if and (include "wardend.pgMode" .) (not .Values.persistence.enabled) -}}
+{{- fail "persistence.enabled=false with postgres.external or postgres.cnpg: the data directory still holds the signing keys, attachments and Send files, which an emptyDir loses at every restart; enable persistence" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Where the projected `database` volume is mounted. */}}
 {{- define "wardend.databaseDir" -}}/run/secrets/database{{- end -}}
 

@@ -71,6 +71,14 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | 
 {{- printf "%s/alive" (include "wardend.domainPath" .) -}}
 {{- end -}}
 
+{{/*
+Liveness path: a route that does not touch the database. /alive pings it, and a
+restart cannot repair a database outage, so only readiness and startup use /alive.
+*/}}
+{{- define "wardend.livenessPath" -}}
+{{- printf "%s/api/version" (include "wardend.domainPath" .) -}}
+{{- end -}}
+
 {{/* Route path: the given prefix, else the path of `domain`, else /. */}}
 {{- define "wardend.routePath" -}}
 {{- $p := .prefix | default (include "wardend.domainPath" .root) -}}
@@ -231,6 +239,23 @@ Combining them fails the render: a pod has one database.
 {{- .Values.postgres.cnpg.name -}}
 {{- else -}}
 {{- printf "%s-db" (include "wardend.fullname" . | trunc 50 | trimSuffix "-") -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Non-empty when the Cluster has a backup method (backup, plugins, or the same through extraSpec). */}}
+{{- define "wardend.cnpgBackupConfigured" -}}
+{{- $c := .Values.postgres.cnpg -}}
+{{- if or $c.backup $c.plugins $c.extraSpec.backup $c.extraSpec.plugins -}}yes{{- end -}}
+{{- end -}}
+
+{{/*
+The data directory holds the JWT signing key, the code key, attachments and Send
+files in every database mode. On an emptyDir a restart signs everyone out and
+loses the files while the database rows survive, so that is refused.
+*/}}
+{{- define "wardend.checkPersistence" -}}
+{{- if and (include "wardend.pgMode" .) (not .Values.persistence.enabled) -}}
+{{- fail "persistence.enabled=false with postgres.external or postgres.cnpg: the data directory still holds the signing keys, attachments and Send files, which an emptyDir loses at every restart; enable persistence" -}}
 {{- end -}}
 {{- end -}}
 

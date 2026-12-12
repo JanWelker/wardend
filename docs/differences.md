@@ -1,9 +1,14 @@
-# Differences from upstream
+# Deliberate differences, reference for reviewers
 
-wardend ports [bitwarden/server](https://github.com/bitwarden/server) and uses
-[vaultwarden](https://github.com/dani-garcia/vaultwarden) as the reference for client
-behaviour. Where it deliberately differs, or where a change is visible to operators and
-users, it is listed here. Code comments at the place of the check say the same.
+This page lists, row by row, where wardend deliberately behaves differently from
+[bitwarden/server](https://github.com/bitwarden/server) or
+[vaultwarden](https://github.com/dani-garcia/vaultwarden), mostly where it is stricter, and where
+a change is visible to operators and users. It is written for people who review the code or know
+those servers well, so it uses their terms and API names. Code comments at the place of the
+check say the same.
+
+If you want to know what wardend can and cannot do, read the feature lists in the
+[README](../README.md) instead. The variables are in [configuration.md](configuration.md).
 
 "Upstream" means bitwarden/server unless vaultwarden is named.
 
@@ -32,7 +37,7 @@ users, it is listed here. Code comments at the place of the check say the same.
 | SSO: ID tokens | Signed with an asymmetric algorithm the provider announces, key from its JWKS; HMAC only with `WARDEND_SSO_ID_TOKEN_HMAC`. `iss`, `aud`, `azp`, `exp`, `iat` (at most 10 minutes old, 1 minute skew), `nonce` and the RFC 9207 `iss` callback parameter are checked; the discovery `issuer` must equal `WARDEND_SSO_AUTHORITY` exactly. `WARDEND_SSO_AUDIENCE_TRUSTED` must match a whole audience (vaultwarden: anywhere). | Token substitution and issuer mix-up. |
 | SSO: provider code | wardend redeems the provider's code in the callback and hands the client a one-time code of its own, bound to the client id, redirect URI and the client's PKCE challenge, valid 10 minutes. `/identity/connect/authorize` stores nothing: the pending login (wardend's state, nonce and PKCE verifier, the client's parameters) goes to the browser sealed in a cookie, so the callback must come from that browser; a login is stored only once the provider completed it, and a failed one sends the client back with `error=access_denied`. vaultwarden stores every started login and passes a wrapped provider code to the client. | Code injection and login CSRF; the provider code never reaches the client; anonymous authorize requests cannot fill storage or exhaust a cap every login depends on. |
 | SSO: redirect URIs | Only the official clients' redirect URIs (web and browser extension: `<domain>/sso-connector.html`; desktop: `bitwarden://sso-callback` or `http://localhost:8065`-`8070`; mobile: `bitwarden://sso-callback`; CLI: `http://localhost:8065`-`8070`). | No open redirect. |
-| Icons | Only a decoded and re-encoded image is cached and served (animated GIFs become their first frame, JPEG is re-encoded at quality 90, ICO, BMP and WebP are decoded and served as PNG, an ICO keeps its largest image, animated WebP and SVG are refused). Cache entries carry a format version, so entries written by older releases are ignored and purged. `WARDEND_ICON_DENY_REGEX` applies to every host contacted. | The icon endpoint must not relay attacker-chosen bytes. |
+| Icons | Only a decoded and re-encoded image is cached and served (animated GIFs become their first frame, JPEG is re-encoded at quality 90, ICO, BMP and WebP are decoded and served as PNG, an ICO keeps its largest image, animated WebP and SVG are refused). `WARDEND_ICON_DENY_REGEX` applies to every host contacted. | The icon endpoint must not relay attacker-chosen bytes. |
 
 ## Operator-visible behaviour
 
@@ -59,7 +64,7 @@ users, it is listed here. Code comments at the place of the check say the same.
 | SSO: email at the provider | A changed email at the provider does not change the account's email (logged). | As vaultwarden; the email is the salt of the master key. |
 | SSO: organization invitations | Neither an SSO login (creating, or linking an invited placeholder) nor setting the first master password of an SSO account accepts the address's pending organization invitations (vaultwarden accepts them); they stay Invited until the user accepts them. An invitation still lets the address sign up when SSO signups are closed. | Joining an organization needs the user's consent, not only a login at the provider. |
 | SSO: flow pages | `/identity/connect/authorize` and `/identity/connect/oidc-signin` answer with `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` and `default-src 'none'`. ID tokens with an `at_hash` must match the access token. | The redirects carry state and codes in their URLs. |
-| Public keys | The account public key (registration, `POST /api/accounts/keys`, key rotation) and the organization public key (create, `POST /api/organizations/{id}/keys`) must be base64 of an RSA SubjectPublicKeyInfo of 2048 to 8192 bits, at most 2048 characters. Upstream stores any string. Keys stored before the check are served as they are, and a rotation that resends the stored key is accepted. | A private key or a blob in the field is never served to other users, and members never encrypt to something that is not a key. |
-| Typed members of items | Dates (passkey creation date, password revision date, history dates), booleans (autofill on page load, HTTP authentication), enums (URI match 0-5, custom field type 0-3, secure note type 0) and the linked id of a custom field must have their type, as upstream binds them (400 otherwise); numeric strings are accepted for enums. A row stored before this renders a wrong value as null in sync (an unparseable history date as the epoch). vaultwarden stores and serves them as sent. | One collection editor must not be able to break the clients of every member of a collection. |
+| Public keys | The account public key (registration, `POST /api/accounts/keys`, key rotation) and the organization public key (create, `POST /api/organizations/{id}/keys`) must be base64 of an RSA SubjectPublicKeyInfo of 2048 to 8192 bits, at most 2048 characters. Upstream stores any string. | A private key or a blob in the field is never served to other users, and members never encrypt to something that is not a key. |
+| Typed members of items | Dates (passkey creation date, password revision date, history dates), booleans (autofill on page load, HTTP authentication), enums (URI match 0-5, custom field type 0-3, secure note type 0) and the linked id of a custom field must have their type, as upstream binds them (400 otherwise); numeric strings are accepted for enums. vaultwarden stores and serves them as sent. | One collection editor must not be able to break the clients of every member of a collection. |
 | Notification context id | A websocket frame or push message carries the acting device identifier (`ContextId`, `identifier`) only to the user who owns that device; other recipients of an organization change get null. | The identifier is a capability (clear-token, login with device); clients use it only to skip their own change. |
 | Enabling the two-step login or single organization policy | The policy is saved first; non-compliant members are revoked and mailed afterwards. Upstream revokes before it saves. | A save that fails must not leave members revoked and told so for a policy that is not on. |

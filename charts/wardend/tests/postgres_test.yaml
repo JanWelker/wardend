@@ -190,6 +190,8 @@ tests:
       postgres.cnpg.podMonitor.enabled: true
       postgres.cnpg.scheduledBackup.enabled: true
       postgres.cnpg.scheduledBackup.method: plugin
+      postgres.cnpg.plugins:
+        - name: barman-cloud.cloudnative-pg.io
     asserts:
       - equal: {path: spec.selector.matchLabels, value: {cnpg.io/cluster: RELEASE-NAME-wardend-db}}
         template: cnpg-podmonitor.yaml

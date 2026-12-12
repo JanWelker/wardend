@@ -3,6 +3,9 @@
 wardend stores password vaults, so vulnerabilities in it matter. Thank you for
 reporting them responsibly.
 
+wardend is a young project and has not had an independent security review. 0.1.0 is its first
+release. Treat it accordingly.
+
 ## Reporting a vulnerability
 
 Report vulnerabilities through GitHub's private vulnerability reporting:
@@ -29,18 +32,10 @@ Only the latest release gets fixes. Upgrade to the latest version to get one.
 
 ## Verifying a release
 
-Images and binaries are built by the release workflow, signed with cosign
-(keyless) and carry SLSA build provenance attestations:
-
-```sh
-cosign verify ghcr.io/janwelker/wardend@sha256:<digest> \
-  --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/janwelker/wardend@sha256:<digest> --repo JanWelker/wardend
-```
-
-The Helm chart is signed the same way (cosign, keyless, same identity) but carries no
-build provenance attestation; see the README for the command.
+The container image and the Helm chart are signed with cosign by the release workflow. The
+image, the binary archives, the SBOM and `SHA256SUMS` also have GitHub build provenance
+attestations (the binaries are not signed with cosign). The commands, and one exception (the
+chart of 0.1.0 is not signed), are in [docs/verifying.md](docs/verifying.md).
 
 ## Scope
 

@@ -136,7 +136,20 @@ none. With `enabled: false` the data directory is an `emptyDir` and every pod
 restart wipes the vault: for tests only. Back up the volume with snapshots or
 the admin panel's database backup; the database runs in WAL mode, so a file
 copy of the running database is not a backup. With PostgreSQL the volume still
-holds the keys and files, see below.
+holds the keys and files, see below, and `enabled: false` fails the render.
+
+The claim the chart creates carries `helm.sh/resource-policy: keep`
+(`persistence.keep`, default `true`): `helm uninstall` leaves it and its data in
+place, and Helm lists it as kept. Remove it yourself with
+`kubectl delete pvc <name>` when the data should go; set `persistence.keep:
+false` for throwaway installs. The claim is named after the release's full
+name, so **a new release name, `fullnameOverride` or `nameOverride` creates a
+new, empty claim** next to the old one (which is kept, not deleted). To go on
+with the old data set `persistence.existingClaim` to the old claim's name. A
+reinstall under the same name fails on the kept claim until you delete it or
+point `existingClaim` at it. On an upgrade of an existing release the
+annotation is added to the live claim in place; nothing is recreated and the
+pod is not restarted by it.
 
 ### PostgreSQL
 
@@ -262,6 +275,51 @@ postgres:
         name: barman-cloud.cloudnative-pg.io
 ```
 
+`scheduledBackup.enabled` needs `backup` or `plugins` (the render fails
+otherwise), and an install without either prints a warning in its notes: such
+a database cannot be restored.
+
+#### Restore from a backup
+
+`postgres.cnpg.extraSpec.bootstrap` replaces the chart's `initdb` bootstrap
+(CloudNativePG takes one method; the chart refuses two). To restore into a new
+`Cluster`, delete the lost one (`kubectl delete cluster <name>`, if it still
+exists) and upgrade with a recovery. With the barman-cloud plugin:
+
+```yaml
+postgres:
+  cnpg:
+    enabled: true
+    plugins:
+      - name: barman-cloud.cloudnative-pg.io
+        isWALArchiver: true
+        parameters:
+          barmanObjectName: wardend-backups
+          serverName: wardend-db-2       # a NEW archive path, not the one restored from
+    extraSpec:
+      bootstrap:
+        recovery:
+          source: origin
+          # database and owner default to postgres.cnpg.database and .owner
+      externalClusters:
+        - name: origin
+          plugin:
+            name: barman-cloud.cloudnative-pg.io
+            parameters:
+              barmanObjectName: wardend-backups
+              serverName: <name of the lost cluster>   # its archive path
+```
+
+The operator creates `<cluster>-app` from the recovery's database and owner;
+wardend reads its `uri`, so keep them at `wardend` (the chart sets them when
+you leave them out). Give the new cluster its own archive path
+(`serverName`), because CloudNativePG will not archive into a non-empty one.
+Once the cluster is up, remove the `bootstrap` and `externalClusters` keys
+again; a later upgrade does not re-run the recovery. The data volume (signing
+keys, attachments) is not part of this backup: restore it from its own
+snapshots or keep the claim (`persistence.keep`). A restore to a point in
+time is `recovery.recoveryTarget` as in the CloudNativePG documentation.
+
 With a network policy (`networkPolicy.type` `kubernetes` or `cilium`), the
 chart adds a second policy for the database pods that admits wardend and the
 cluster's own pods on 5432, the operator namespace
@@ -299,8 +357,17 @@ timeout annotations). Set `config.WARDEND_TRUSTED_PROXIES` to the proxy's
 address range, or every client looks like the proxy to the rate limits.
 
 wardend exposes no metrics endpoint, so the chart has no ServiceMonitor.
-`/alive` is the only health endpoint; all three probes use it, below the path
-prefix of `domain` when it has one.
+`/alive` is the health endpoint and it pings the database. The startup and
+readiness probes use it, so a database outage takes the pod out of the Service.
+The liveness probe uses `/api/version` instead, which does not touch the
+database: restarting wardend cannot repair a database that is down, it only
+adds restarts. A hung process that still answers nothing is still restarted.
+All probes sit below the path prefix of `domain` when it has one.
+
+`service.externalTrafficPolicy: Local` (with `type: LoadBalancer` or
+`NodePort`) keeps the client address, which the per-IP rate limits need; the
+default `Cluster` policy shows every client as a node. `loadBalancerSourceRanges`,
+`loadBalancerClass` and `nodePort` are rendered only when set.
 
 ### Network policy
 
@@ -310,6 +377,44 @@ admits the node's kubelet probes). Ingress is limited to the HTTP port.
 Egress is restricted only with `networkPolicy.egress.enabled`; wardend calls
 out to the SMTP server, icon sites (unless `WARDEND_ICON_SERVICE=none`), the
 push relay, Have I Been Pwned, and Duo or Yubico when configured.
+
+Who may reach the HTTP port: with `kubernetes`, `networkPolicy.ingress.from`
+(empty admits every source). With `cilium`, the default admits only Cilium's own
+Gateway and Ingress proxy (`entities: [ingress]`). A Gateway or ingress
+controller that runs as ordinary pods (nginx, Traefik, Envoy Gateway) is not
+that proxy and gets timeouts; name its pods in `networkPolicy.ingress.fromEndpoints`
+(a `matchLabels` with the label `k8s:io.kubernetes.pod.namespace`), or, less
+tight, set `entities: [cluster]`.
+
+Egress with the `kubernetes` type cannot match names, so list address ranges,
+per feature. Ports default to `[443]`. The icon fetcher also dials port 80 for
+sites without https, and SMTP uses the port of `WARDEND_SMTP_PORT` (587 or 465
+usually). A blocked connection fails without a message in the pod log. An
+example: every public address (not the private ranges, which the server refuses
+anyway) on the ports of icons, push, HIBP and mail:
+
+```yaml
+networkPolicy:
+  type: kubernetes
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+  egress:
+    enabled: true
+    cidrs:
+      - cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        ports: [80, 443, 587]   # 80: icons of http-only sites; 587: SMTP submission
+```
+
+Drop a port you do not need, or narrow the range to your mail provider with a
+second entry. The database pods of `postgres.cnpg` get their own policy; its
+ingress admits wardend, the cluster, the operator and Prometheus. For other
+peers (a replica cluster or an `externalClusters` source in another
+namespace) add rules to `postgres.cnpg.networkPolicy.extraIngress`, written in
+the syntax of the policy type.
 
 ### Pod security
 
@@ -359,7 +464,7 @@ Kubernetes: `>=1.29.0-0`
 | ingress.hosts | list | `[]` | Ingress hosts; empty uses the host of `domain`. |
 | ingress.pathPrefix | string | `""` | Path prefix to match; empty uses the path of `domain`, or `/`. |
 | ingress.tls | list | `[]` | Ingress TLS entries (`secretName`, `hosts`). |
-| livenessProbe | object | `{"failureThreshold":3,"periodSeconds":30,"timeoutSeconds":5}` | Liveness probe timing. |
+| livenessProbe | object | `{"failureThreshold":3,"periodSeconds":30,"timeoutSeconds":5}` | Liveness probe timing (the handler is `GET <prefix>/api/version`, which does not touch the database: a restart does not repair a database outage). |
 | nameOverride | string | `""` | Overrides the chart name in resource names. |
 | networkPolicy.egress.allowDns | bool | `true` | Allow DNS lookups to the cluster DNS. Turn off where the platform grants them cluster-wide. |
 | networkPolicy.egress.cidrs | list | `[]` | Address ranges the pod may reach. Entries: `cidr`, optional `except` list, and `ports` (default `[443]`). |
@@ -371,12 +476,14 @@ Kubernetes: `>=1.29.0-0`
 | networkPolicy.egress.fqdns | list | `[]` | `cilium` type: outside names the pod may reach. Entries: `name` or `pattern` (a wildcard such as `*.example.com`), and `ports` (default `[443]`). |
 | networkPolicy.ingress.entities | list | `["ingress"]` | `cilium` type: entities allowed to reach the HTTP port besides `host` and `remote-node` (always allowed for the probes). `ingress` is Cilium's Gateway and Ingress proxy. |
 | networkPolicy.ingress.from | list | `[]` | `kubernetes` type: peers (NetworkPolicyPeer) allowed to reach the HTTP port. Empty allows every source. |
+| networkPolicy.ingress.fromEndpoints | list | `[]` | `cilium` type: endpoint selectors (`matchLabels`) of pods allowed to reach the HTTP port, for a Gateway or ingress controller that runs as ordinary pods (nginx, Traefik, Envoy Gateway). Add the namespace as the label `k8s:io.kubernetes.pod.namespace`. `entities: [cluster]` admits every pod of the cluster instead. |
 | networkPolicy.type | string | `"none"` | `none`, `kubernetes` (NetworkPolicy) or `cilium` (CiliumNetworkPolicy). |
 | nodeSelector | object | `{}` | Node selector. |
 | persistence.accessModes | list | `["ReadWriteOnce"]` | Access modes of the created claim. Keep `ReadWriteOnce`: one pod owns the database. |
 | persistence.annotations | object | `{}` | Annotations of the created claim (for example `argocd.argoproj.io/sync-options: Prune=false`). |
-| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: tests only. |
+| persistence.enabled | bool | `true` | Keep `/data` on a PersistentVolumeClaim. With `false` it is an `emptyDir` and the vault is lost when the pod restarts: SQLite tests only; the render fails together with `postgres.external` or `postgres.cnpg`. |
 | persistence.existingClaim | string | `""` | Use this existing PersistentVolumeClaim; the chart then creates none. |
+| persistence.keep | bool | `true` | Keep the created claim when the release is uninstalled (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with PostgreSQL the signing keys and attachments. A reinstall under another name does not find it: point `existingClaim` at it. Set `false` for throwaway installs. |
 | persistence.size | string | `"5Gi"` | Size of the created claim. |
 | persistence.storageClass | string | `""` | Storage class of the created claim; empty uses the cluster default. |
 | podAnnotations | object | `{}` | Pod annotations. |
@@ -388,12 +495,13 @@ Kubernetes: `>=1.29.0-0`
 | postgres.cnpg.database | string | `"wardend"` | Name of the database. |
 | postgres.cnpg.enablePDB | string | `nil` | Create the PodDisruptionBudget; empty leaves the operator default. |
 | postgres.cnpg.enabled | bool | `false` | Render a CloudNativePG `Cluster` and connect wardend to it (URI from the operator's `<cluster>-app` Secret, server verified with `<cluster>-ca`). |
-| postgres.cnpg.extraSpec | object | `{}` | Anything else of `spec`, merged over what the chart renders (for example `externalClusters`, `inheritedMetadata`, `walStorage`). Keys set here win. |
+| postgres.cnpg.extraSpec | object | `{}` | Anything else of `spec`, merged over what the chart renders (for example `externalClusters`, `inheritedMetadata`, `walStorage`). Keys set here win. `bootstrap` replaces the chart's `initdb`; set `bootstrap.recovery` to restore from a backup (README, "Restore from a backup"). |
 | postgres.cnpg.imageName | string | `""` | PostgreSQL image; empty uses the operator's default. |
 | postgres.cnpg.instances | int | `1` | Number of PostgreSQL instances. |
 | postgres.cnpg.labels | object | `{}` | Extra labels of the Cluster. |
 | postgres.cnpg.name | string | `""` | Cluster name; empty uses `<release full name>-db`. |
 | postgres.cnpg.networkPolicy.enabled | bool | `true` | With `networkPolicy.type` other than `none`: also render a policy for the database pods (admits wardend, the cluster's own pods, the operator and, with the PodMonitor, Prometheus). Their egress is not restricted. |
+| postgres.cnpg.networkPolicy.extraIngress | list | `[]` | Extra ingress rules for the database pods, appended as written in the syntax of the `networkPolicy.type` (`NetworkPolicyIngressRule`: `from`, `ports`; or Cilium `fromEndpoints`/`fromEntities`, `toPorts`). Needed for `extraSpec.externalClusters` or a replica cluster in another namespace. |
 | postgres.cnpg.networkPolicy.operatorNamespace | string | `"cnpg-system"` | Namespace of the CloudNativePG operator. |
 | postgres.cnpg.networkPolicy.prometheus.namespace | string | `"monitoring"` | Namespace of Prometheus, which scrapes port 9187. |
 | postgres.cnpg.networkPolicy.prometheus.podLabels | object | `{}` | Labels its pods must carry; empty admits every pod of the namespace. |
@@ -405,7 +513,7 @@ Kubernetes: `>=1.29.0-0`
 | postgres.cnpg.podMonitor.labels | object | `{}` | Extra labels of the PodMonitor (for example the `release` label your Prometheus selects on). |
 | postgres.cnpg.resources | object | `{}` | Resources of the PostgreSQL pods (requests and limits). |
 | postgres.cnpg.scheduledBackup.annotations | object | `{}` | Annotations of the ScheduledBackup. |
-| postgres.cnpg.scheduledBackup.enabled | bool | `false` | Render a `ScheduledBackup` (needs `backup` or `plugins` configured). |
+| postgres.cnpg.scheduledBackup.enabled | bool | `false` | Render a `ScheduledBackup`. Needs `backup` or `plugins`; the render fails without. |
 | postgres.cnpg.scheduledBackup.immediate | bool | `true` | Take a backup right away. |
 | postgres.cnpg.scheduledBackup.method | string | `""` | Backup method (`barmanObjectStore`, `volumeSnapshot`, `plugin`); empty uses the operator default. |
 | postgres.cnpg.scheduledBackup.pluginConfiguration | object | `{}` | `pluginConfiguration` for `method: plugin` (for example `name: barman-cloud.cloudnative-pg.io`). |
@@ -424,7 +532,7 @@ Kubernetes: `>=1.29.0-0`
 | postgres.pool.maxOpenConns | string | `""` | Open connections at most (server default 10). |
 | postgres.pool.startupTimeout | string | `""` | How long start-up retries the connection, a Go duration (server default `2m`). Authentication errors and an unknown database fail at once. |
 | priorityClassName | string | `""` | Priority class of the pod. |
-| readinessProbe | object | `{"periodSeconds":10,"timeoutSeconds":5}` | Readiness probe timing. |
+| readinessProbe | object | `{"periodSeconds":10,"timeoutSeconds":5}` | Readiness probe timing (`GET <prefix>/alive`, which pings the database: the pod leaves the Service while the database is down). |
 | resources | object | `{"limits":{"memory":"512Mi"},"requests":{"cpu":"20m","memory":"64Mi"}}` | Container resources. No CPU limit: it only throttles. The memory limit leaves room for the 64 MiB import bodies. |
 | secrets.existingSecret | string | `""` | Name of an existing Secret holding the secret settings. Empty mounts no secrets. The chart never creates a Secret. |
 | secrets.keys.adminToken | string | `""` | Key of `WARDEND_ADMIN_TOKEN` (an Argon2id PHC string); empty leaves the admin panel off. |
@@ -438,6 +546,10 @@ Kubernetes: `>=1.29.0-0`
 | secrets.mountPath | string | `"/run/secrets/wardend"` | Directory the Secret keys are mounted at (read-only). |
 | securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context. |
 | service.annotations | object | `{}` | Service annotations. |
+| service.externalTrafficPolicy | string | `""` | `Local` keeps the client address (and so the per-IP rate limits correct) behind a `LoadBalancer` or `NodePort`; empty leaves the cluster default (`Cluster`, which hides client addresses behind the node's). |
+| service.loadBalancerClass | string | `""` | `LoadBalancer` only: the load balancer implementation to use. |
+| service.loadBalancerSourceRanges | list | `[]` | `LoadBalancer` only: restrict the client ranges that may connect. |
+| service.nodePort | string | `nil` | `NodePort` or `LoadBalancer`: fixed node port; empty lets Kubernetes choose. |
 | service.port | int | `80` | Service port; it forwards to the container's port 8080. |
 | service.type | string | `"ClusterIP"` | Service type. |
 | serviceAccount.annotations | object | `{}` | ServiceAccount annotations. |

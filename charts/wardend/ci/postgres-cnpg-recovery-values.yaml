@@ -1,0 +1,21 @@
+# CloudNativePG restored from a barman-cloud backup (README, "Restore from a backup").
+postgres:
+  cnpg:
+    enabled: true
+    plugins:
+      - name: barman-cloud.cloudnative-pg.io
+        isWALArchiver: true
+        parameters:
+          barmanObjectName: wardend-backups
+          serverName: wardend-db-2
+    extraSpec:
+      bootstrap:
+        recovery:
+          source: origin
+      externalClusters:
+        - name: origin
+          plugin:
+            name: barman-cloud.cloudnative-pg.io
+            parameters:
+              barmanObjectName: wardend-backups
+              serverName: wardend-db

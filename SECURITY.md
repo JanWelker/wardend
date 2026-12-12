@@ -4,7 +4,8 @@ wardend stores password vaults, so vulnerabilities in it matter. Thank you for
 reporting them responsibly.
 
 wardend is a young project and has not had an independent security review. 0.1.0 is its first
-release. Treat it accordingly.
+release. Treat it accordingly. What the server can and cannot protect is described in
+[docs/security-model.md](docs/security-model.md).
 
 ## Reporting a vulnerability
 

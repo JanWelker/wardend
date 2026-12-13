@@ -64,6 +64,69 @@ type Limiters struct {
 	// hashSlots bounds how many such hashes run at once. Use HashSlot.
 	PasswordHash *httpx.Limiter
 	hashSlots    chan struct{}
+	// unauthHashSlots bounds master password hashing (and its dummy twin for
+	// unknown accounts) on routes without an access token. Use
+	// UnauthHashSlot or UnauthHashing.
+	unauthHashSlots chan struct{}
+}
+
+// unauthHashWait is how long a request without an access token waits for a
+// hashing slot before it is answered 503: long enough for a short burst of
+// logins to queue, short enough that a flood is refused instead of piling
+// up goroutines and memory.
+const unauthHashWait = 2 * time.Second
+
+// UnauthHashSlot must be taken before a route without an access token runs
+// PBKDF2 on a submitted master password hash (password grant, registration,
+// two-factor recovery, send-email-login). Per-IP buckets alone leave the
+// CPU to whoever has many addresses; this cap bounds the work server-wide.
+// It is a separate pool from HashSlot, so logged-in users confirming their
+// password are not starved by unauthenticated load. When no slot frees up
+// within unauthHashWait it answers 503 with Retry-After (httpx.Busy).
+func (l *Limiters) UnauthHashSlot(ctx context.Context) (release func(), err error) {
+	if l.unauthHashSlots == nil {
+		return func() {}, nil
+	}
+	select {
+	case l.unauthHashSlots <- struct{}{}:
+		return func() { <-l.unauthHashSlots }, nil
+	default:
+	}
+	t := time.NewTimer(unauthHashWait)
+	defer t.Stop()
+	select {
+	case l.unauthHashSlots <- struct{}{}:
+		return func() { <-l.unauthHashSlots }, nil
+	case <-t.C:
+		return nil, httpx.Busy()
+	case <-ctx.Done():
+		return nil, httpx.Busy()
+	}
+}
+
+// UnauthHashing is middleware holding an UnauthHashSlot for the whole
+// request, for routes whose work is essentially the hash.
+func (l *Limiters) UnauthHashing() httpx.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			release, err := l.UnauthHashSlot(r.Context())
+			if err != nil {
+				httpx.WriteError(w, r, nil, err)
+				return
+			}
+			defer release()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// UnauthHashConcurrency is the size of the unauthenticated hashing pool for
+// a configured value (0: the number of CPUs).
+func UnauthHashConcurrency(configured int) int {
+	if configured > 0 {
+		return configured
+	}
+	return max(2, runtime.GOMAXPROCS(0))
 }
 
 // HashSlot must be taken before an authenticated endpoint hashes a
@@ -104,8 +167,9 @@ func NewLimiters(cfg *config.Config, clk clock.Clock) *Limiters {
 		MailRecipient:        perHour(cfg.MailPerRecipientPerHour),
 		MailUnauth:           perHour(cfg.MailUnauthPerHour),
 		// Legitimate use is a few password confirmations per minute.
-		PasswordHash: httpx.NewLimiter(10, 20, cfg.RateLimitMaxKeys, clk.Now),
-		hashSlots:    make(chan struct{}, max(2, runtime.GOMAXPROCS(0))),
+		PasswordHash:    httpx.NewLimiter(10, 20, cfg.RateLimitMaxKeys, clk.Now),
+		hashSlots:       make(chan struct{}, max(2, runtime.GOMAXPROCS(0))),
+		unauthHashSlots: make(chan struct{}, UnauthHashConcurrency(cfg.UnauthHashConcurrency)),
 	}
 }
 

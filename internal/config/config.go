@@ -139,6 +139,10 @@ type Config struct {
 	// address; MailUnauthPerHour caps all of them together.
 	MailPerRecipientPerHour int
 	MailUnauthPerHour       int
+	// UnauthHashConcurrency bounds how many master password hashes requests
+	// without an access token (login, registration, 2FA recovery) run at
+	// once; 0 means the number of CPUs (GOMAXPROCS).
+	UnauthHashConcurrency int
 
 	// TrustedProxies are the peers whose ClientIPHeader is believed. Empty
 	// means the TCP peer address is always the client IP.
@@ -177,6 +181,10 @@ type Config struct {
 	HTTPWriteProgressTimeout time.Duration
 	HTTPIdleTimeout          time.Duration
 	HTTPMaxHeaderBytes       int
+	// HTTPMaxConnections caps open client connections (websockets
+	// included); 0 means no cap. A few more are accepted for health checks
+	// only (server.LimitListener).
+	HTTPMaxConnections int
 	// HTTPShutdownTimeout bounds the drain of in-flight requests at shutdown;
 	// jobs, the mail queue and the database have their own budgets after it.
 	HTTPShutdownTimeout time.Duration
@@ -333,6 +341,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.RateLimitMaxKeys = r.Int("WARDEND_RATELIMIT_MAX_KEYS", 100_000, 100, 10_000_000)
 	c.MailPerRecipientPerHour = r.Int("WARDEND_MAIL_PER_RECIPIENT_PER_HOUR", 3, 1, 1000)
 	c.MailUnauthPerHour = r.Int("WARDEND_MAIL_UNAUTH_PER_HOUR", 300, 1, 1_000_000)
+	c.UnauthHashConcurrency = r.Int("WARDEND_UNAUTH_HASH_CONCURRENCY", 0, 0, 1024)
 
 	c.TrustedProxies = r.Prefixes("WARDEND_TRUSTED_PROXIES")
 	for _, p := range c.TrustedProxies {
@@ -369,6 +378,10 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.HTTPWriteProgressTimeout = r.Duration("WARDEND_HTTP_WRITE_PROGRESS_TIMEOUT", 60*time.Second, 5*time.Second, time.Hour)
 	c.HTTPIdleTimeout = r.Duration("WARDEND_HTTP_IDLE_TIMEOUT", 2*time.Minute, time.Second, time.Hour)
 	c.HTTPMaxHeaderBytes = r.Int("WARDEND_HTTP_MAX_HEADER_BYTES", 64<<10, 4<<10, 1<<20)
+	c.HTTPMaxConnections = r.Int("WARDEND_HTTP_MAX_CONNECTIONS", 16384, 0, 10_000_000)
+	if c.HTTPMaxConnections > 0 && c.HTTPMaxConnections < 64 {
+		r.Fail("WARDEND_HTTP_MAX_CONNECTIONS", "must be 0 (no cap) or at least 64")
+	}
 	c.HTTPShutdownTimeout = r.Duration("WARDEND_HTTP_SHUTDOWN_TIMEOUT", 10*time.Second, time.Second, 10*time.Minute)
 
 	loadSSO(r, c)

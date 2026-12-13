@@ -126,3 +126,26 @@ func TestLoginRejectsImplausibleTokensBeforeHashing(t *testing.T) {
 		t.Fatalf("verifier ran %d times for implausible tokens", calls.Load())
 	}
 }
+
+// Failed logins from a handful of addresses use up only the budget of
+// failing addresses: the operator, whose address has not failed, still logs
+// in while they keep trying.
+func TestLoginFailuresFromFewAddressesDoNotLockOutTheOperator(t *testing.T) {
+	restore := admin.SetVerifyForTest(func(_, tok string) (bool, error) { return tok == "the-right-token", nil })
+	defer restore()
+	srv := newSrv(t, func(c *config.Config) { c.AdminRateLimit = config.RateLimit{PerMinute: 3, Burst: 3} })
+	limited := 0
+	for round := range 3 {
+		for i := range 20 {
+			if c := postLogin(srv.App.Handler, i, fmt.Sprintf("guess-%d", round)).Code; c == http.StatusTooManyRequests {
+				limited++
+			}
+		}
+	}
+	if limited == 0 {
+		t.Fatal("the failing addresses were never limited")
+	}
+	if c := postLogin(srv.App.Handler, 999, "the-right-token").Code; c != http.StatusSeeOther {
+		t.Fatalf("operator login during the failures: %d, want 303", c)
+	}
+}

@@ -593,3 +593,37 @@ func TestCORS(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityHeadersOpenerPolicyAndBaseURI(t *testing.T) {
+	htmlH := SecurityHeaders(HeaderOptions{})(okHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte("<p>"))
+	}))
+	if got := serve(htmlH, httptest.NewRequest(http.MethodGet, "/", http.NoBody)).Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin" {
+		t.Errorf("HTML COOP = %q", got)
+	}
+	// A handler's own policy is kept.
+	own := SecurityHeaders(HeaderOptions{})(okHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		w.Write([]byte("<p>"))
+	}))
+	if got := serve(own, httptest.NewRequest(http.MethodGet, "/", http.NoBody)).Header().Get("Cross-Origin-Opener-Policy"); got != "same-origin-allow-popups" {
+		t.Errorf("handler COOP overwritten: %q", got)
+	}
+	for _, ct := range []string{"application/json", "image/png", "application/javascript", "text/css", ""} {
+		h := SecurityHeaders(HeaderOptions{})(okHandler(func(w http.ResponseWriter, _ *http.Request) {
+			if ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		if got := serve(h, httptest.NewRequest(http.MethodGet, "/x", http.NoBody)).Header().Get("Cross-Origin-Opener-Policy"); got != "" {
+			t.Errorf("COOP on %q = %q, want none", ct, got)
+		}
+	}
+	csp := HeaderOptions{}.CSP()
+	if !strings.Contains(csp, "base-uri 'none'") {
+		t.Errorf("CSP: %s", csp)
+	}
+}

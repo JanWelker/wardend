@@ -198,14 +198,32 @@ func TestSessionCookieAttributes(t *testing.T) {
 		})
 		b := newBrowser(t, srv)
 		resp, _ := b.loginWith(adminPW, "")
+		// The prefix is only used when the cookie is Secure: a browser
+		// rejects a prefixed cookie without the attribute. __Secure- and not
+		// __Host-, so that the cookie keeps its /admin path.
+		name := "wardend_admin"
+		if https {
+			name = "__Secure-wardend_admin"
+		}
 		var got *http.Cookie
+		legacyCleared := false
 		for _, c := range resp.Cookies() {
-			if c.Name == "wardend_admin" {
+			if c.Name == name {
 				got = c
 			}
+			legacyCleared = legacyCleared || (https && c.Name == "wardend_admin" && c.MaxAge < 0)
 		}
 		if got == nil {
-			t.Fatal("no session cookie")
+			t.Fatalf("https=%v: no session cookie %q", https, name)
+		}
+		if https != legacyCleared {
+			t.Errorf("https=%v: unprefixed session cookie cleared at login = %v", https, legacyCleared)
+		}
+		if _, ok := b.cookies[name]; !ok {
+			t.Errorf("https=%v: login cookie names %v", https, b.cookies)
+		}
+		if resp, _ := b.do(http.MethodGet, "/admin/users/overview", nil); resp.StatusCode != http.StatusOK {
+			t.Errorf("https=%v: session cookie not accepted: %d", https, resp.StatusCode)
 		}
 		if !got.HttpOnly || got.SameSite != http.SameSiteStrictMode || got.Path != "/admin" || got.Secure != https {
 			t.Errorf("https=%v cookie attributes: %+v", https, got)
@@ -1113,5 +1131,103 @@ func TestSignOutAllUsers(t *testing.T) {
 	alice.MustLogin()
 	if st := alice.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
 		t.Errorf("login after sign-out: %d", st)
+	}
+}
+
+// A cookie under the unprefixed name (set by an earlier version) is not a
+// session: the name is part of what the browser guarantees.
+func TestSessionCookieNameIsEnforcedOnHTTPS(t *testing.T) {
+	srv := newSrv(t, func(c *config.Config) {
+		c.Domain = "https://vault.example.com"
+		c.DomainOrigin = c.Domain
+		c.DomainURL, _ = url.Parse(c.Domain)
+	})
+	b := newBrowser(t, srv)
+	b.mustLogin()
+	tok := b.cookies["__Secure-wardend_admin"]
+	if tok == "" {
+		t.Fatalf("no prefixed session cookie: %v", b.cookies)
+	}
+	old := newBrowser(t, srv)
+	old.cookies["wardend_admin"] = tok
+	if resp, _ := old.do(http.MethodGet, "/admin/users/overview", nil); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("unprefixed cookie accepted over https: %d", resp.StatusCode)
+	}
+	resp, _ := b.do(http.MethodPost, "/admin/logout", url.Values{"csrf": {b.pageCSRF()}})
+	cleared := map[string]bool{}
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 {
+			cleared[c.Name] = true
+		}
+	}
+	if !cleared["__Secure-wardend_admin"] || !cleared["wardend_admin"] {
+		t.Errorf("logout clears %v, want both names", cleared)
+	}
+}
+
+// browserHeaders are what a browser sends for the kinds of request in the
+// fetch-metadata matrix.
+type fetchCase struct {
+	name        string
+	method      string
+	site, mode  string
+	dest        string
+	wantAllowed bool
+}
+
+func TestFetchMetadataMatrix(t *testing.T) {
+	cases := []fetchCase{
+		{"no headers (curl)", "GET", "", "", "", true},
+		{"no headers POST", "POST", "", "", "", true},
+		{"typed URL", "GET", "none", "navigate", "document", true},
+		{"same-origin link", "GET", "same-origin", "navigate", "document", true},
+		{"same-origin form", "POST", "same-origin", "navigate", "document", true},
+		{"cross-site link", "GET", "cross-site", "navigate", "document", true},
+		{"same-site link", "GET", "same-site", "navigate", "document", true},
+		{"cross-site form post", "POST", "cross-site", "navigate", "document", false},
+		{"same-site form post", "POST", "same-site", "navigate", "document", false},
+		{"cross-site iframe", "GET", "cross-site", "navigate", "iframe", false},
+		{"same-origin iframe", "GET", "same-origin", "navigate", "iframe", false},
+		{"same-origin embed", "GET", "same-origin", "navigate", "embed", false},
+		{"same-origin fetch", "GET", "same-origin", "cors", "empty", false},
+		{"same-origin fetch POST", "POST", "same-origin", "cors", "empty", false},
+		{"cross-site fetch", "GET", "cross-site", "cors", "empty", false},
+		{"same-origin script", "GET", "same-origin", "no-cors", "script", false},
+		{"cross-site stylesheet", "GET", "cross-site", "no-cors", "style", false},
+		{"own stylesheet", "GET", "same-origin", "no-cors", "style", true},
+		{"websocket", "GET", "same-origin", "websocket", "websocket", false},
+		{"unknown site", "GET", "weird", "navigate", "document", false},
+	}
+	srv := newSrv(t)
+	b := newBrowser(t, srv)
+	b.mustLogin()
+	csrf := b.pageCSRF()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var hdr []string
+			for _, kv := range [][2]string{{"Sec-Fetch-Site", c.site}, {"Sec-Fetch-Mode", c.mode}, {"Sec-Fetch-Dest", c.dest}} {
+				if kv[1] != "" {
+					hdr = append(hdr, kv[0], kv[1])
+				}
+			}
+			path := "/admin/users/overview"
+			var form url.Values
+			if c.method == "POST" {
+				path, form = "/admin/users/sign-out-all", url.Values{"csrf": {csrf}}
+			}
+			if c.dest == "style" {
+				path = "/admin/static/admin.css"
+			}
+			resp, _ := b.do(c.method, path, form, hdr...)
+			refused := resp.StatusCode == http.StatusForbidden
+			if refused == c.wantAllowed {
+				t.Errorf("%s %s with %v: status %d, allowed want %v", c.method, path, hdr, resp.StatusCode, c.wantAllowed)
+			}
+			// Without a session the answer is the same: the check comes first.
+			resp, _ = newBrowser(t, srv).do(c.method, path, form, hdr...)
+			if (resp.StatusCode == http.StatusForbidden) == c.wantAllowed && c.method == "GET" {
+				t.Errorf("logged out: status %d, allowed want %v", resp.StatusCode, c.wantAllowed)
+			}
+		})
 	}
 }

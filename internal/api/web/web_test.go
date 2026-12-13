@@ -117,6 +117,12 @@ func TestStaticServing(t *testing.T) {
 	if st != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("connector: %d %v", st, h)
 	}
+	// HTML documents get their own browsing context group; other files do not
+	for p, want := range map[string]string{"/": "same-origin", "/index.html": "same-origin", "/duo-connector.html": "same-origin", "/app/plain.js": ""} {
+		if _, h, _ := rawGet(t, srv, "GET", p); h.Get("Cross-Origin-Opener-Policy") != want {
+			t.Errorf("%s: Cross-Origin-Opener-Policy = %q, want %q", p, h.Get("Cross-Origin-Opener-Policy"), want)
+		}
+	}
 	// conditional request
 	st, _, _ = rawGet(t, srv, "GET", "/app/plain.js")
 	if st != 200 {

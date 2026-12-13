@@ -27,6 +27,14 @@ in between: they are built from commit subjects, so a chart change may not be
 flagged as breaking there; this section is the authoritative list. `helm template` with your values against the new chart shows what changes.
 This section lists the changes that need an operator's attention, newest first.
 
+- **DNS egress is limited to the cluster DNS pods.** With
+  `networkPolicy.egress.enabled` and `allowDns` the `kubernetes` type used to
+  admit port 53 of every pod in `kube-system`; it now admits the pods labelled
+  `k8s-app: kube-dns` there, as the `cilium` type does. A cluster whose DNS pods
+  carry another label, or that resolves through NodeLocal DNSCache, sets
+  `networkPolicy.egress.dnsTo` (see "Network policy"). The pods also set
+  `enableServiceLinks: false`, so the Service environment variables
+  (`WARDEND_SERVICE_HOST`, `WARDEND_PORT`, ...) are no longer injected.
 - **New render failures:** `persistence.enabled: false` now fails with every
   way of using PostgreSQL, including `secrets.keys.databaseUrl` and a
   `WARDEND_DATABASE_URL` in `extraEnv`. `extraEnv` can no longer set the
@@ -91,7 +99,13 @@ Verify a published chart:
 cosign verify ghcr.io/janwelker/charts/wardend@<digest> \
   --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/janwelker/charts/wardend@<digest> --repo JanWelker/wardend \
+  --signer-workflow JanWelker/wardend/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
 ```
+
+The build provenance attestation exists for charts released after 0.1.3; see
+[docs/verifying.md](../../docs/verifying.md).
 
 ## Configuration
 
@@ -470,6 +484,14 @@ that proxy and gets timeouts; name its pods in `networkPolicy.ingress.fromEndpoi
 (a `matchLabels` with the label `k8s:io.kubernetes.pod.namespace`), or, less
 tight, set `entities: [cluster]`.
 
+DNS lookups (`networkPolicy.egress.allowDns`, default on) go to the cluster DNS
+pods: namespace `kube-system`, label `k8s-app: kube-dns`. If your DNS pods carry
+another label, or the node resolves through NodeLocal DNSCache (a link-local
+address that is not a pod), replace the destination: `networkPolicy.egress.dnsTo`
+takes `NetworkPolicyPeer` entries for the `kubernetes` type and
+`networkPolicy.egress.dnsToEndpoints` endpoint selectors for `cilium`. For
+example, `dnsTo: [{ipBlock: {cidr: 169.254.20.10/32}}]`.
+
 Egress with the `kubernetes` type cannot match names, so list address ranges,
 per feature. Ports default to `[443]`. The icon fetcher also dials port 80 for
 sites without https, and SMTP uses the port of `WARDEND_SMTP_PORT` (587 or 465
@@ -510,6 +532,15 @@ When the kubelet changes the volume's ownership (always with
 `fsGroupChangePolicy: Always`, after a restore with `OnRootMismatch`), the key
 files become group-readable (`0660`); the server sets them back to `0600` at
 start and logs a warning.
+
+That result holds for the default `podSecurityContext` and `securityContext`.
+The values schema accepts the fields an operator may need to loosen (for
+example `runAsUser`, `capabilities` or `seccompProfile`), so a changed security
+context can leave the profile; CI scans the rendering of every `ci/*-values.yaml`
+file against `restricted`, not an operator's own values. `hostUsers` (unset by
+default, which leaves the cluster default) set to `false` runs the pods in a
+user namespace on clusters that support it. The pods set
+`automountServiceAccountToken: false` and `enableServiceLinks: false`.
 
 ## Tests
 

@@ -21,6 +21,8 @@ SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null)
 DATE     := $(shell date -u -d "@$(SOURCE_DATE_EPOCH)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -buildid= -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 GOFLAGS_BUILD := -trimpath -buildvcs=false -mod=readonly
+# `build` runs with GOWORK=off, as the Dockerfile does: the module alone
+# decides the binary, never a go.work file next to it.
 
 # Pinned here; Renovate bumps them through the comments.
 # renovate: datasource=go depName=golang.org/x/vuln
@@ -50,7 +52,7 @@ help: ## List the targets
 
 .PHONY: build
 build: ## Build ./bin/wardend (static, CGO-free)
-	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -ldflags "$(LDFLAGS)" -o bin/wardend ./cmd/wardend
+	CGO_ENABLED=0 GOWORK=off go build $(GOFLAGS_BUILD) -ldflags "$(LDFLAGS)" -o bin/wardend ./cmd/wardend
 
 .PHONY: fmt
 fmt: ## Fail when a Go file is not gofmt-formatted
@@ -152,6 +154,23 @@ chart: ## Lint, render, schema-check and unit-test the Helm chart
 	@# The chart README is generated from values.yaml and must be committed.
 	helm-docs --chart-search-root $(CHART) --template-files README.md.gotmpl --dry-run | diff -u $(CHART)/README.md - \
 	  || { echo "chart README is out of date: run make chart-docs" >&2; exit 1; }
+
+.PHONY: chart-scan
+chart-scan: ## Fail when a chart rendering leaves the Pod Security Standards Restricted profile (needs helm, trivy, jq)
+	@# The compliance spec holds only the Restricted controls, so the deliberate
+	@# lack of a CPU limit (values.yaml) is not a finding. The checks embedded in
+	@# the pinned trivy are used: no download, no drift. trivy's own --exit-code
+	@# is 1 even when every control passes, so the verdict comes from the JSON
+	@# summary.
+	@dir="$$(mktemp -d)"; \
+	helm template wardend $(CHART) -n wardend --set domain=https://vault.example.com > "$$dir/defaults.yaml" || exit 1; \
+	for f in $(CHART)/ci/*.yaml; do \
+	  helm template wardend $(CHART) -n wardend -f "$$f" > "$$dir/ci-$$(basename "$$f")" || exit 1; \
+	done; \
+	trivy config --quiet --skip-check-update --compliance k8s-pss-restricted-0.1 --report summary "$$dir"; \
+	trivy config --quiet --skip-check-update --compliance k8s-pss-restricted-0.1 --report summary --format json "$$dir" \
+	  | jq -e '(.SummaryControls | length) > 0 and all(.SummaryControls[]; .TotalFail == 0)' >/dev/null \
+	  || { echo "a chart rendering leaves the Restricted Pod Security Standard (controls above)" >&2; exit 1; }
 
 .PHONY: chart-docs
 chart-docs: ## Regenerate the chart README from values.yaml

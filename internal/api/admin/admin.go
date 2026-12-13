@@ -27,6 +27,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -34,6 +35,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -59,14 +61,24 @@ const (
 	maxSessionAge = 12 * time.Hour
 	maxTokenLen   = 1024
 
-	// verifySlots bounds concurrent Argon2id verifications: each one allocates
-	// the PHC's memory cost (64 MiB by default), so unbounded parallel logins
-	// from many addresses would exhaust the container's memory.
-	verifySlots = 2
+	// Concurrent Argon2id verifications are bounded: each one allocates the
+	// PHC's memory cost (64 MiB by default), the largest allocation the
+	// server makes, so unbounded parallel logins from many addresses would
+	// exhaust the container's memory. There are two pools of one slot each
+	// (see login): one for addresses that failed an admin login in the last
+	// hour, one for every other address, so that failing addresses cannot
+	// keep the operator out. At most two verifications run at once.
+	verifySlots = 1
+	// freshVerifyWait is how long a login from an address without recent
+	// failures waits for its slot; failing addresses never wait.
+	freshVerifyWait = 3 * time.Second
 	// globalLoginFactor scales the per-IP admin login limit into one limit for
 	// hashed login attempts across all clients; the per-IP limiter alone is
-	// bypassed by rotating addresses.
+	// bypassed by rotating addresses. Each pool has its own such limit.
 	globalLoginFactor = 10
+	// failureMemory is how long an address counts as failing after a wrong
+	// admin token.
+	failureMemory = time.Hour
 
 	adminCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
@@ -164,8 +176,14 @@ type handler struct {
 	tpl   *template.Template
 	start time.Time
 
+	// verifySem and globalLogin serve addresses that failed an admin login
+	// within failureMemory (recorded in failed); freshSem and freshLogin
+	// serve every other address.
 	verifySem   chan struct{}
 	globalLogin *httpx.Limiter
+	freshSem    chan struct{}
+	freshLogin  *httpx.Limiter
+	failed      *httpx.Limiter
 	sessions    sessionRegistry
 }
 
@@ -251,7 +269,12 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	}
 	h := &handler{d: d, base: d.Config.DomainPath + "/admin", tpl: tpl, start: d.Now(),
 		verifySem:   make(chan struct{}, verifySlots),
-		globalLogin: httpx.NewLimiter(d.Config.AdminRateLimit.PerMinute*globalLoginFactor, d.Config.AdminRateLimit.Burst*globalLoginFactor, 1, d.Now)}
+		globalLogin: httpx.NewLimiter(d.Config.AdminRateLimit.PerMinute*globalLoginFactor, d.Config.AdminRateLimit.Burst*globalLoginFactor, 1, d.Now),
+		freshSem:    make(chan struct{}, verifySlots),
+		freshLogin:  httpx.NewLimiter(d.Config.AdminRateLimit.PerMinute*globalLoginFactor, d.Config.AdminRateLimit.Burst*globalLoginFactor, 1, d.Now),
+		// One token per address, refilled after failureMemory: an empty
+		// bucket means "failed recently".
+		failed: httpx.NewLimiter(1/failureMemory.Minutes(), 1, d.Config.RateLimitMaxKeys, d.Now)}
 	for _, rt := range h.routeTable() {
 		var mw []httpx.Middleware
 		mw = append(mw, adminHeaders)
@@ -539,22 +562,36 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 	tok := r.PostFormValue("token")
 	ok := false
 	if tok != "" && len(tok) <= maxTokenLen {
-		// Global limit first, then a non-blocking slot: Argon2id is memory-hard
-		// and must not run in parallel without bound.
-		if !h.globalLogin.Allow("admin-login") {
+		// Global limit first, then a slot: Argon2id is memory-hard and must
+		// not run in parallel without bound. An address that failed within
+		// failureMemory draws from the failing pool and never waits; any
+		// other address from the fresh pool. So the global limits cannot be
+		// used up from a few addresses: once each has failed once, they only
+		// compete with each other, and the operator, who has not failed,
+		// still gets in. Taking the fresh pool away takes a new address
+		// group (IPv6 /64) for every attempt.
+		key := httpx.IPKey(netipOf(r))
+		limiter, sem, wait := h.freshLogin, h.freshSem, freshVerifyWait
+		if h.failed.Blocked(key) {
+			limiter, sem, wait = h.globalLogin, h.verifySem, 0
+		}
+		if !limiter.Allow("admin-login") {
 			return httpx.TooManyRequests()
 		}
-		select {
-		case h.verifySem <- struct{}{}:
-			defer func() { <-h.verifySem }()
-		default:
+		if !acquire(r.Context(), sem, wait) {
 			return httpx.TooManyRequests()
 		}
+		defer func() { <-sem }()
 		var err error
 		ok, err = verifyPHC(h.d.Config.AdminToken, tok)
 		if err != nil {
 			h.d.Log.Error("admin token in config is not a valid Argon2id PHC string", "err", err)
 			ok = false
+		}
+		if ok {
+			limiter.Refund("admin-login")
+		} else {
+			h.failed.Allow(key)
 		}
 	}
 	if !ok {
@@ -572,6 +609,33 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther) //nolint:gosec // G710: target is DomainPath plus a fixed path or a safeNext value, which rejects absolute and scheme-relative URLs
 	return nil
+}
+
+// acquire takes a slot of sem, waiting at most wait (or until ctx ends).
+func acquire(ctx context.Context, sem chan struct{}, wait time.Duration) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	if wait <= 0 {
+		return false
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func netipOf(r *http.Request) netip.Addr {
+	ip, _ := httpx.ClientIP(r.Context())
+	return ip
 }
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request, s *session) error {

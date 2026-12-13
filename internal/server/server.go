@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -478,13 +479,26 @@ func (s *Server) HTTPServer() *http.Server {
 	cfg := s.Deps.Config
 	return &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           s.Handler,
+		Handler:           healthOnlyGate(cfg.DomainPath, s.Handler),
+		ConnContext:       connContext,
 		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
 		ReadTimeout:       cfg.HTTPReadTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 		MaxHeaderBytes:    cfg.HTTPMaxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(s.Deps.Log.Handler(), slog.LevelWarn),
 	}
+}
+
+// Listen opens the configured listen address with the connection cap of
+// WARDEND_HTTP_MAX_CONNECTIONS (LimitListener). Serve it with HTTPServer.
+func (s *Server) Listen(ctx context.Context) (net.Listener, error) {
+	cfg := s.Deps.Config
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.ListenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	return LimitListener(ln, cfg.HTTPMaxConnections, s.Deps.Log), nil
 }
 
 // RunJobs runs the background jobs until ctx is done.

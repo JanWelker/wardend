@@ -169,7 +169,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 
 	a.Handle("GET /api/two-factor", h.listProviders)
 	a.Handle("POST /api/two-factor/get-recover", h.getRecover)
-	tf.Handle("POST /api/two-factor/recover", h.recover)
+	// Both forms run PBKDF2 on a submitted master password hash without an
+	// access token: the server-wide cap of unauthenticated hashing applies.
+	tf.Handle("POST /api/two-factor/recover", h.recover, d.Limits.UnauthHashing())
 	a.Handle("POST /api/two-factor/disable", h.disable)
 	a.Handle("PUT /api/two-factor/disable", h.disable)
 	a.Handle("GET /api/two-factor/get-device-verification-settings", h.deviceVerificationSettings)
@@ -190,7 +192,7 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	a.Handle("PUT /api/two-factor/email", h.activateEmail)
 	a.Handle("POST /api/two-factor/email", h.activateEmail)
 	a.Handle("DELETE /api/two-factor/email", h.disableEmail)
-	tf.Handle("POST /api/two-factor/send-email-login", h.sendEmailLogin)
+	tf.Handle("POST /api/two-factor/send-email-login", h.sendEmailLogin, d.Limits.UnauthHashing())
 
 	a.Handle("POST /api/two-factor/get-duo", h.getDuo)
 	a.Handle("POST /api/two-factor/duo", h.activateDuo)

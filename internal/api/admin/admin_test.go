@@ -578,6 +578,21 @@ func TestRemoveTwoFactor(t *testing.T) {
 	if resp, _ := b.post("/admin/users/"+alice.UserID+"/remove-2fa", csrf, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("remove-2fa: %d", resp.StatusCode)
 	}
+	// The user is told, without an address or device of the operator.
+	m, ok := srv.Mailer.Last("SecurityChange", alice.Email)
+	if !ok || m.Args["event"] != "twofactor-admin" || m.Args["ip"] != "" {
+		t.Errorf("mail to the user: %+v %v", m, ok)
+	}
+	if _, ok := srv.Mailer.Last("SecurityChange", bob.Email); ok {
+		t.Error("bob was mailed")
+	}
+	// Removing again, with nothing left to remove, sends nothing more.
+	if resp, _ := b.post("/admin/users/"+alice.UserID+"/remove-2fa", csrf, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("second remove-2fa: %d", resp.StatusCode)
+	}
+	if n := len(srv.Mailer.Sent()); n != 1 {
+		t.Errorf("%d mails after two removals", n)
+	}
 	count := func(id string) (n int) {
 		db.QueryRow(`SELECT COUNT(*) FROM twofactor WHERE user_uuid=?`, id).Scan(&n)
 		return

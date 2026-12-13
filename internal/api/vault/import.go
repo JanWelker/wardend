@@ -114,11 +114,8 @@ func (h *handler) importPersonal(w http.ResponseWriter, r *http.Request) error {
 	if err := validateImport(req.Ciphers); err != nil {
 		return err
 	}
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	var ua *userAccess
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 		if err := requireStamp(ctx, tx, u); err != nil {
 			return err
 		}
@@ -198,7 +195,14 @@ func (h *handler) importOrganization(w http.ResponseWriter, r *http.Request) err
 	importExport := m.CustomPerm(m.Member.AccessImportExport)
 	elevated := isAdminType(m.Member.Type) || canEditAny(m)
 	var members []string
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err = h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
+		// The check above answers early; this one, on the membership as
+		// committed under the writer lock, decides.
+		if m = ua.Members[orgID]; m == nil {
+			return httpx.NotFound("Organization not found")
+		}
+		importExport = m.CustomPerm(m.Member.AccessImportExport)
+		elevated = isAdminType(m.Member.Type) || canEditAny(m)
 		existing, err := tx.ListOrgCollections(ctx, orgID)
 		if err != nil {
 			return err

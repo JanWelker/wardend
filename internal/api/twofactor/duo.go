@@ -239,10 +239,8 @@ func newDuoClient() *http.Client {
 			MaxResponseHeaderBytes: 16 << 10,
 			ForceAttemptHTTP2:      true,
 		},
-		Timeout: duoTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+		Timeout:       duoTimeout,
+		CheckRedirect: httpx.RefuseRedirects,
 	}
 }
 

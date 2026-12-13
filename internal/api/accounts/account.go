@@ -137,10 +137,12 @@ func SaveError(err error) error {
 // remember tokens are cleared here, the one place every rotation goes through
 // (password, KDF, email, key rotation, deauthorize, admin deauthorize and
 // disable), so a device remembered before the rotation faces the second
-// factor again.
+// factor again. A pending e-mail change ends too: its code was requested
+// under the old stamp, by a session the rotation has just ended.
 func SaveWithNewStamp(ctx context.Context, d *app.Deps, u *model.User) error {
 	u.SecurityStamp = crypto.NewUUID()
 	u.StampException = nil
+	u.EmailNew, u.EmailNewToken, u.EmailNewTokenExpiresAt = nil, nil, nil
 	u.UpdatedAt = d.Now()
 	return d.Store.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.UpdateUser(ctx, u); err != nil {

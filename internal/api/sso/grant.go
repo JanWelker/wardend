@@ -51,6 +51,9 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 	codeHash := crypto.HashToken(code)
 	a, err := d.Store.GetSSOAuthByCode(ctx, codeHash, d.Now().Add(-authLifetime))
 	if errors.Is(err, store.ErrNotFound) {
+		if err := h.codeReused(ctx, codeHash, f); err != nil {
+			return httpx.Internal(err)
+		}
 		d.Log.Info("sso grant refused: unknown, expired or used code", "ip", ip.String())
 		return invalidGrant("Invalid code")
 	}
@@ -61,9 +64,7 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 	// PKCE challenge: a code intercepted on its way to the client (another
 	// app claiming the custom scheme, a leaked URL) is useless without the
 	// verifier only that client holds.
-	if f.Get("client_id") != a.ClientID ||
-		(f.Has("redirect_uri") && f.Get("redirect_uri") != a.RedirectURI) ||
-		!crypto.ConstantTimeEqual(pkceS256(f.Get("code_verifier")), a.ClientChallenge) {
+	if !clientMatches(f, a.ClientID, a.RedirectURI, a.ClientChallenge) {
 		d.Log.Warn("sso grant refused: client, redirect uri or code verifier mismatch", "ip", ip.String())
 		return invalidGrant("Invalid code")
 	}
@@ -145,6 +146,11 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 			return err
 		}
 	}
+	// Recorded before any token exists, so a second presentation of the
+	// code can always find the session it would end.
+	if err := d.Store.SetSSOAuthDevice(ctx, codeHash, dev.ID, u.ID); err != nil {
+		return httpx.Internal(err)
+	}
 	if err := identity.CompleteLogin(w, r, d, identity.LoginParams{
 		User: u, Device: dev, DeviceIsNew: isNewDevice, Method: auth.MethodSSO,
 		ClientID: f.Get("client_id"), TwoFactorToken: twoFactorToken, IssueRefresh: true,
@@ -156,6 +162,42 @@ func (h *handler) grant(w http.ResponseWriter, r *http.Request, f httpx.Form) er
 		// As vaultwarden: the account keeps its address; the operator sees it.
 		d.Log.Info("sso: the provider's email differs from the account's", "user", u.ID)
 	}
+	return nil
+}
+
+// clientMatches reports whether the grant request comes from the client a
+// code was issued to: same client id, same redirect URI when it sends one,
+// and the PKCE verifier of the challenge it started the login with.
+func clientMatches(f httpx.Form, clientID, redirectURI, challenge string) bool {
+	return f.Get("client_id") == clientID &&
+		(!f.Has("redirect_uri") || f.Get("redirect_uri") == redirectURI) &&
+		crypto.ConstantTimeEqual(pkceS256(f.Get("code_verifier")), challenge)
+}
+
+// codeReused handles a code that is not redeemable: when it was redeemed
+// already and the request carries its client binding and PKCE verifier, the
+// session the first redemption opened ends (RFC 6749 section 4.1.2, OAuth
+// security BCP): two holders of the code and verifier exist, and the
+// server cannot tell which one is the user. Only that device is logged out.
+// A request without the verifier could never have obtained tokens with the
+// code, so it ends nothing.
+func (h *handler) codeReused(ctx context.Context, codeHash string, f httpx.Form) error {
+	d := h.d
+	red, err := d.Store.GetRedeemedSSOAuth(ctx, codeHash, d.Now().Add(-authLifetime))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if red.DeviceID == "" || !clientMatches(f, red.ClientID, red.RedirectURI, red.ClientChallenge) {
+		return nil
+	}
+	if err := identity.EndDeviceSession(ctx, d, red.DeviceID, red.UserID); err != nil {
+		return err
+	}
+	d.Log.Warn("sso code presented again after its redemption, device session ended", "user", red.UserID,
+		"device", red.DeviceID, "ip", httpx.ClientIPString(ctx))
 	return nil
 }
 

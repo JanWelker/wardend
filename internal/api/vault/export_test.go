@@ -33,3 +33,13 @@ func SetAfterRotationListing(f func(userID string)) {
 func PurgePendingAttachments(ctx context.Context, d *app.Deps) error {
 	return (&handler{d: d, pendingAttachmentTTL: 24 * time.Hour}).purgePendingAttachments(ctx)
 }
+
+// SetBeforeAccessTx installs f (nil removes it) to run when a write that
+// decides on organization access is about to start its transaction.
+func SetBeforeAccessTx(f func(userID string)) {
+	if f == nil {
+		beforeAccessTx.Store(nil)
+		return
+	}
+	beforeAccessTx.Store(&f)
+}

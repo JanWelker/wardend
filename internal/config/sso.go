@@ -3,8 +3,10 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -52,6 +54,10 @@ type SSO struct {
 	// HMACIDTokens accepts HS256/384/512 ID tokens keyed with the client
 	// secret. Off: only asymmetric signatures are accepted.
 	HMACIDTokens bool
+	// EndpointHosts are the hosts besides the issuer's on which the
+	// discovery document may place the provider's endpoints, each as
+	// lower-case "host:port" (port 443 when the setting names none).
+	EndpointHosts []string
 }
 
 // SSOOnly reports whether password, passkey and login-with-device logins are refused.
@@ -98,6 +104,14 @@ func loadSSO(r *Reader, c *Config) {
 	s.AuthOnlyNotSession = r.Bool("WARDEND_SSO_AUTH_ONLY_NOT_SESSION", false)
 	s.CacheExpiration = r.Duration("WARDEND_SSO_CLIENT_CACHE_EXPIRATION", 10*time.Minute, time.Minute, 24*time.Hour)
 	s.HMACIDTokens = r.Bool("WARDEND_SSO_ID_TOKEN_HMAC", false)
+	for _, h := range r.List("WARDEND_SSO_ENDPOINT_HOSTS") {
+		hp, ok := endpointHost(h)
+		if !ok {
+			r.Fail("WARDEND_SSO_ENDPOINT_HOSTS", "%q is not a host name or host:port (no scheme, path or wildcard)", h)
+			continue
+		}
+		s.EndpointHosts = append(s.EndpointHosts, hp)
+	}
 
 	seen := map[string]bool{"openid": true}
 	for _, sc := range strings.Fields(r.String("WARDEND_SSO_SCOPES", "email profile")) {
@@ -167,6 +181,27 @@ func parseMasterPasswordPolicy(v string) (map[string]any, error) {
 	}
 	return out, nil
 }
+
+// endpointHost normalises an entry of WARDEND_SSO_ENDPOINT_HOSTS to
+// "host:port": a DNS name or IP address, optionally with a port, nothing
+// else. Without a port it is 443, the port of an https URL without one.
+func endpointHost(v string) (string, bool) {
+	host, port := v, "443"
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		host, port = h, p
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
+			return "", false
+		}
+	}
+	host = strings.ToLower(host)
+	if ip := net.ParseIP(host); ip == nil && !hostName.MatchString(host) {
+		return "", false
+	}
+	return net.JoinHostPort(host, port), true
+}
+
+// hostName: dot-separated labels of letters, digits and hyphens.
+var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // validScope: RFC 6749 scope-token characters.
 func validScope(s string) bool {

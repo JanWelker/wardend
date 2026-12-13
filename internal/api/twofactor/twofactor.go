@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -151,6 +152,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	h, err := newHandler(d)
 	if err != nil {
 		return err
+	}
+	if err := startUpSecrets(context.Background(), d); err != nil {
+		return fmt.Errorf("encrypt two-step login secrets: %w", err)
 	}
 	a := r.With(d.RequireAuth())
 	tf := r.With(httpx.RateLimitIP(d.Limits.TwoFactor))

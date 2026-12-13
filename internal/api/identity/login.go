@@ -596,16 +596,39 @@ func (h *handler) refresh(w http.ResponseWriter, r *http.Request, f httpx.Form) 
 // still accepted (two client processes refreshing at the same moment).
 const refreshGrace = 60 * time.Second
 
-// revokeChain ends a device's refresh chain after a superseded token was
+// revokeChain ends a device's session after a superseded refresh token was
 // presented: either the legitimate client or a thief holds a copy, and the
-// server cannot tell which, so both must log in again.
+// server cannot tell which, so both must log in again. The access tokens
+// already issued from the chain end too (see EndDeviceSession); the user's
+// other devices are not affected.
 func (h *handler) revokeChain(ctx context.Context, deviceID, userID, why string) {
-	if err := h.d.Store.RevokeDeviceRefreshToken(ctx, deviceID, userID); err != nil {
-		h.d.Log.Error("revoking refresh chain", "user", userID, "device", deviceID, "err", err)
+	if err := EndDeviceSession(ctx, h.d, deviceID, userID); err != nil {
+		h.d.Log.Error("ending device session", "user", userID, "device", deviceID, "err", err)
 		return
 	}
-	h.d.Log.Warn("refresh token reuse detected, device session revoked", "user", userID, "device", deviceID,
+	h.d.Log.Warn("refresh token reuse detected, device session ended", "user", userID, "device", deviceID,
 		"reason", why, "ip", httpx.ClientIPString(ctx))
+}
+
+// EndDeviceSession ends every token of one device of the user: its refresh
+// token, its 2FA remember token and the access tokens issued to it, which
+// are checked against the device row on every request. It removes the row,
+// as DELETE /api/devices/{id} does, and the device's push registration; a
+// client on it logs in again as a new device. A device that is already gone
+// is not an error. Used when the tokens of a session may be in other hands
+// (a reused refresh token, a reused SSO code).
+func EndDeviceSession(ctx context.Context, d *app.Deps, deviceID, userID string) error {
+	pushID, err := d.Store.RemoveDevice(ctx, deviceID, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pushID != "" {
+		d.PushDevices().UnregisterDevice(ctx, pushID)
+	}
+	return nil
 }
 
 // ---- client credentials (API keys) ----

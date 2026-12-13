@@ -152,6 +152,24 @@ func (h *handler) checkQuotaTx(ctx context.Context, tx *store.Store, cipherID st
 	return nil
 }
 
+// recheckCipher repeats an attachment route's access check inside its write
+// transaction, on access loaded there (accessTx): the first check ran before
+// the request body was read, and an upload can take long. It answers like
+// the first check (deny) when the caller lost the right meanwhile.
+func (h *handler) recheckCipher(ctx context.Context, tx *store.Store, ua *userAccess, cipherID string, sc scope,
+	ok func(cipherAccess) bool, deny error) (*model.Cipher, []colAccess, error) {
+	c, cols, acc, err := h.loadCipher(ctx, tx, ua, cipherID, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok(acc) {
+		return nil, nil, deny
+	}
+	return c, cols, nil
+}
+
+func errNotWritable() error { return httpx.BadRequest("Cipher is not write accessible") }
+
 // adminScopeFor is the scope of a route that does not say which one it is:
 // the member's own authority decides.
 func adminScopeFor(ua *userAccess, c *model.Cipher) scope {
@@ -237,7 +255,11 @@ func (h *handler) attachmentV2(w http.ResponseWriter, r *http.Request) error {
 	now := h.d.Now()
 	// UploadedAt stays nil until the file arrives and is validated.
 	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID, FileName: req.FileName, FileSize: size, AKey: &key, CreatedAt: &now}
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err = h.accessTx(ctx, ua.UserID, &ua, func(tx *store.Store) error {
+		var err error
+		if c, cols, err = h.recheckCipher(ctx, tx, ua, c.ID, sc, cipherAccess.writable, errNotWritable()); err != nil {
+			return err
+		}
 		if err := h.checkAttachmentSpace(ctx, tx, c, size, 0); err != nil {
 			return err
 		}
@@ -500,7 +522,10 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 	// Setting uploaded_at is the commit point: only the upload whose UPDATE
 	// matches a still-pending attachment has uploaded it.
 	won := false
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err = h.accessTx(ctx, ua.UserID, &ua, func(tx *store.Store) error {
+		if _, _, err := h.recheckCipher(ctx, tx, ua, c.ID, sc, cipherAccess.writable, errNotWritable()); err != nil {
+			return err
+		}
 		cur, err := tx.GetAttachment(ctx, att.ID, c.ID)
 		if err != nil {
 			return err
@@ -559,7 +584,11 @@ func (h *handler) dropFailedUpload(ctx context.Context, att *model.Attachment, n
 // is set (sharing), that attachment row is deleted in the same transaction
 // that creates the new one, so its size is credited exactly once even when
 // two requests race to replace it.
-func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAccess, c *model.Cipher, replace *model.Attachment) error {
+//
+// The access check of the caller (sc, ok) is repeated in the transaction
+// that stores the attachment, on access loaded there.
+func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, ua **userAccess, sc scope, ok func(cipherAccess) bool,
+	c *model.Cipher, replace *model.Attachment) error {
 	ctx := r.Context()
 	var adjust int64
 	if replace != nil {
@@ -603,7 +632,10 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, _ *userAc
 	}
 	now := h.d.Now()
 	att.FileName, att.FileSize, att.AKey, att.CreatedAt, att.UploadedAt = fileName, size, &key, &now, &now
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err = h.accessTx(ctx, (*ua).UserID, ua, func(tx *store.Store) error {
+		if _, _, err := h.recheckCipher(ctx, tx, *ua, c.ID, sc, ok, errNotWritable()); err != nil {
+			return err
+		}
 		if replace != nil {
 			if err := tx.DeleteAttachment(ctx, replace.ID, c.ID); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
@@ -645,7 +677,7 @@ func (h *handler) uploadAttachmentLegacy(sc scope) httpx.HandlerFunc {
 		if !acc.writable() {
 			return httpx.BadRequest("Cipher is not write accessible")
 		}
-		if err := h.legacyUpload(w, r, ua, c, nil); err != nil {
+		if err := h.legacyUpload(w, r, &ua, sc, cipherAccess.writable, c, nil); err != nil {
 			return err
 		}
 		if err := h.notifyAttachmentChange(ctx, r, c, evCipherAttachmentCreated); err != nil {
@@ -684,7 +716,8 @@ func (h *handler) shareAttachment(w http.ResponseWriter, r *http.Request) error 
 	// complete while it is being replaced.
 	unlock := h.uploadLocks.lock(attachmentPath(c.ID, old.ID))
 	defer unlock()
-	if err := h.legacyUpload(w, r, ua, c, old); err != nil {
+	writableDeletable := func(a cipherAccess) bool { return a.writable() && a.deletable() }
+	if err := h.legacyUpload(w, r, &ua, scopeUser, writableDeletable, c, old); err != nil {
 		return err
 	}
 	h.removeUpload(attachmentPath(c.ID, old.ID), 0)
@@ -813,8 +846,19 @@ func (h *handler) deleteAttachment(sc scope) httpx.HandlerFunc {
 		if err != nil {
 			return httpx.NotFound("Attachment doesn't exist")
 		}
-		if err := h.d.Store.DeleteAttachment(ctx, att.ID, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return httpx.Internal(err)
+		err = h.accessTx(ctx, ua.UserID, &ua, func(tx *store.Store) error {
+			var err error
+			if c, cols, err = h.recheckCipher(ctx, tx, ua, c.ID, sc, cipherAccess.deletable,
+				httpx.BadRequest("Cipher cannot be deleted by user")); err != nil {
+				return err
+			}
+			if err := tx.DeleteAttachment(ctx, att.ID, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			return txError(err)
 		}
 		h.removeUpload(attachmentPath(att.CipherID, att.ID), 0)
 		if err := h.notifyAttachmentChange(ctx, r, c, evCipherAttachmentDeleted); err != nil {

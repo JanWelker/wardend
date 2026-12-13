@@ -1,7 +1,10 @@
 package web
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JanWelker/wardend/internal/config"
@@ -86,5 +89,30 @@ func TestBuildCSS(t *testing.T) {
 	body = string(buildCSS(c).body)
 	if strings.Contains(body, "/signup") || strings.Contains(body, `route="sends"`) {
 		t.Error("css hides enabled features")
+	}
+}
+
+// The breach check sends the operator's API key; an answer that redirects
+// elsewhere is not followed, so the key reaches only the configured host.
+func TestHIBPDoesNotFollowRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer other.Close()
+	hibp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusFound)
+	}))
+	defer hibp.Close()
+
+	h := &handler{hibpKey: "operator-key", hibpURL: hibp.URL + "/", hc: newHIBPClient()}
+	req := httptest.NewRequest(http.MethodGet, "/api/hibp/breach?username=a%40example.com", http.NoBody)
+	rec := httptest.NewRecorder()
+	if err := h.hibp(rec, req); err == nil {
+		t.Fatalf("a redirect answer was accepted: %d %s", rec.Code, rec.Body)
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Fatalf("the redirect was followed (%d requests to the other host)", n)
 	}
 }

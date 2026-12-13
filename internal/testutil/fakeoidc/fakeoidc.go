@@ -81,6 +81,7 @@ type Provider struct {
 	mu            sync.Mutex
 	issuer        string
 	discoveryIss  string // issuer in the discovery document when not ""
+	endpointBase  string // base URL of the token, userinfo and JWKS endpoints when not ""
 	user          User
 	keys          []*key // keys[0] signs; all are published
 	codes         map[string]*grant
@@ -155,6 +156,11 @@ func (p *Provider) SetUser(u User) { p.mu.Lock(); p.user = u; p.mu.Unlock() }
 
 // SetDiscoveryIssuer makes discovery announce another issuer.
 func (p *Provider) SetDiscoveryIssuer(iss string) { p.mu.Lock(); p.discoveryIss = iss; p.mu.Unlock() }
+
+// SetEndpointBase makes discovery announce the token, userinfo and JWKS
+// endpoints below base instead of below the issuer (as Google does, with
+// endpoints on other hosts). base must reach this provider.
+func (p *Provider) SetEndpointBase(base string) { p.mu.Lock(); p.endpointBase = base; p.mu.Unlock() }
 
 // Mutate sets an ID token mutation (nil clears it).
 func (p *Provider) Mutate(m Mutation) { p.mu.Lock(); p.mutate = m; p.mu.Unlock() }
@@ -270,6 +276,10 @@ func (p *Provider) discovery(w http.ResponseWriter) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	base := strings.TrimSuffix(p.issuer, "/")
+	ep := base
+	if p.endpointBase != "" {
+		ep = strings.TrimSuffix(p.endpointBase, "/")
+	}
 	iss := p.issuer
 	if p.discoveryIss != "" {
 		iss = p.discoveryIss
@@ -285,9 +295,9 @@ func (p *Provider) discovery(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                         iss,
 		"authorization_endpoint":                         base + "/authorize",
-		"token_endpoint":                                 base + "/token",
-		"userinfo_endpoint":                              base + "/userinfo",
-		"jwks_uri":                                       base + "/jwks",
+		"token_endpoint":                                 ep + "/token",
+		"userinfo_endpoint":                              ep + "/userinfo",
+		"jwks_uri":                                       ep + "/jwks",
 		"response_types_supported":                       []string{"code"},
 		"subject_types_supported":                        []string{"public"},
 		"id_token_signing_alg_values_supported":          algs,

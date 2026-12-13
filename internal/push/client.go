@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JanWelker/wardend/internal/httpx"
 )
 
 // maxResponse caps every response body read from the relay or identity
@@ -84,7 +86,7 @@ func newClient(s Settings, now func() time.Time) *client {
 	return &client{
 		hc: &http.Client{
 			Transport:     tr,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: httpx.RefuseRedirects,
 		},
 		relay: s.RelayURI, identity: s.IdentityURI,
 		clientID: "installation." + s.InstallationID, secret: s.InstallationKey,

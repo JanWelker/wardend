@@ -313,6 +313,37 @@ func TestEmailChange(t *testing.T) {
 	c.MustLogin()
 }
 
+// A security-stamp rotation (here a deauthorize) ends a pending e-mail
+// change: its code no longer completes the change in a later session.
+func TestStampRotationClearsPendingEmailChange(t *testing.T) {
+	srv := testutil.NewServer(t, withMail)
+	c := srv.NewUser("jill@example.com")
+	newEmail := "jill2@example.com"
+	c.MustPostJSON("/api/accounts/email-token", map[string]any{
+		"masterPasswordHash": c.PasswordHash(), "newEmail": newEmail}, nil)
+	m, ok := srv.Mailer.Last("ChangeEmail", newEmail)
+	if !ok {
+		t.Fatal("no change-email mail")
+	}
+	c.MustPostJSON("/api/accounts/security-stamp", map[string]any{"masterPasswordHash": c.PasswordHash()}, nil)
+	u, _ := srv.Deps.Store.GetUserByEmail(t.Context(), c.Email)
+	if u.EmailNew != nil || u.EmailNewToken != nil || u.EmailNewTokenExpiresAt != nil {
+		t.Fatal("pending e-mail change survived the stamp rotation")
+	}
+	c.MustLogin()
+	mk := testutil.MasterKey(c.Password, newEmail, c.KDFIter)
+	st, msg := c.ErrorMessage("POST", "/api/accounts/email", map[string]any{
+		"masterPasswordHash":    c.PasswordHash(),
+		"newEmail":              newEmail,
+		"newMasterPasswordHash": testutil.MasterPasswordHash(mk, c.Password),
+		"key":                   testutil.StretchMasterKey(mk).Encrypt(c.UserKey.Bytes()),
+		"token":                 m.Args["token"],
+	})
+	if st != http.StatusBadRequest || msg != "No email change pending" {
+		t.Fatalf("code from before the rotation: %d %q", st, msg)
+	}
+}
+
 func TestVerifyEmailFlow(t *testing.T) {
 	srv := testutil.NewServer(t, withMail)
 	c := srv.NewUser("ivy@example.com")

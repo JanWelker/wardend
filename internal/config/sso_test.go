@@ -54,6 +54,10 @@ func TestSSORejects(t *testing.T) {
 		{"policy wrong type", ssoEnv("WARDEND_SSO_MASTER_PASSWORD_POLICY", `{"minLength":"12"}`), "WARDEND_SSO_MASTER_PASSWORD_POLICY"},
 		{"cache too short", ssoEnv("WARDEND_SSO_CLIENT_CACHE_EXPIRATION", "1s"), "must be between"},
 		{"bad bool", ssoEnv("WARDEND_SSO_PKCE", "maybe"), "invalid boolean"},
+		{"endpoint host with scheme", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "https://oauth2.googleapis.com"), "WARDEND_SSO_ENDPOINT_HOSTS"},
+		{"endpoint host with path", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "www.googleapis.com/oauth2"), "WARDEND_SSO_ENDPOINT_HOSTS"},
+		{"endpoint host wildcard", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "*.googleapis.com"), "WARDEND_SSO_ENDPOINT_HOSTS"},
+		{"endpoint host bad port", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "idp.example.com:0"), "WARDEND_SSO_ENDPOINT_HOSTS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -68,9 +72,13 @@ func TestSSORejects(t *testing.T) {
 func TestSSOAccepts(t *testing.T) {
 	c, err := Load(ssoEnv("WARDEND_SSO_ONLY", "true", "WARDEND_SSO_AUTHORITY", "http://127.0.0.1:9000/app/",
 		"WARDEND_SSO_AUDIENCE_TRUSTED", `api-\d+`, "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "prompt=login&acr_values=mfa",
-		"WARDEND_SSO_MASTER_PASSWORD_POLICY", `{"minComplexity":3,"minLength":12,"requireUpper":true,"enforceOnLogin":false}`))
+		"WARDEND_SSO_MASTER_PASSWORD_POLICY", `{"minComplexity":3,"minLength":12,"requireUpper":true,"enforceOnLogin":false}`,
+		"WARDEND_SSO_ENDPOINT_HOSTS", "OAuth2.googleapis.com, www.googleapis.com:443,keys.example.com:8443"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := strings.Join(c.SSO.EndpointHosts, " "); got != "oauth2.googleapis.com:443 www.googleapis.com:443 keys.example.com:8443" {
+		t.Fatalf("endpoint hosts %q", got)
 	}
 	if !c.SSOOnly() || !c.SSO.AudienceTrusted.MatchString("api-12") || c.SSO.AudienceTrusted.MatchString("xapi-12") ||
 		c.SSO.AuthorizeExtraParams.Get("prompt") != "login" || c.SSO.MasterPasswordPolicy["minLength"] == nil {

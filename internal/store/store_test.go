@@ -201,3 +201,27 @@ func TestInvitationOrigin(t *testing.T) {
 		t.Fatal("admin invitation not recorded over the emergency row")
 	}
 }
+
+// Signing every user out rotates every stamp, and a pending e-mail change
+// ends with the stamp it was requested under.
+func TestRevokeAllSessionsClearsPendingEmailChange(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	u := newUser("kim@example.com")
+	next, code, exp := "kim2@example.com", "hashed-code", time.Now().UTC().Add(time.Hour)
+	u.EmailNew, u.EmailNewToken, u.EmailNewTokenExpiresAt = &next, &code, &exp
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeAllSessions(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetUser(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SecurityStamp == u.SecurityStamp || got.EmailNew != nil || got.EmailNewToken != nil || got.EmailNewTokenExpiresAt != nil {
+		t.Fatalf("stamp rotated %v, pending change %v %v %v", got.SecurityStamp != u.SecurityStamp,
+			got.EmailNew, got.EmailNewToken, got.EmailNewTokenExpiresAt)
+	}
+}

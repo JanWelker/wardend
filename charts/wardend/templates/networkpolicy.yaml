@@ -259,7 +259,15 @@ spec:
     {{- $u := urlParse (required "sso.authority is required when sso.enabled" .Values.sso.authority) }}
     {{- /* The port is the one after the last colon of host[:port]; a host name ending in digits (keycloak01) is not a port. Without one, the scheme's default. */}}
     {{- $port := int (regexFind ":[0-9]+$" (default "" $u.host) | trimPrefix ":" | default (ternary 80 443 (eq $u.scheme "http"))) }}
-    {{- range (.Values.sso.egress.fqdns | default (list (dict "name" $u.hostname "ports" (list $port)))) }}
+    {{- $ssoNames := .Values.sso.egress.fqdns }}
+    {{- if not $ssoNames }}
+    {{- $ssoNames = list (dict "name" $u.hostname "ports" (list $port)) }}
+    {{- range .Values.sso.endpointHosts }}
+    {{- $hp := regexFind ":[0-9]+$" . }}
+    {{- $ssoNames = append $ssoNames (dict "name" (trimSuffix $hp .) "ports" (list (int (trimPrefix ":" $hp | default "443")))) }}
+    {{- end }}
+    {{- end }}
+    {{- range $ssoNames }}
     - toFQDNs:
         {{- if .name }}
         - matchName: {{ .name | quote }}

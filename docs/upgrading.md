@@ -80,6 +80,16 @@ After release 0.1.3: `WARDEND_CLIENT_KDF_ITERATIONS` above 2000000 (the most a c
 choose) is refused at start-up, since such a value would refuse every registration and KDF change.
 Lower it before upgrading if you set it that high.
 
+### SSO providers with endpoints on other hosts
+
+The provider's endpoints from its discovery document (authorization, token, keys, userinfo) must
+be on the issuer's host and port, or on a host listed in `WARDEND_SSO_ENDPOINT_HOSTS`. Releases
+before this check used any host the document named. Providers that serve everything from the
+issuer's host need nothing. Google and Microsoft Entra ID do not: set the variable before
+upgrading (values in [configuration.md](configuration.md#single-sign-on-openid-connect)), or SSO
+logins answer that the provider is unavailable and the log names the endpoint and its host.
+Existing sessions are kept while discovery fails (their refresh answers "try again later").
+
 ## Notable behaviour changes
 
 - **Persistent login throttle** (migration 0008). Failed master password logins are now counted

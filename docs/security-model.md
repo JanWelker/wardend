@@ -485,7 +485,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | `passkey login failed` | info | `ip` | An invalid passkey assertion. |
 | `token check failed` | info | `route`, `ip`, `reason`, `user` | A request carried a bearer token the server refused. `user` is present when the token was a valid one for an account. At most ten lines a minute; the next line after a flood has `suppressed`, the number left out. The `request` line of each is always written. |
 | `rate limit refused a request` | warn | `route`, `ip`, `req_id`, `user` | A request was answered 429 by a rate limit. `user` is present when the account is known. Throttled like `token check failed`. |
-| `refresh token reuse detected, device session revoked` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
+| `refresh token reuse detected, device session ended` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
 | `sso refresh refused, session ended` | info | `user`, `device`, `err` | The provider ended the session. |
 | `sso: account created`, `sso: identity linked to an existing account` | info | `user`, `ip` | First login with single sign-on. |
 | `user registered`, `user deleted` | info | `user`, `ip` for registration | Account created or removed. |

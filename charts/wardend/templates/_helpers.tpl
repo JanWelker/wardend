@@ -106,6 +106,9 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 {{- if .Values.sso.enabled -}}
 {{- $r = concat $r (list "WARDEND_SSO_ENABLED" "WARDEND_SSO_ONLY" "WARDEND_SSO_SIGNUPS_ALLOWED" "WARDEND_SSO_SIGNUPS_MATCH_EMAIL" "WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION" "WARDEND_SSO_AUTHORITY" "WARDEND_SSO_CLIENT_ID" "WARDEND_SSO_SCOPES" "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS" "WARDEND_SSO_PKCE" "WARDEND_SSO_AUDIENCE_TRUSTED" "WARDEND_SSO_MASTER_PASSWORD_POLICY" "WARDEND_SSO_AUTH_ONLY_NOT_SESSION" "WARDEND_SSO_CLIENT_CACHE_EXPIRATION" "WARDEND_SSO_ID_TOKEN_HMAC" "WARDEND_SSO_ENDPOINT_HOSTS") -}}
 {{- end -}}
+{{- range $i := include "wardend.serverKeyItems" . | fromJsonArray -}}
+{{- $r = append $r $i.env -}}
+{{- end -}}
 {{- range $k, $v := (include "wardend.secretVars" . | fromYaml) -}}
 {{- $r = append $r $v -}}
 {{- $r = append $r (printf "%s_FILE" $v) -}}
@@ -125,6 +128,34 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 {{- end -}}
 {{- $items = append $items (dict "env" (get $vars $k) "key" $key) -}}
 {{- end -}}
+{{- end -}}
+{{- toJson $items -}}
+{{- end -}}
+
+{{/*
+Signing and code key from serverKeys.existingSecret, as {env, key} pairs; empty
+without it. The server only reads these files (never creates or chmods them),
+so they go on their own read-only secret volume outside /data.
+*/}}
+{{- define "wardend.serverKeyItems" -}}
+{{- $k := .Values.serverKeys -}}
+{{- $items := list -}}
+{{- if $k.existingSecret -}}
+{{- if not (or $k.signingKey $k.codeKey) -}}
+{{- fail "serverKeys.existingSecret is set but serverKeys.signingKey and serverKeys.codeKey are both empty; name at least one key of the Secret" -}}
+{{- end -}}
+{{- $mp := trimSuffix "/" $k.mountPath -}}
+{{- if or (eq $mp "/data") (hasPrefix "/data/" $mp) -}}
+{{- fail "serverKeys.mountPath must be outside /data: the keys are kept off the data volume" -}}
+{{- end -}}
+{{- if or (eq $mp (trimSuffix "/" .Values.secrets.mountPath)) (eq $mp (include "wardend.databaseDir" .)) -}}
+{{- fail "serverKeys.mountPath must differ from secrets.mountPath and the database directory: each is a volume of its own" -}}
+{{- end -}}
+{{- if and $k.signingKey (eq $k.signingKey $k.codeKey) -}}
+{{- fail "serverKeys.signingKey and serverKeys.codeKey name the same key of the Secret; they are two different keys" -}}
+{{- end -}}
+{{- if $k.signingKey -}}{{- $items = append $items (dict "env" "WARDEND_RSA_KEY_FILE" "key" $k.signingKey) -}}{{- end -}}
+{{- if $k.codeKey -}}{{- $items = append $items (dict "env" "WARDEND_CODE_KEY_FILE" "key" $k.codeKey) -}}{{- end -}}
 {{- end -}}
 {{- toJson $items -}}
 {{- end -}}
@@ -215,6 +246,10 @@ ssoClientSecret: WARDEND_SSO_CLIENT_SECRET
 - name: {{ $i.env }}_FILE
   value: {{ printf "%s/%s" $.Values.secrets.mountPath $i.key | quote }}
 {{- end }}
+{{- range $i := include "wardend.serverKeyItems" . | fromJsonArray }}
+- name: {{ $i.env }}
+  value: {{ printf "%s/%s" (trimSuffix "/" $.Values.serverKeys.mountPath) $i.key | quote }}
+{{- end }}
 {{- include "wardend.databaseEnv" . }}
 {{- include "wardend.checkExtraEnv" . }}
 {{- with .Values.extraEnv }}
@@ -231,7 +266,12 @@ literal secret `value` would end up in the release history and the pod spec.
 {{- define "wardend.checkExtraEnv" -}}
 {{- $reserved := include "wardend.reservedVars" . | fromJsonArray -}}
 {{- $secretEnv := values (include "wardend.secretVars" . | fromYaml) -}}
+{{- $keyEnv := list -}}
+{{- range $i := include "wardend.serverKeyItems" . | fromJsonArray -}}{{- $keyEnv = append $keyEnv $i.env -}}{{- end -}}
 {{- range $e := .Values.extraEnv -}}
+{{- if has $e.name $keyEnv -}}
+{{- fail (printf "extraEnv %s is managed by the chart (serverKeys); remove it from extraEnv" $e.name) -}}
+{{- end -}}
 {{- if has $e.name $reserved -}}
 {{- if not (has $e.name $secretEnv) -}}
 {{- if not (hasSuffix "_FILE" $e.name) -}}
@@ -277,16 +317,18 @@ Combining them fails the render: a pod has one database.
 {{- end -}}
 
 {{/*
-The data directory holds the JWT signing key, the code key, attachments and Send
-files in every database mode. On an emptyDir a restart signs everyone out and
-loses the files while the database rows survive, so that is refused.
+The data directory holds attachments and Send files in every database mode, and
+the JWT signing key and the code key unless serverKeys mounts them from a Secret.
+On an emptyDir a restart loses the files while the database rows survive (and,
+without serverKeys, signs everyone out), so that is refused with PostgreSQL,
+serverKeys or not. With SQLite the vault itself is lost; NOTES warns instead.
 */}}
 {{- define "wardend.checkPersistence" -}}
 {{- $envNames := list -}}
 {{- range .Values.extraEnv -}}{{- $envNames = append $envNames .name -}}{{- end -}}
 {{- $urlSet := or .Values.secrets.keys.databaseUrl (has "WARDEND_DATABASE_URL" $envNames) (has "WARDEND_DATABASE_URL_FILE" $envNames) -}}
 {{- if and (or (include "wardend.pgMode" .) $urlSet) (not .Values.persistence.enabled) -}}
-{{- fail "persistence.enabled=false with PostgreSQL (postgres.external, postgres.cnpg, secrets.keys.databaseUrl or a WARDEND_DATABASE_URL in extraEnv): the data directory still holds the signing keys, attachments and Send files, which an emptyDir loses at every restart; enable persistence" -}}
+{{- fail "persistence.enabled=false with PostgreSQL (postgres.external, postgres.cnpg, secrets.keys.databaseUrl or a WARDEND_DATABASE_URL in extraEnv): the data directory still holds attachments and Send files (and the signing keys unless serverKeys is set), which an emptyDir loses at every restart; enable persistence" -}}
 {{- end -}}
 {{- end -}}
 

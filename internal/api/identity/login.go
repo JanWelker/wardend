@@ -108,23 +108,46 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	var account *model.User
+	if err == nil {
+		account = u
+	}
+	// A device that completed a login for the account before: exempt from
+	// the account-wide in-memory backstop, and counted on its own row of the
+	// persistent throttle.
+	knownDev := LookupKnownDevice(ctx, d, account, f.Get("device_identifier"))
+	known := knownDev != nil
 	// Charged before the password is checked and refunded once it is correct:
 	// a "blocked?" read first would let parallel guesses all pass it.
 	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
 	if !allowed {
 		return tooMany()
 	}
+	password := f.Get("password")
+	authRequestID, viaAuthRequest := f.Lookup("auth_request")
+	// Behind the in-memory limits, a master password check is counted in the
+	// database per address (see PasswordThrottle), whether or not the
+	// address has an account. A login with device is not: its access code
+	// belongs to a request the owner approved on a logged-in device, bound
+	// to the requesting IP and device, so it cannot be guessed, and it stays
+	// a way in for the owner while their address waits for a window.
+	var attempt *PasswordAttempt
+	if !viaAuthRequest {
+		var terr error
+		if attempt, terr = h.throttle.Begin(ctx, email, knownDev, tooMany()); terr != nil {
+			refund() // nothing was checked
+			return terr
+		}
+	}
 	fail := func(reason, msg string) error {
 		d.Log.Info("login failed", "reason", reason, "ip", ip.String())
 		return invalidGrant(msg)
 	}
-	password := f.Get("password")
-	authRequestID, viaAuthRequest := f.Lookup("auth_request")
 
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !u.HasMasterPassword() && !viaAuthRequest) {
 		// Spend the same time as a real check so timing does not reveal accounts.
 		crypto.DummyVerify(password, d.Config.PasswordIterations)
+		attempt.Failed(ctx, nil)
 		return fail("unknown user", msgBadCredentials)
 	}
 
@@ -140,9 +163,13 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 			return fail("auth request", msgBadCredentials)
 		}
 	} else if !accounts.CheckPassword(u, password) {
+		attempt.Failed(ctx, u)
 		return fail("password", msgBadCredentials)
 	}
 	refund()
+	if err := attempt.Succeeded(ctx); err != nil {
+		return err
+	}
 	if !u.Enabled {
 		return invalidGrant(msgDisabled)
 	}
@@ -262,16 +289,6 @@ func validDeviceID(s string) bool {
 		}
 	}
 	return true
-}
-
-// knownDevice reports whether id names an existing device of u. Such a login
-// is exempt from the per-account failure backstop (app.Limiters.LoginAttempt).
-func knownDevice(ctx context.Context, d *app.Deps, u *model.User, id string) bool {
-	if u == nil || !validDeviceID(id) {
-		return false
-	}
-	_, err := d.Store.GetDevice(ctx, id, u.ID)
-	return err == nil
 }
 
 // LookupDevice returns the device named by the form's
@@ -647,7 +664,11 @@ func (h *handler) userAPIKeyLogin(w http.ResponseWriter, r *http.Request, f http
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	known := err == nil && knownDevice(ctx, d, u, f.Get("device_identifier"))
+	var account *model.User
+	if err == nil {
+		account = u
+	}
+	known := LookupKnownDevice(ctx, d, account, f.Get("device_identifier")) != nil
 	refund, allowed := d.Limits.LoginAttempt(acctKey, ip, known)
 	if !allowed {
 		return tooMany()

@@ -62,6 +62,16 @@
         }
       }
     },
+    "serverKeys": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "mountPath": { "type": "string", "pattern": "^/.+" },
+        "signingKey": { "type": "string", "pattern": "^[-._a-zA-Z0-9]*$" },
+        "codeKey": { "type": "string", "pattern": "^[-._a-zA-Z0-9]*$" }
+      }
+    },
     "sso": {
       "type": "object",
       "additionalProperties": false,

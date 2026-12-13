@@ -54,6 +54,24 @@ secrets:
     # -- Key of `WARDEND_SSO_CLIENT_SECRET`; required when `sso.enabled`, unless the secret comes from `extraEnv`.
     ssoClientSecret: ""
 
+serverKeys:
+  # -- Name of an existing Secret holding the JWT signing key and the code key
+  # (the contents of `rsa_key.pem` and `code.key`, unchanged). Set: the keys
+  # are mounted read-only at `serverKeys.mountPath` and passed as
+  # `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE`; the server only reads
+  # them and refuses to start when one is missing or unusable. Empty: both
+  # keys are created on the data volume at the first start. The chart never
+  # creates this Secret. Moving an existing installation: chart README,
+  # "Signing and code keys".
+  existingSecret: ""
+  # -- Directory the keys are mounted at; outside `/data` and not the
+  # directory of `secrets.mountPath`.
+  mountPath: /run/secrets/wardend-keys
+  # -- Key of the signing key in the Secret; empty leaves the signing key on the data volume.
+  signingKey: rsa_key.pem
+  # -- Key of the code key in the Secret; empty leaves the code key on the data volume.
+  codeKey: code.key
+
 sso:
   # -- Enable single sign-on with an OpenID Connect provider (`WARDEND_SSO_*`).
   # The variables below are rendered only when this is `true`, and only when
@@ -136,7 +154,8 @@ persistence:
   # -- Keep `/data` on a PersistentVolumeClaim. With `false` it is an
   # `emptyDir` and the vault is lost when the pod restarts: SQLite tests only;
   # the render fails together with any PostgreSQL setup (`postgres.external`,
-  # `postgres.cnpg`, `secrets.keys.databaseUrl`).
+  # `postgres.cnpg`, `secrets.keys.databaseUrl`), because attachments and Send
+  # files would be lost, `serverKeys` or not.
   enabled: true
   # -- Use this existing PersistentVolumeClaim; the chart then creates none.
   existingClaim: ""
@@ -149,7 +168,7 @@ persistence:
   size: 5Gi
   # -- Keep the created claim when the release is uninstalled
   # (`helm.sh/resource-policy: keep`). It holds the SQLite vault, or with
-  # PostgreSQL the signing keys and attachments. A reinstall under another
+  # PostgreSQL the attachments, and the signing keys unless `serverKeys` is set. A reinstall under another
   # name does not find it: point `existingClaim` at it. Set `false` for
   # throwaway installs.
   keep: true

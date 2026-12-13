@@ -85,3 +85,12 @@ issuer's host need nothing. Google and Microsoft Entra ID do not: set the variab
 upgrading (values in [configuration.md](configuration.md#single-sign-on-openid-connect)), or SSO
 logins answer that the provider is unavailable and the log names the endpoint and its host.
 Existing sessions are kept while discovery fails (their refresh answers "try again later").
+
+## Notable behaviour changes
+
+- **Persistent login throttle** (migration 0008). Failed master password logins are now counted
+  in the database per address: after 5 failures in a row, password logins for that address wait
+  for a window of 1 minute, doubling up to 1 hour, and the owner gets one mail. During a window the
+  correct password is refused too (429 with `Retry-After`). Users who mistype often may notice;
+  devices that logged in before have their own count and are not held by a window someone else causes on the address; sessions, login with device and passkey login are not affected. Tune or loosen it with
+  `WARDEND_LOGIN_LOCKOUT_*` ([configuration.md](configuration.md#security-limits-and-proxies)).

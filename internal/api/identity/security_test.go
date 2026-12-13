@@ -22,6 +22,12 @@ func behindProxy(c *config.Config) {
 	c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
 }
 
+// memoryLimitsOnly raises the persistent per-address threshold to its
+// maximum, for tests of the in-memory limiters in front of it.
+func memoryLimitsOnly(c *config.Config) {
+	c.Lookup = config.MapLookup(map[string]string{"WARDEND_LOGIN_LOCKOUT_THRESHOLD": "100"})
+}
+
 // otherDevice is the same account on a device the server has never seen.
 func otherDevice(c *testutil.Client) *testutil.Client {
 	d := *c
@@ -45,7 +51,7 @@ func failLogins(attacker *testutil.Client, ip string, n int) {
 // correct login from anywhere. Failures are now charged per (account, IP):
 // the attacker blocks only themselves.
 func TestLoginFailuresDoNotLockOutOwner(t *testing.T) {
-	srv := testutil.NewServer(t, behindProxy, func(c *config.Config) {
+	srv := testutil.NewServer(t, behindProxy, memoryLimitsOnly, func(c *config.Config) {
 		c.LoginRateLimit = config.RateLimit{PerMinute: 10, Burst: 10} // production default
 	})
 	victim := srv.NewUser("victim@example.com")
@@ -361,7 +367,7 @@ func TestRefreshChainLifetime(t *testing.T) {
 // The per-account backstop still caps a widely distributed guess, but a
 // device the account already knows is exempt from it.
 func TestLoginAccountBackstop(t *testing.T) {
-	srv := testutil.NewServer(t, behindProxy, func(c *config.Config) {
+	srv := testutil.NewServer(t, behindProxy, memoryLimitsOnly, func(c *config.Config) {
 		c.LoginRateLimit = config.RateLimit{PerMinute: 10, Burst: 10}
 		c.LoginAccountRateLimit = config.RateLimit{PerMinute: 5, Burst: 5}
 	})

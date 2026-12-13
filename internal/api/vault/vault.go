@@ -231,6 +231,29 @@ func (h *handler) loadCipher(ctx context.Context, s *store.Store, ua *userAccess
 	return c, cols, acc, nil
 }
 
+// accessTx runs fn in a write transaction after loading the caller's access
+// (memberships, roles, collection grants, groups) inside it into *ua, so
+// that what fn decides on is what is committed under the writer lock: a
+// membership removal or demotion that committed after the request started,
+// and before the write, cannot be missed. Every vault write that decides on
+// organization access goes through it. On PostgreSQL the transaction holds
+// the advisory writer lock from its BEGIN (READ COMMITTED), so no membership
+// change can commit until it ends; no row lock is needed (CLAUDE.md, Writer
+// lock). *ua stays set after the commit for building the response.
+func (h *handler) accessTx(ctx context.Context, userID string, ua **userAccess, fn func(tx *store.Store) error) error {
+	if f := beforeAccessTx.Load(); f != nil {
+		(*f)(userID)
+	}
+	return h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		a, err := loadUserAccess(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		*ua = a
+		return fn(tx)
+	})
+}
+
 func (h *handler) userAccess(ctx context.Context, userID string) (*userAccess, error) {
 	ua, err := loadUserAccess(ctx, h.d.Store, userID)
 	if err != nil {
@@ -415,6 +438,10 @@ var (
 	// beforeTrashPurge runs in the trash purge job between listing a
 	// cipher and deleting it.
 	beforeTrashPurge atomic.Pointer[func(cipherID string)]
+	// beforeAccessTx runs when a write that decides on organization access
+	// is about to start its transaction, to change a membership "while the
+	// request is under way".
+	beforeAccessTx atomic.Pointer[func(userID string)]
 	// afterUploadTx replaces the result of the legacy upload transaction,
 	// to report a failure for a transaction that committed (a commit whose
 	// outcome is unknown).

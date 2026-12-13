@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/testutil"
 	"github.com/JanWelker/wardend/internal/testutil/fakeoidc"
 )
@@ -256,6 +257,41 @@ func TestCodeRedemption(t *testing.T) {
 			t.Fatalf("replay: %d %v", st, out)
 		}
 	})
+	// A second presentation of a redeemed code with its verifier ends the
+	// session the first one opened, on that device only; one without the
+	// verifier ends nothing.
+	t.Run("replayed code ends the session it opened", func(t *testing.T) {
+		laptop := *alice
+		laptop.DeviceID, laptop.ExtraHeaders = crypto.NewUUID(), http.Header{}
+		laptop.MustSSOLogin()
+		l := alice.SSOAuthorize("web")
+		if st, _ := alice.SSOToken(alice.SSOTokenForm(l)); st != http.StatusOK {
+			t.Fatal(st)
+		}
+		f := bob.SSOTokenForm(l)
+		f.Set("code_verifier", strings.Repeat("a", 43))
+		if st, _ := bob.SSOToken(f); st != http.StatusBadRequest {
+			t.Fatalf("replay without the verifier: %d", st)
+		}
+		if st := alice.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+			t.Fatalf("a replay without the verifier ended the session: %d", st)
+		}
+		second := *alice
+		second.DeviceID, second.ExtraHeaders = crypto.NewUUID(), http.Header{}
+		if st, out := second.SSOToken(second.SSOTokenForm(l)); st != http.StatusBadRequest || out["error"] != "invalid_grant" {
+			t.Fatalf("replay: %d %v", st, out)
+		}
+		if st := alice.GetJSON("/api/accounts/profile", nil); st != http.StatusUnauthorized {
+			t.Fatalf("access token of the first redemption still works: %d", st)
+		}
+		if st, _ := alice.Refresh(); st != http.StatusBadRequest {
+			t.Fatalf("refresh token of the first redemption still works: %d", st)
+		}
+		if st := laptop.GetJSON("/api/accounts/profile", nil); st != http.StatusOK {
+			t.Fatalf("another device was logged out: %d", st)
+		}
+		alice.MustSSOLogin()
+	})
 	t.Run("intercepted code without the verifier", func(t *testing.T) {
 		l := alice.SSOAuthorize("desktop")
 		f := bob.SSOTokenForm(l)
@@ -389,6 +425,44 @@ func TestProviderErrors(t *testing.T) {
 		s := newSSO(t)
 		s.Provider.SetUser(user("sub-1", "alice@example.com"))
 		s.Provider.SetISSParameter(true, false)
+		s.NewClient("alice@example.com").MustSSOLogin()
+	})
+	// The provider's endpoints must be on the issuer's host and port unless
+	// the operator listed their host: localhost and 127.0.0.1 are the same
+	// server here, but different hosts to the check.
+	otherHost := func(s *testutil.SSO) (base, hostPort string) {
+		u, _ := url.Parse(s.Provider.Issuer())
+		hostPort = "localhost:" + u.Port()
+		u.Host = hostPort
+		return u.String(), hostPort
+	}
+	t.Run("endpoints on another host", func(t *testing.T) {
+		s := newSSO(t)
+		base, _ := otherHost(s)
+		s.Provider.SetEndpointBase(base)
+		l := s.NewClient("a@example.com").SSOAuthorize("web")
+		if l.Final.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("status %d", l.Final.StatusCode)
+		}
+	})
+	t.Run("endpoints on another port", func(t *testing.T) {
+		s := newSSO(t)
+		u, _ := url.Parse(s.Provider.Issuer())
+		u.Host = u.Hostname() + ":1"
+		s.Provider.SetEndpointBase(u.String())
+		l := s.NewClient("a@example.com").SSOAuthorize("web")
+		if l.Final.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("status %d", l.Final.StatusCode)
+		}
+	})
+	t.Run("endpoints on a listed host", func(t *testing.T) {
+		s := newSSO(t)
+		base, hostPort := otherHost(s)
+		// The provider's port is known only now; the module reads the
+		// setting at the first discovery.
+		s.Config.SSO.EndpointHosts = []string{"login.example.com:443", hostPort}
+		s.Provider.SetEndpointBase(base)
+		s.Provider.SetUser(user("sub-1", "alice@example.com"))
 		s.NewClient("alice@example.com").MustSSOLogin()
 	})
 	t.Run("discovery announces another issuer", func(t *testing.T) {

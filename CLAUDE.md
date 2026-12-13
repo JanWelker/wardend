@@ -98,8 +98,8 @@ the `authorization_code` grant, set-password, the provider session at refresh). 
 `AccountKeys`, `PublicKeys`, `DeleteUser`, `CheckPassword`, `CheckPasswordLimited` (use on
 authenticated endpoints: per-user and global hashing caps; routes without an access token take
 `d.Limits.UnauthHashSlot` or the `UnauthHashing` middleware before hashing), `CheckSecret` (password or
-protected-action OTP), `SaveWithNewStamp`; `identity` exports `CompleteLogin`, `LookupDevice` and
-`CheckClientVersion`; `vault` exports `AttachmentJSON`, `DownloadURL`, `ReadOnlyCipherJSON`; `orgs` exports
+protected-action OTP), `SaveWithNewStamp`; `identity` exports `CompleteLogin`, `LookupDevice`,
+`CheckClientVersion` and `EndDeviceSession` (ends one device's tokens when they may be in other hands); `vault` exports `AttachmentJSON`, `DownloadURL`, `ReadOnlyCipherJSON`; `orgs` exports
 `DeleteOrganization` (the one org-delete cascade, also used by admin). Cipher and collection
 access rules live in one place, `internal/store/cipher_access.go` (`LoadUserAccess`,
 `MemberAccess`); vault, orgs and events use it. Other modules import these read-only.
@@ -123,6 +123,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   (os.Root) with server-generated or validated UUID names.
 - Outbound HTTP to user-supplied hosts (icons) goes through the SSRF-safe client that rejects
   private, loopback, link-local and metadata addresses at dial time, after DNS resolution.
+  Every other outbound client (fixed or operator-configured hosts) sets
+  `CheckRedirect: httpx.RefuseRedirects`.
 - Errors returned to clients are generic; details go to the log. Never log tokens, password
   hashes, keys, request bodies, or request-supplied vault metadata (icon domains, Send ids, e-mail
   addresses) at info or above: log the route pattern (`httpx.RouteOf`), `httpx.LogErr` for errors.
@@ -140,6 +142,8 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   Policies apply from Accepted on, so any new join path (SSO) must run the same checks.
 - Writes of a user's own vault data (ciphers, folders, Sends) call `Store.RequireStamp` inside
   their transaction, so a write from before a key rotation answers 401.
+- Vault writes that decide on organization access load the caller's access inside their
+  transaction (`accessTx` in the vault module), not before it.
 - Encrypted values are validated on every write with `crypto.ValidEncString` (`accounts.ValidEncString`
   adds a length limit); reads are not. Tests send valid ones (`testutil.EncSym`, `EncRSA`), never
   placeholders like `"2.abc"`. Assigning ciphers to collections goes through `MemberAccess.MayAssignInto`.

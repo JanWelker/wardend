@@ -62,14 +62,11 @@ func (h *handler) deleteOne(ctx context.Context, tx *store.Store, ua *userAccess
 func (h *handler) deleteCipher(sc scope, soft bool) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx := r.Context()
-		ua, err := h.userAccess(ctx, auth.User(ctx).ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var c *model.Cipher
 		var users []string
 		var rm *app.Removal
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, auth.User(ctx).ID, &ua, func(tx *store.Store) error {
 			var err error
 			if c, users, err = h.deleteOne(ctx, tx, ua, r.PathValue("id"), sc, soft); err != nil || soft {
 				return err
@@ -102,13 +99,10 @@ func (h *handler) deleteMany(sc scope, soft bool) httpx.HandlerFunc {
 		}
 		ctx := r.Context()
 		u := auth.User(ctx)
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var deleted []*model.Cipher
 		var rm *app.Removal
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err = h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			var gone []string
 			for _, id := range ids {
 				c, _, err := h.deleteOne(ctx, tx, ua, id, sc, soft)
@@ -164,13 +158,10 @@ func (h *handler) restoreOne(ctx context.Context, tx *store.Store, ua *userAcces
 func (h *handler) restoreCipher(sc scope) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx := r.Context()
-		ua, err := h.userAccess(ctx, auth.User(ctx).ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var c *model.Cipher
 		var users []string
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, auth.User(ctx).ID, &ua, func(tx *store.Store) error {
 			var err error
 			c, users, err = h.restoreOne(ctx, tx, ua, r.PathValue("id"), sc)
 			return err
@@ -192,12 +183,9 @@ func (h *handler) restoreMany(sc scope) httpx.HandlerFunc {
 		}
 		ctx := r.Context()
 		u := auth.User(ctx)
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var restored []*model.Cipher
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err = h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			for _, id := range ids {
 				c, _, err := h.restoreOne(ctx, tx, ua, id, sc)
 				if err != nil {
@@ -252,12 +240,9 @@ func (h *handler) moveCiphers(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	u := auth.User(ctx)
-	ua, err := h.userAccess(ctx, u.ID)
-	if err != nil {
-		return err
-	}
+	var ua *userAccess
 	var moved []*model.Cipher
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 		if folder != "" {
 			if _, err := tx.GetFolder(ctx, folder, u.ID); err != nil {
 				return httpx.BadRequest("Invalid folder")
@@ -317,12 +302,9 @@ func (h *handler) archiveCipher(archive bool) httpx.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		ctx := r.Context()
 		u := auth.User(ctx)
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var c *model.Cipher
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err := h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			var err error
 			c, err = h.archiveOne(ctx, tx, ua, r.PathValue("id"), archive)
 			return err
@@ -343,12 +325,9 @@ func (h *handler) archiveMany(archive bool) httpx.HandlerFunc {
 		}
 		ctx := r.Context()
 		u := auth.User(ctx)
-		ua, err := h.userAccess(ctx, u.ID)
-		if err != nil {
-			return err
-		}
+		var ua *userAccess
 		var done []*model.Cipher
-		err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		err = h.accessTx(ctx, u.ID, &ua, func(tx *store.Store) error {
 			for _, id := range ids {
 				c, err := h.archiveOne(ctx, tx, ua, id, archive)
 				if err != nil {
@@ -433,16 +412,17 @@ func (h *handler) purge(w http.ResponseWriter, r *http.Request) error {
 // Cipher_DeleteByOrganizationId). Owners only.
 func (h *handler) purgeOrg(w http.ResponseWriter, r *http.Request, u *model.User, orgID string) error {
 	ctx := r.Context()
-	m, err := h.d.Store.GetMembershipByUser(ctx, u.ID, orgID)
-	if err != nil || !store.Confirmed(m) || m.Type != model.MembershipOwner {
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return httpx.Internal(err)
-		}
-		return httpx.NotFound("You don't have permission to purge the organization vault")
-	}
 	var members []string
 	var rm *app.Removal
-	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+	err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		// Decided on the membership as committed under the writer lock.
+		m, err := tx.GetMembershipByUser(ctx, u.ID, orgID)
+		if err != nil || !store.Confirmed(m) || m.Type != model.MembershipOwner {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			return httpx.NotFound("You don't have permission to purge the organization vault")
+		}
 		var ids []string
 		cs, err := tx.ListOrgCiphers(ctx, orgID)
 		if err != nil {

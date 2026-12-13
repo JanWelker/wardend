@@ -106,3 +106,13 @@ tests:
       sso.mode: strict
     asserts:
       - failedTemplate: {}
+  - it: renders the endpoint hosts as one list
+    set:
+      sso.enabled: true
+      sso.authority: https://accounts.google.com
+      sso.clientId: wardend
+      sso.endpointHosts: [oauth2.googleapis.com, www.googleapis.com]
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ENDPOINT_HOSTS, value: "oauth2.googleapis.com,www.googleapis.com"}

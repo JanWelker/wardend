@@ -26,6 +26,9 @@ func TestUnreadVars(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("WARDEND_ADMIN_TOKEN_FILE", secret)
+	// The key file settings are paths, read at load (server.New opens them).
+	t.Setenv("WARDEND_RSA_KEY_FILE", "/run/secrets/wardend-keys/rsa_key.pem")
+	t.Setenv("WARDEND_CODE_KEY_FILE", "/run/secrets/wardend-keys/code.key")
 	c, err := Load(nil)
 	if err != nil {
 		t.Fatal(err)

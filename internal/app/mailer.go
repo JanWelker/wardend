@@ -28,6 +28,10 @@ type Mailer interface {
 	// login-with-device request approved by another device (approverType -1
 	// when the approving device is unknown).
 	SendAuthRequestLogin(ctx context.Context, to, ip string, at time.Time, deviceName string, deviceType int, approverName string, approverType int) error
+	// SendLoginLockout tells the user that repeated wrong master passwords
+	// paused password logins of the account until until: on every new
+	// device (deviceName empty, deviceType -1), or on the named device only.
+	SendLoginLockout(ctx context.Context, to, ip string, at, until time.Time, deviceName string, deviceType int) error
 
 	// Two-factor
 	SendTwoFactorEmail(ctx context.Context, to, token string) error
@@ -210,6 +214,9 @@ func (m *RecordingMailer) SendNewDeviceLoggedIn(_ context.Context, to, ip string
 func (m *RecordingMailer) SendAuthRequestLogin(_ context.Context, to, ip string, at time.Time, name string, typ int, approver string, approverType int) error {
 	return m.rec("AuthRequestLogin", to, "ip", ip, "at", at, "deviceName", name, "deviceType", typ,
 		"approverName", approver, "approverType", approverType)
+}
+func (m *RecordingMailer) SendLoginLockout(_ context.Context, to, ip string, at, until time.Time, name string, typ int) error {
+	return m.rec("LoginLockout", to, "ip", ip, "at", at, "until", until, "deviceName", name, "deviceType", typ)
 }
 func (m *RecordingMailer) SendTwoFactorEmail(_ context.Context, to, token string) error {
 	return m.rec("TwoFactorEmail", to, "token", token)

@@ -459,3 +459,23 @@ func TestTrustedProxiesTooBroad(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The key file settings are paths, kept as given (the server reads the
+// files); each may be set alone, and one file for both keys is refused.
+func TestKeyFileSettings(t *testing.T) {
+	c, err := Load(env("WARDEND_RSA_KEY_FILE", "/run/secrets/keys/rsa_key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RSAKeyFile != "/run/secrets/keys/rsa_key.pem" || c.CodeKeyFile != "" {
+		t.Errorf("got %q %q", c.RSAKeyFile, c.CodeKeyFile)
+	}
+	c, err = Load(env())
+	if err != nil || c.RSAKeyFile != "" || c.CodeKeyFile != "" {
+		t.Errorf("default: %q %q %v", c.RSAKeyFile, c.CodeKeyFile, err)
+	}
+	_, err = Load(env("WARDEND_RSA_KEY_FILE", "/k/x", "WARDEND_CODE_KEY_FILE", "/k/../k/x"))
+	if err == nil || !strings.Contains(err.Error(), "name the same file") {
+		t.Errorf("same file: %v", err)
+	}
+}

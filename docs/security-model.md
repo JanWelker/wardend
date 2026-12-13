@@ -81,7 +81,12 @@ Copy of `db.sqlite3` or the PostgreSQL database, with no key files:
 ## If someone reads the data directory or a backup
 
 With SQLite the data directory holds the database next to `rsa_key.pem` and `code.key`, and a
-backup holds all of them. With PostgreSQL the same follows from a copy of the data directory
+backup holds all of them. With the keys in a secret (`WARDEND_RSA_KEY_FILE`,
+`WARDEND_CODE_KEY_FILE`, the chart's `serverKeys`) the data directory holds no key: a copy of
+it, a volume snapshot or a file backup is then as good as a copy of the database (previous
+section), and whoever reads the secret (or its backup) together with the database is in the
+position described here. Keys moved out of an older installation are still in the backups made
+before the move. With PostgreSQL the same follows from a copy of the data directory
 together with one of the database. Besides everything in the previous section, whoever has the
 key and the database can, for as long as that key is in use, create access tokens and mailed
 links (account deletion links included) for every account, and with them open sessions that do
@@ -90,11 +95,14 @@ read.
 
 What to do:
 
-1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it. It creates new keys, sees
+1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it (with the keys in a
+   secret: put a new pair into the secret, made as
+   [configuration.md](configuration.md#signing-and-code-keys) shows, and restart; the server
+   never makes keys for a secret). It creates new keys, sees
    that they differ from the ones the database recorded, and signs every user out in one
    transaction: a new security stamp for everyone, and every refresh token, login-with-device
    request (pending or approved) and remembered two-step login device revoked. The log has one
-   warning, `new key in the data directory: every user was signed out`. Everything signed with
+   warning, `new server key: every user was signed out`. Everything signed with
    the old key stops working too: access tokens, invitation, verification and account deletion
    links, download links and the admin session. Pending mailed codes stop working, and SSO users
    log in again through the provider. If the process stops before that transaction, the next
@@ -186,7 +194,7 @@ and keep that machine's access small.
 
 | Asset | Why | If it leaks |
 | --- | --- | --- |
-| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes, provider tokens and two-step login secrets. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
+| The data directory, especially `rsa_key.pem` and `code.key`, or the secret that holds them (`WARDEND_RSA_KEY_FILE`, `WARDEND_CODE_KEY_FILE`) | They sign sessions and protect codes, provider tokens and two-step login secrets. Anyone who can read `rsa_key.pem` can create access tokens for every account. Keeping them in a secret limits who can read them to who can read the secret, instead of everyone with access to the volume, its snapshots and file backups. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
 | Backups | A backup contains the database and the keys. | Same as the data directory: [next section](#if-someone-reads-the-data-directory-or-a-backup). Encrypt backups. |
 | The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user or of every user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |
@@ -344,10 +352,50 @@ Beyond the settings:
   `WARDEND_SSO_ONLY`; accounts that must stay at AAL2 must not use one.
 - A client's vault timeout (locking the vault) happens in the client. The server never sees it and
   it does not count as reauthentication.
-- Guesses against the master password are limited by in-memory rate limits per address and per
-  account, which a restart clears. Guesses against a second factor have a stored lockout
+- Guesses against the master password are limited by in-memory rate limits first and then by a
+  stored count per login address ([Guessing master passwords online](#guessing-master-passwords-online)),
+  which a restart does not clear. Guesses against a second factor have a stored lockout
   ([configuration.md](configuration.md#two-factor-authentication)).
 - AAL3 is not claimed for any path.
+
+## Guessing master passwords online
+
+Master password checks before login (the password grant, the two-step recovery form and the
+e-mail code request) are limited twice. In-memory token buckets per IP, per (address, IP) and per
+address come first; they are cheap, but start empty after a restart and are per instance. Behind
+them every check is counted in the database per login address: `WARDEND_LOGIN_LOCKOUT_THRESHOLD`
+(default 5) failures in a row start a waiting window that doubles per further window up to
+`WARDEND_LOGIN_LOCKOUT_MAX` (default 1m to 1h). With the defaults, an address gets at most 35
+guesses before the windows reach an hour, and 5 an hour after that, from however many IP
+addresses the guesses come ([configuration.md](configuration.md#security-limits-and-proxies)).
+
+- **The correct password is refused during a window**, with the same 429 and `Retry-After` as a
+  wrong one. Otherwise the answer would tell a guesser that the guess was right, and the window
+  would not slow guessing down at all.
+- **Devices that logged in before keep working.** A request from a device that has completed a
+  login for the account before is counted on its own row, with the same limits, and the address's
+  window does not apply to it. An outsider who knows only the address cannot name such a device
+  (device identifiers are random and only the account's clients know them), so they can keep the
+  address in windows but not the owner's existing devices. Someone who holds a device identifier
+  of the account gets that device's budget, not an unlimited one; wrong passwords from a known
+  device open a window for that device only. A removed device loses this.
+- **Nobody can lock an account for good.** There is no permanent lock. During an address window a
+  new device cannot log in with the password, even the right one. The owner can wait for the
+  window to end, log in on a device that has logged in before, use a passkey, or use login with
+  device from a logged-in device. Sessions that exist keep working (refresh tokens are not
+  counted). The owner is mailed when the first window since the last correct password starts,
+  for the address or for one of their devices. A correct password on a known device resets that
+  device's count only, so an outsider's count on the address is not reset by the owner's logins. This is a deliberate trade-off
+  against NIST SP 800-63B-4 section 3.2.2, which asks for at most 100 consecutive failures
+  before the authenticator is disabled: wardend never disables the password, but the waiting
+  windows hold a guesser to a few attempts an hour long before 100.
+- **Addresses without an account look the same.** The count is keyed by a keyed hash (with
+  `code.key`) of the normalised address, not by account, so an unknown address is counted,
+  refused, answered and timed like a known one; the dummy password hashing for unknown addresses
+  stays. Only the owner of a real account gets the mail, sent so that the request takes the same
+  time either way.
+- **Two-step login has its own lockout.** A correct password ends the password count; wrong
+  second factors after it count only towards `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD`.
 
 ## Cryptographic inventory
 
@@ -356,19 +404,20 @@ code. The vault's own encryption (AES-256 and the key derivation of the master k
 clients and is not listed; the server only checks the form of what it stores. All random values come
 from `crypto/rand`. All secret comparisons are constant time.
 
-Keys of the server, both in the data directory with mode `0600`, both outside the database:
+Keys of the server, both in the data directory with mode `0600` or in files outside it (`WARDEND_RSA_KEY_FILE`, `WARDEND_CODE_KEY_FILE`; the server then only reads them), both outside the database:
 
 | Key | Use | Algorithm and size | Lifecycle |
 | --- | --- | --- | --- |
-| `rsa_key.pem` | Signs every token of the table below | RSA 2048 bits, RS256 (RSASSA-PKCS1-v1_5 with SHA-256); a smaller key is refused at start. | Created at the first start. No scheduled rotation: replaced by deleting the file, which ends every session ([above](#if-someone-reads-the-data-directory-or-a-backup)). |
+| `rsa_key.pem` | Signs every token of the table below | RSA 2048 bits, RS256 (RSASSA-PKCS1-v1_5 with SHA-256); a smaller key is refused at start. | Created at the first start (not for a file named by `WARDEND_RSA_KEY_FILE`: it must exist). No scheduled rotation: replaced by deleting the file or pointing the setting at another one, which ends every session ([above](#if-someone-reads-the-data-directory-or-a-backup)). |
 | a key derived from `rsa_key.pem` | Picks which KDF settings the server answers for an unknown e-mail address, so that the answer does not tell whether an account exists | HMAC-SHA256 with the private exponent as the key, one fixed label | Changes with the key. |
-| `code.key` | Everything below that is keyed with it | 32 random bytes, hex in the file. One key per purpose is derived with HKDF-SHA256. | Created at the first start. No scheduled rotation: replacing it ends every session, voids pending codes and makes sealed provider tokens unreadable (users log in through the provider again). |
+| `code.key` | Everything below that is keyed with it | 32 random bytes, hex in the file. One key per purpose is derived with HKDF-SHA256. | Created at the first start (not for a file named by `WARDEND_CODE_KEY_FILE`: it must exist). No scheduled rotation: replacing it ends every session, voids pending codes and makes sealed provider tokens unreadable (users log in through the provider again). |
 
 Values keyed with `code.key`:
 
 | Value | Algorithm | Notes |
 | --- | --- | --- |
 | E-mailed and typed codes: e-mail two-step codes, protected-action codes, Send e-mail codes, e-mail change codes, the access code of a login-with-device request | HMAC-SHA256, the stored value is the hex of the result | Digits from the random generator: 6 by default, 6 to 20 for e-mail two-step codes. E-mail two-step codes last 10 minutes by default and Send codes 5 minutes. A code is void after a few wrong guesses. |
+| Login throttle row key: the normalised login address, or an account and device | HMAC-SHA256 | The database holds this hash, never the address ([Guessing master passwords online](#guessing-master-passwords-online)). |
 | Next refresh token | HMAC-SHA256 of the previous token | Makes concurrent refreshes with one token give one successor. |
 | Identity provider tokens (access and refresh token of the provider) | AES-256-GCM, random 96-bit nonce, bound to its database row | Stored only for single sign-on. ID tokens are not stored. |
 | The pending single sign-on login in the browser cookie | AES-256-GCM | Valid for 10 minutes. |
@@ -429,6 +478,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | --- | --- | --- | --- |
 | `user logged in` | info | `user`, `method`, `ip` | A login finished. `method` is `password` (also login with device), `webauthn` (passkey), `userapikey` or `sso`. Organization API key logins are not logged apart from the request line. |
 | `login failed` | info | `reason`, `ip`, `user` | A password or login-with-device login failed. `reason` is `password`, `auth request` or `unknown user`. `user` is the id of the account the address belongs to and is left out when there is none, so the line for an unknown address has no `user` (the answer to the client is the same either way). |
+| `password logins paused after repeated failures` | warn | `until`, `window`, `known_device`, `ip` | A waiting window of the password throttle started. It has no `user`: the address is not logged. |
 | `2fa login failed` | info | `user`, `provider`, `ip` | A wrong second factor. `provider` is the number of the type (0 authenticator, 1 e-mail, 2 Duo, 3 YubiKey, 7 WebAuthn, 8 recovery code). |
 | `two-step login locked after repeated failures` | warn | `user`, `until`, `ip` | The lockout started; the owner gets a mail. |
 | `api key login failed` | info | `user`, `ip` | A wrong personal API key for a known account. |
@@ -441,7 +491,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | `user registered`, `user deleted` | info | `user`, `ip` for registration | Account created or removed. |
 | `admin login`, `admin login failed` | info, warn | `ip` | Admin panel login. |
 | `admin action` | info | `action`, `target`, `ip` | A change in the admin panel. `target` is the id of the user or organization it applied to. |
-| `new key in the data directory: every user was signed out ...` | warn | `keys`, `users` | A signing or code key was replaced at start. |
+| `new server key: every user was signed out ...` | warn | `keys`, `users`, `signing_key`, `code_key` | A signing or code key was replaced at start, whether it lives in the data directory or in a file named by `WARDEND_RSA_KEY_FILE` / `WARDEND_CODE_KEY_FILE`. `signing_key` and `code_key` say where each came from. |
 | `request` | info | `method`, `route`, `status`, `bytes`, `duration_ms`, `ip`, `req_id` | One line per request. `route` is the pattern, not the path. |
 | `request error` | info to error | `status`, `method`, `route`, `msg`, `req_id`, `ip`, `err` | An error answer. The client sees `req_id` in the `X-Request-Id` header, so a user can quote it. |
 
@@ -462,7 +512,8 @@ address, and shown to organization admins ([above](#what-the-server-stores)).
 - Weak master passwords, phishing, malware on the devices of users.
 - Denial of service by someone with enough bandwidth. There are rate limits and size limits
   ([configuration.md](configuration.md)), but no promise.
-- More than one server instance (rate limits and WebSocket state live in memory).
+- More than one server instance (rate limits and WebSocket state live in memory; the persistent
+  login throttle and the two-step login lockout are in the database and shared).
 - Deployments without TLS in front, or with a deliberately weakened configuration.
 
 ## Hardening that is built in

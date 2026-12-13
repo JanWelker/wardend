@@ -42,7 +42,7 @@ Implemented:
   bitwarden.com/host). Privacy: device push tokens, user ids and event metadata are sent to
   Bitwarden's relay; vault data is not. See `docs/configuration.md`.
 - Site icons: fetched by the server, or redirected to an external service.
-- Outbound mail over SMTP (STARTTLS, implicit TLS or plain for local relays).
+- Outbound mail over SMTP (STARTTLS, implicit TLS or plain for local relays), including a notice to the account when a security setting changes.
 - Rate limits on login, unauthenticated endpoints, admin login and two-factor.
 
 Not implemented:

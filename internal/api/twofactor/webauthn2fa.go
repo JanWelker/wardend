@@ -274,6 +274,7 @@ func (h *handler) activateWebAuthn(w http.ResponseWriter, r *http.Request) error
 		return httpx.Internal(err)
 	}
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, webAuthnBody(true, next, "twoFactorWebAuthnUpdate"))
 }
 
@@ -336,7 +337,7 @@ func (h *handler) removeWebAuthn(r *http.Request, tok string, drop func(waRegist
 	} else if err := h.saveRegistrations(ctx, h.d.Store, u.ID, keep); err != nil {
 		return nil, httpx.Internal(err)
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, true); err != nil {
 		return nil, err
 	}
 	return keep, nil

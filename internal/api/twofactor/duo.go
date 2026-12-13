@@ -577,6 +577,7 @@ func (h *handler) activateDuo(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal(err)
 	}
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, h.duoViewOf(tf).body("twoFactorDuoUpdate"))
 }
 
@@ -607,7 +608,7 @@ func (h *handler) deleteDuo(w http.ResponseWriter, r *http.Request) error {
 	if deleted {
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, deleted); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)

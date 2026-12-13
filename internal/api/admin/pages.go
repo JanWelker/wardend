@@ -290,6 +290,10 @@ func (h *handler) remove2FA(w http.ResponseWriter, r *http.Request, s *session) 
 		return httpx.Internal(err)
 	}
 	h.audit(r, "remove_2fa", u.ID)
+	if n > 0 {
+		// No IP address or device: the request is the operator's, not the user's.
+		h.d.NotifySecurityNotice(r.Context(), u.Email, app.SecurityNotice{Event: app.SecurityTwoFactorAdmin, At: h.d.Now(), DeviceType: -1})
+	}
 	return h.result(w, s, http.StatusOK, "Two-step login removed",
 		fmt.Sprintf("Removed %d provider(s) and the recovery code of %s.", n, u.Email), usersBack)
 }

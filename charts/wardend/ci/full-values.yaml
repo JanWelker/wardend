@@ -17,6 +17,8 @@ secrets:
     duoSecretKey: duo-skey
     yubicoSecretKey: yubico-secret-key
     databaseUrl: database-url
+serverKeys:
+  existingSecret: wardend-keys
 extraEnv:
   - name: TZ
     value: UTC

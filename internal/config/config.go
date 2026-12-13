@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -58,6 +59,14 @@ type Config struct {
 
 	DataDir    string
 	ListenAddr string
+
+	// RSAKeyFile and CodeKeyFile name the signing key and the code key
+	// outside the data directory (WARDEND_RSA_KEY_FILE,
+	// WARDEND_CODE_KEY_FILE), typically a mounted secret. Empty keeps the
+	// key in DataDir, created at the first start. A named file is only
+	// read (auth.LoadKeyFrom); each setting is independent of the other.
+	RSAKeyFile  string
+	CodeKeyFile string
 
 	// Database: empty DatabaseURL is SQLite in DataDir; a postgres:// or
 	// postgresql:// URL selects PostgreSQL. The URL holds the password:
@@ -255,6 +264,8 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c := &Config{Lookup: lookup, reads: rec, fromEnv: fromEnv}
 	c.DataDir = r.String("WARDEND_DATA_DIR", "data")
 	c.ListenAddr = r.String("WARDEND_LISTEN_ADDR", "127.0.0.1:8000")
+	c.RSAKeyFile = r.String("WARDEND_RSA_KEY_FILE", "")
+	c.CodeKeyFile = r.String("WARDEND_CODE_KEY_FILE", "")
 	c.DatabaseURL = strings.TrimSpace(r.Secret("WARDEND_DATABASE_URL"))
 	c.DatabaseMaxOpenConns = r.Int("WARDEND_DATABASE_MAX_OPEN_CONNS", 10, 2, 1000)
 	c.DatabaseMaxIdleConns = r.Int("WARDEND_DATABASE_MAX_IDLE_CONNS", 5, 0, 1000)
@@ -405,6 +416,9 @@ func (c *Config) validate() error {
 	}
 	if c.DataDir == "" {
 		fail("WARDEND_DATA_DIR: must not be empty")
+	}
+	if c.RSAKeyFile != "" && c.CodeKeyFile != "" && filepath.Clean(c.RSAKeyFile) == filepath.Clean(c.CodeKeyFile) {
+		fail("WARDEND_RSA_KEY_FILE and WARDEND_CODE_KEY_FILE name the same file; they are two different keys")
 	}
 	if err := validDatabaseURL(c.DatabaseURL); err != nil {
 		fail("WARDEND_DATABASE_URL: %v", err)

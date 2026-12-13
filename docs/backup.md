@@ -27,6 +27,15 @@ These are the entries a first start creates, with what losing each one costs.
 | `removals/` | Markers for files whose database rows were deleted and that are being removed. | Files of deleted items may stay on disk until you remove them. |
 | `backups/` | Database copies made by the admin panel button (SQLite only). | The copies. It lies inside the data directory, so it is lost with the volume: copy it elsewhere. |
 
+With `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` (the Helm chart's `serverKeys`) the two
+keys are not in the data directory: they live in your secret (a Kubernetes Secret, a Docker
+secret, a secret store) and **the secret must be backed up in place of the files**, with the same
+care. A restore then needs the secret and the database from the same time; a restore with other
+keys signs every user out, as a lost key file does. The data directory backup then holds no keys
+([configuration.md](configuration.md#signing-and-code-keys)). For a Kubernetes Secret,
+`kubectl -n wardend get secret wardend-keys -o yaml` prints it (base64, not encrypted: encrypt
+the copy); with an external secret store, back up the store.
+
 The private keys (`rsa_key.pem`, `code.key`) are secrets. Whoever can read them can forge tokens
 for every user or read stored provider tokens, so the backup is as sensitive as the server.
 Encrypt it and keep it away from the server. If a backup or the data directory leaks, replace the
@@ -69,7 +78,8 @@ copy the files:
   and it is lost with the volume. Copy it out (and encrypt it) as below.
 - Or, with the `sqlite3` command line tool on the host: `sqlite3 /path/to/db.sqlite3 ".backup '/backup/db.sqlite3'"`.
 
-Copy the database copy first, then `rsa_key.pem`, `code.key`, `attachments/` and `sends/`. With
+Copy the database copy first, then `rsa_key.pem`, `code.key` (or the secret that holds them),
+`attachments/` and `sends/`. With
 that order a file added in between is an extra file in the backup, which is harmless; the other
 order can leave a database that points to a file the backup does not have.
 
@@ -129,7 +139,8 @@ copied while it was stopped: the copy came up with the account in it.
 
 ## What to keep, in short
 
-- The database (SQLite file or PostgreSQL dump), `rsa_key.pem`, `code.key`, `attachments/`, `sends/`.
+- The database (SQLite file or PostgreSQL dump), `rsa_key.pem`, `code.key` (or the secret that
+  holds them when `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` are set), `attachments/`, `sends/`.
 - The admin password you made the admin token hash from, in your password manager (not in this server).
 - The environment (`WARDEND_*` settings, SMTP and SSO secrets) in your own configuration management.
   The server does not store its configuration.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/db"
 )
@@ -28,8 +29,9 @@ type Error struct {
 	Body any
 	// Compact selects the smaller error shape some newer endpoints use.
 	Compact bool
-	// RetryAfter, in seconds, is sent as the Retry-After header when set.
-	RetryAfter int
+	// RetryAfter, when positive, is sent as the Retry-After header (whole
+	// seconds, rounded up).
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -73,7 +75,7 @@ func TooManyRequests() *Error {
 // that is not the client's own (a shared concurrency cap), so the client
 // may try again shortly.
 func Busy() *Error {
-	return &Error{Status: http.StatusServiceUnavailable, Message: "The server is busy, try again later.", RetryAfter: 1}
+	return &Error{Status: http.StatusServiceUnavailable, Message: "The server is busy, try again later.", RetryAfter: time.Second}
 }
 
 // Internal wraps err as a generic 500.
@@ -188,9 +190,6 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		}
 		log.Log(r.Context(), lvl, "request error", attrs...)
 	}
-	if he.RetryAfter > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(he.RetryAfter))
-	}
 	var body any
 	switch {
 	case he.Body != nil:
@@ -199,6 +198,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		body = compactErrorBody(he.Message)
 	default:
 		body = apiErrorBody(he.Message)
+	}
+	if he.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((he.RetryAfter+time.Second-1)/time.Second), 10))
 	}
 	WriteJSON(w, he.Status, body)
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/api/identity"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/config"
@@ -122,6 +123,9 @@ type handler struct {
 	wa2fa *webauthn.WebAuthn // nil when the domain cannot be a WebAuthn RP
 	waPK  *webauthn.WebAuthn // passkey login (also accepts browser extension origins)
 	duo   *duoService
+	// pw throttles the master password checks of the recovery form and
+	// of the e-mail code request, like the password grant.
+	pw *identity.PasswordThrottle
 
 	lastIssued atomic.Int64 // see issuedAt
 }
@@ -132,6 +136,9 @@ func newHandler(d *app.Deps) (*handler, error) {
 		return nil, err
 	}
 	h := &handler{d: d, s: s}
+	if h.pw, err = identity.NewPasswordThrottle(d); err != nil {
+		return nil, err
+	}
 	if h.yubi, err = newYubico(d.Config); err != nil {
 		return nil, err
 	}
@@ -405,20 +412,34 @@ func (h *handler) recover(w http.ResponseWriter, r *http.Request) error {
 	if !allowed {
 		return httpx.TooManyRequests()
 	}
+	// The persistent per-address count of the password grant
+	// (identity.PasswordThrottle): this form checks the master password too.
+	attempt, err := h.pw.Begin(ctx, email, nil, httpx.TooManyRequests())
+	if err != nil {
+		refund()
+		return err
+	}
 	fail := func() error { return httpx.BadRequest(msg) }
 	u, err := h.d.Store.GetUserByEmail(ctx, email)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !u.HasMasterPassword()) {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
+		attempt.Failed(ctx, nil)
 		return fail()
 	}
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	// Both checks always run, so timing does not tell which one failed.
+	// Both checks always run, so timing does not tell which one failed. A
+	// wrong recovery code counts as a failure too: resetting the count on
+	// the password alone would tell which of the two was right.
 	pwOK := accounts.CheckPassword(u, req.MasterPasswordHash)
 	codeOK := u.TOTPRecover != nil && crypto.TokenMatchesHash(normalizeRecoveryCode(req.RecoveryCode), *u.TOTPRecover)
 	if !pwOK || !codeOK {
+		attempt.Failed(ctx, u)
 		return fail()
+	}
+	if err := attempt.Succeeded(ctx); err != nil {
+		return err
 	}
 	if err := h.recoverUser(ctx, u, model.DeviceUnknownBrowser); err != nil {
 		return err

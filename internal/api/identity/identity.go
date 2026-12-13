@@ -25,11 +25,19 @@ const (
 	verifyResendLimit    = 6
 )
 
-type handler struct{ d *app.Deps }
+type handler struct {
+	d        *app.Deps
+	throttle *PasswordThrottle
+}
 
 // Register adds the identity routes.
 func Register(r *httpx.Router, d *app.Deps) error {
-	h := &handler{d: d}
+	throttle, err := NewPasswordThrottle(d)
+	if err != nil {
+		return err
+	}
+	h := &handler{d: d, throttle: throttle}
+	d.Jobs.Every("login-throttle-cleanup", 10*time.Minute, throttle.cleanup)
 	unauth := r.With(httpx.RateLimitIP(d.Limits.Unauth))
 
 	// The token endpoint rate-limits inside each grant (per IP and per account).

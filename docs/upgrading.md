@@ -84,3 +84,12 @@ Changes worth checking after an upgrade:
   invitees of such addresses register under the signup rules, or after you turn the setting on.
 - `WARDEND_HTTP_MAX_CONNECTIONS` (default 16384) caps open connections. An installation that
   holds more WebSocket clients than that raises it.
+
+## Notable behaviour changes
+
+- **Persistent login throttle** (migration 0008). Failed master password logins are now counted
+  in the database per address: after 5 failures in a row, password logins for that address wait
+  for a window of 1 minute, doubling up to 1 hour, and the owner gets one mail. During a window the
+  correct password is refused too (429 with `Retry-After`). Users who mistype often may notice;
+  devices that logged in before have their own count and are not held by a window someone else causes on the address; sessions, login with device and passkey login are not affected. Tune or loosen it with
+  `WARDEND_LOGIN_LOCKOUT_*` ([configuration.md](configuration.md#security-limits-and-proxies)).

@@ -8,6 +8,10 @@ WARNING: domain is still the placeholder. Set `domain` to the public https URL.
 {{- if not .Values.persistence.enabled }}
 
 WARNING: persistence is off. The vault is lost when the pod restarts.
+{{- if not .Values.serverKeys.existingSecret }} So are the
+signing and code keys: every restart creates new ones and signs every user out.
+Set serverKeys.existingSecret to keep them in a Secret.
+{{- end }}
 {{- else }}
 
 Data volume: {{ include "wardend.claimName" . }}.
@@ -15,6 +19,14 @@ Data volume: {{ include "wardend.claimName" . }}.
 uninstalled (persistence.keep); delete it by hand to remove the data. A changed
 release name or fullnameOverride creates a new, empty volume: set
 persistence.existingClaim to this one to keep using it.
+{{- end }}
+{{- if .Values.serverKeys.existingSecret }}
+The signing and code keys come from the Secret {{ .Values.serverKeys.existingSecret }}: back it up
+with the database, and delete rsa_key.pem and code.key from the volume if an
+earlier install left them there (the server log warns while they exist).
+{{- else }}
+The signing and code keys are on this volume; serverKeys.existingSecret moves
+them into a Secret (chart README, "Signing and code keys").
 {{- end }}
 The chart configures no backup of it: take volume snapshots or backups yourself.
 {{- end }}

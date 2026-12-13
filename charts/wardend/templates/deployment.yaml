@@ -100,6 +100,11 @@ spec:
               mountPath: {{ include "wardend.databaseDir" . }}
               readOnly: true
             {{- end }}
+            {{- if include "wardend.serverKeyItems" . | fromJsonArray }}
+            - name: server-keys
+              mountPath: {{ .Values.serverKeys.mountPath }}
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -148,6 +153,19 @@ spec:
                   items:
                     - key: {{ .key }}
                       path: ca.crt
+              {{- end }}
+        {{- end }}
+        {{- with include "wardend.serverKeyItems" . | fromJsonArray }}
+        # Signing and code key: read-only, readable through fsGroup (0440).
+        # The server reads them only and never writes or chmods them.
+        - name: server-keys
+          secret:
+            secretName: {{ $.Values.serverKeys.existingSecret }}
+            defaultMode: 0440
+            items:
+              {{- range . }}
+              - key: {{ .key }}
+                path: {{ .key }}
               {{- end }}
         {{- end }}
         {{- with .Values.extraVolumes }}

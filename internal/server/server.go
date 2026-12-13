@@ -135,15 +135,12 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		// still sees a key that differs from the recorded one.
 		return st.SetServerKeyID(ctx, serverKeyName[file], "", clk.Now())
 	}}
-	key, err := auth.LoadOrCreateKeyWith(cfg.DataDir, keyOpts)
+	keys, err := loadKeys(cfg, keyOpts, log)
 	if err != nil {
 		return fail(err)
 	}
-	codeKey, err := auth.LoadOrCreateCodeKeyWith(cfg.DataDir, keyOpts)
-	if err != nil {
-		return fail(err)
-	}
-	if err := endSessionsOfReplacedKeys(ctx, st, key, codeKey, clk.Now(), log); err != nil {
+	key, codeKey := keys.signing, keys.code
+	if err := endSessionsOfReplacedKeys(ctx, st, keys, clk.Now(), log); err != nil {
 		return fail(err)
 	}
 	s.files, err = storage.Open(cfg.DataDir)
@@ -229,6 +226,79 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 // serverKeyName maps a key file to its row in server_keys.
 var serverKeyName = map[string]string{auth.KeyFile: store.ServerKeySigning, auth.CodeKeyFile: store.ServerKeyCode}
 
+// serverKeys are the signing key and the code key with where each came
+// from: "data directory", or the file named by its *_FILE setting.
+type serverKeys struct {
+	signing    *rsa.PrivateKey
+	code       crypto.CodeKey
+	signingSrc string
+	codeSrc    string
+}
+
+const dataDirSource = "data directory"
+
+// loadKeys loads both keys. A key whose setting (WARDEND_RSA_KEY_FILE,
+// WARDEND_CODE_KEY_FILE) is set is read from that file only: never
+// generated, written or chmodded there, and a missing, malformed, too weak
+// or too open file refuses the start. A key whose setting is empty lives in
+// the data directory as before, created at the first start. The two
+// settings are independent.
+//
+// The key replacement check (endSessionsOfReplacedKeys) compares the keys
+// themselves, not where they were read from, so moving a key out of the
+// data directory into a secret keeps every session.
+func loadKeys(cfg *config.Config, keyOpts auth.KeyOptions, log *slog.Logger) (serverKeys, error) {
+	var k serverKeys
+	var err error
+	if cfg.RSAKeyFile != "" {
+		if k.signing, err = auth.LoadKeyFrom(cfg.RSAKeyFile); err != nil {
+			return k, fmt.Errorf("WARDEND_RSA_KEY_FILE: %w", err)
+		}
+		k.signingSrc = cfg.RSAKeyFile
+		id, err := auth.SigningKeyID(k.signing)
+		if err != nil {
+			return k, err
+		}
+		warnStaleKeyFile(log, auth.CheckStaleKeyFile(cfg.DataDir, auth.KeyFile, cfg.RSAKeyFile, id),
+			"WARDEND_RSA_KEY_FILE", filepath.Join(cfg.DataDir, auth.KeyFile))
+	} else {
+		if k.signing, err = auth.LoadOrCreateKeyWith(cfg.DataDir, keyOpts); err != nil {
+			return k, err
+		}
+		k.signingSrc = dataDirSource
+	}
+	if cfg.CodeKeyFile != "" {
+		if k.code, err = auth.LoadCodeKeyFrom(cfg.CodeKeyFile); err != nil {
+			return k, fmt.Errorf("WARDEND_CODE_KEY_FILE: %w", err)
+		}
+		k.codeSrc = cfg.CodeKeyFile
+		warnStaleKeyFile(log, auth.CheckStaleKeyFile(cfg.DataDir, auth.CodeKeyFile, cfg.CodeKeyFile, auth.CodeKeyID(k.code)),
+			"WARDEND_CODE_KEY_FILE", filepath.Join(cfg.DataDir, auth.CodeKeyFile))
+	} else {
+		if k.code, err = auth.LoadOrCreateCodeKeyWith(cfg.DataDir, keyOpts); err != nil {
+			return k, err
+		}
+		k.codeSrc = dataDirSource
+	}
+	return k, nil
+}
+
+// warnStaleKeyFile warns about a key file left in the data directory while
+// the setting names another file. It is never used then, and never
+// preferred; it is not deleted either, because deleting a key is the
+// operator's decision. It should go: the volume, its snapshots and backups
+// would otherwise still carry a key.
+func warnStaleKeyFile(log *slog.Logger, s auth.StaleKeyFile, setting, path string) {
+	switch s {
+	case auth.StaleSameKey:
+		log.Warn("a copy of the key named by "+setting+" is still in the data directory; it is not used: "+
+			"delete it, so the data volume and its backups no longer hold the key", "file", path)
+	case auth.StaleDifferentKey:
+		log.Warn("the data directory holds a key file that differs from the one named by "+setting+
+			"; it is stale and not used: delete it", "file", path)
+	}
+}
+
 // endSessionsOfReplacedKeys ends every session when the signing key or the
 // code key differs from the one the database recorded, and records the keys
 // in use. A new key means the old one was lost or removed on purpose, as
@@ -238,19 +308,24 @@ var serverKeyName = map[string]string{auth.KeyFile: store.ServerKeySigning, auth
 // themselves. They end here, in the same transaction that records the new key, so either both happen or
 // neither does and the next start tries again. A database without recorded
 // keys (from before this check, or new) adopts the keys it finds.
-func endSessionsOfReplacedKeys(ctx context.Context, st *store.Store, key *rsa.PrivateKey, codeKey crypto.CodeKey, now time.Time, log *slog.Logger) error {
-	sigID, err := auth.SigningKeyID(key)
+//
+// The comparison is by key identifier only, whatever file the key was
+// read from: the same key moved from the data directory into a secret is
+// unchanged, and an info line says so, which is what an operator checks
+// after such a move.
+func endSessionsOfReplacedKeys(ctx context.Context, st *store.Store, keys serverKeys, now time.Time, log *slog.Logger) error {
+	sigID, err := auth.SigningKeyID(keys.signing)
 	if err != nil {
 		return err
 	}
-	current := map[string]string{store.ServerKeySigning: sigID, store.ServerKeyCode: auth.CodeKeyID(codeKey)}
-	var replaced, users []string
+	current := map[string]string{store.ServerKeySigning: sigID, store.ServerKeyCode: auth.CodeKeyID(keys.code)}
+	var replaced, adopted, users []string
 	err = st.Tx(ctx, func(tx *store.Store) error {
 		recorded, err := tx.ServerKeyIDs(ctx)
 		if err != nil {
 			return err
 		}
-		replaced = replaced[:0]
+		replaced, adopted = replaced[:0], adopted[:0]
 		for _, file := range []string{auth.KeyFile, auth.CodeKeyFile} {
 			name := serverKeyName[file]
 			old, known := recorded[name]
@@ -259,6 +334,8 @@ func endSessionsOfReplacedKeys(ctx context.Context, st *store.Store, key *rsa.Pr
 			}
 			if known {
 				replaced = append(replaced, file)
+			} else {
+				adopted = append(adopted, file)
 			}
 			if err := tx.SetServerKeyID(ctx, name, current[name], now); err != nil {
 				return err
@@ -273,10 +350,17 @@ func endSessionsOfReplacedKeys(ctx context.Context, st *store.Store, key *rsa.Pr
 	if err != nil {
 		return fmt.Errorf("record the server keys: %w", err)
 	}
-	if len(users) > 0 {
-		log.Warn("new key in the data directory: every user was signed out (new security stamps; refresh tokens, "+
+	src := []any{"signing_key", keys.signingSrc, "code_key", keys.codeSrc}
+	switch {
+	case len(users) > 0:
+		log.Warn("new server key: every user was signed out (new security stamps; refresh tokens, "+
 			"login-with-device requests and remembered two-step login devices revoked); users log in again with their master password",
-			"keys", strings.Join(replaced, ","), "users", len(users))
+			append([]any{"keys", strings.Join(replaced, ","), "users", len(users)}, src...)...)
+	case len(replaced)+len(adopted) > 0:
+		// A first start, or a new key with no users to sign out.
+		log.Info("server keys recorded", append([]any{"keys", strings.Join(append(replaced, adopted...), ",")}, src...)...)
+	default:
+		log.Info("server keys unchanged since the last start", src...)
 	}
 	return nil
 }

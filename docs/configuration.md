@@ -6,9 +6,14 @@ panel. Every value is validated at startup; an invalid value, an out-of-range
 number or an unsafe combination makes the server refuse to start and print the
 reason.
 
-Variable names are not checked. A misspelled name (`WARDEND_SIGNUP_ALLOWED`, missing the S, or
-any `WARDEND_` name the server does not read) is ignored without a warning and the setting stays
-at its default. After a change, look for the setting's effect rather than relying on a clean start.
+An unknown variable name does not stop the server. A `WARDEND_` variable in the environment that
+nothing in the server read while it started (`WARDEND_SIGNUP_ALLOWED`, missing the S, is the usual
+case) only gets a warning in the log, one per name:
+`WARDEND_ variable has no effect: misspelled, or its feature is not configured`, with the name in
+`var` and never the value. The setting it was meant for stays at its default. A variable of a
+feature that is not turned on can be reported as well. After a change, read the start-up log for
+that warning; a start without it means every `WARDEND_` variable was read. Only names are checked:
+a wrong value of a name the server reads is still an error that stops it.
 
 This list is collected from the code (`internal/config/config.go` and the settings
 readers of the modules). Run `grep -rhoE 'WARDEND_[A-Z0-9_]+' internal cmd | sort -u`
@@ -215,7 +220,27 @@ Differences an operator notices on PostgreSQL:
 | `WARDEND_ACCESS_TOKEN_LIFETIME` | `2h` | Access token lifetime (5m1s to 24h). |
 | `WARDEND_REFRESH_TOKEN_LIFETIME` | `720h` | Refresh token lifetime (1h to 8760h). May not be shorter than the access token lifetime. |
 | `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `2160h` | Refresh token lifetime for mobile clients (1h to 8760h). |
-| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `2160h` | Absolute lifetime of a login's refresh token chain (1h to 87600h; may not be shorter than the access token lifetime): however often a device refreshes, it logs in again after this. Each refresh rotates the token; the previous token is accepted for 60 seconds after a rotation, and presenting an older one revokes the device's session (a copy of the token is in other hands). |
+
+### Key derivation and password hashing minimums
+
+The defaults meet the values ASVS 5.0 (Appendix C) names for password hashing and key derivation.
+Some minimums the server enforces are lower than those values, and two of them an operator can
+lower further. Sessions, tokens and what each lifetime does are in
+[security-model.md](security-model.md#sessions-and-token-lifetimes).
+
+| What | Default | Lowest the server accepts | ASVS 5.0 Appendix C |
+| --- | --- | --- | --- |
+| PBKDF2 iterations of a user's master key, chosen by the client (`WARDEND_CLIENT_KDF_ITERATIONS`) | 600000 | 100000, by lowering the setting: the value is also the floor for registration and KDF changes. A client may not choose more than 2000000, so keep the setting at or below that. | 600000 (PBKDF2-HMAC-SHA-256) |
+| Server-side PBKDF2 rounds over the client's hash (`WARDEND_PASSWORD_ITERATIONS`) | 600000 | 100000, by lowering the setting. A stored count is never lowered; a raised setting is applied to an account at its next login. | 600000 |
+| Argon2id of a user's master key, chosen by the client (not configurable) | none, the client chooses | 2 iterations, 15 MiB, parallelism 1. At most 10 iterations, 1024 MiB, parallelism 16. | 2 iterations need 19 MiB, 3 or more need 12 MiB, 1 iteration needs 46 MiB: 2 iterations at 15 MiB is below it |
+| Argon2id of the admin token (`WARDEND_ADMIN_TOKEN`; not configurable) | `wardend hash` writes 64 MiB, 3 iterations, parallelism 4 | 19 MiB, 1 iteration, parallelism 1; up to 1 GiB, 20 iterations and parallelism 255. Salt of 8 bytes, hash of 16 to 128 bytes. | 1 iteration needs 46 MiB: 1 iteration at 19 MiB is below it |
+| PBKDF2 of a Send password (not configurable) | 100000 | 100000 | 600000 |
+
+A lowered setting lowers the floor for new accounts and KDF changes only. Accounts whose stored
+settings are below the current floor stay as they are; the admin users page marks them. The server
+hashes the client's hash, not the password, so its own rounds add little against guessing the master
+password: that depends on the client's KDF settings and the password.
 
 ## Organizations
 
@@ -262,7 +287,7 @@ the proxy and shares one bucket.
 | `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
 | `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
 | `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |
-| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. |
+| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. The same number caps the notices of changed security settings per event and address (they do not count against `WARDEND_MAIL_UNAUTH_PER_HOUR`). |
 | `WARDEND_MAIL_UNAUTH_PER_HOUR` | `300` | Such mails to all addresses together per hour (1 to 1000000). |
 | `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
@@ -291,6 +316,18 @@ directory. It does not edit configuration.
 Mail is enabled when both `WARDEND_SMTP_HOST` and `WARDEND_SMTP_FROM` are set; setting
 only one is an error. Without mail, features that need it (signup verification,
 device email, email two-factor, account recovery, invitations by mail) are unavailable.
+
+With mail enabled the owner of an account is also told when a security setting of it
+changes: master password or KDF, email address (mailed to the old address, which is not told
+the new one), key rotation, two-step login turned on, off, or a method added or removed
+(also by the server administrator), passkey added or removed, recovery code viewed, personal API
+key viewed or rotated, sessions deauthorized. Each mail names the event, the time (UTC), the
+client address and the device type, and what to do if it was not the owner; it carries no code,
+token or link. There is no setting to turn them off. At most
+`WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` mails per event and address go out per hour, so a client
+that repeats an action cannot flood a mailbox. A full queue or a failed delivery is only logged.
+Emergency-access takeovers and account-recovery resets by an organization administrator already
+send their own mails.
 
 Organization invitations work without mail, but nobody is added to an organization without
 accepting: the invited member stays Invited until they open their invitation link, log in (or

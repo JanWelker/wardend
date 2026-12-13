@@ -61,6 +61,7 @@ make lint                  # golangci-lint (downloaded by `go run`)
 make fuzz                  # every Fuzz* target, 20 seconds each
 make chart                 # Helm chart: lint, kubeconform, unit tests (needs helm, helm-unittest,
                            #   helm-docs and kubeconform)
+make chart-scan            # trivy: every chart rendering stays within the Restricted Pod Security Standard (needs trivy, jq)
 make chart-docs            # regenerate charts/wardend/README.md after editing values.yaml
 ```
 

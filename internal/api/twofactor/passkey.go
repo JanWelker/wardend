@@ -16,6 +16,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/api/identity"
+	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
@@ -462,6 +463,7 @@ func (h *handler) createPasskey(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpx.Internal(err)
 	}
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityPasskeyAdded)
 	return httpx.JSON(w, passkeyJSON(row))
 }
 
@@ -530,5 +532,6 @@ func (h *handler) deletePasskey(w http.ResponseWriter, r *http.Request) error {
 		}
 		return httpx.Internal(err)
 	}
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityPasskeyRemoved)
 	return httpx.NoContent(w)
 }

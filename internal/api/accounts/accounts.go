@@ -384,6 +384,7 @@ func (h *handler) postPassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The acting device is spared the push; it logs itself out after the change.
 	h.d.Notifier.Logout(ctx, u.ID, dev.ID)
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityPasswordChanged)
 	return httpx.NoContent(w)
 }
 
@@ -418,6 +419,7 @@ func (h *handler) postKDF(w http.ResponseWriter, r *http.Request) error {
 		return SaveError(err)
 	}
 	h.d.Notifier.Logout(ctx, u.ID, dev.ID)
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityKDFChanged)
 	return httpx.NoContent(w)
 }
 
@@ -451,6 +453,7 @@ func (h *handler) postSecurityStamp(w http.ResponseWriter, r *http.Request) erro
 		return SaveError(err)
 	}
 	h.d.Notifier.Logout(ctx, u.ID, "")
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecuritySessions)
 	// "Deauthorize sessions": forget every device as upstream does.
 	devs, err := h.d.Store.ListDevices(ctx, u.ID)
 	if err != nil {
@@ -607,6 +610,9 @@ func (h *handler) postEmail(w http.ResponseWriter, r *http.Request) error {
 		h.d.Log.Error("after email change hooks", "err", err)
 	}
 	h.d.Notifier.Logout(ctx, u.ID, dev.ID)
+	// To the old address: its owner is the one who must hear of the change.
+	// The new address is not named; the mail carries no value of the change.
+	h.d.NotifySecurityChange(ctx, old, app.SecurityEmailChanged)
 	return httpx.NoContent(w)
 }
 
@@ -850,6 +856,7 @@ func (h *handler) updateAPIKey(w http.ResponseWriter, r *http.Request) error {
 	if err := h.d.Store.UpdateUser(r.Context(), u); err != nil {
 		return SaveError(err)
 	}
+	h.d.NotifySecurityChange(r.Context(), u.Email, app.SecurityAPIKey)
 	return httpx.JSON(w, map[string]any{
 		"apiKey": key, "revisionDate": FormatDate(u.UpdatedAt), "object": "apiKey",
 	})

@@ -27,6 +27,14 @@ in between: they are built from commit subjects, so a chart change may not be
 flagged as breaking there; this section is the authoritative list. `helm template` with your values against the new chart shows what changes.
 This section lists the changes that need an operator's attention, newest first.
 
+- **DNS egress is limited to the cluster DNS pods.** With
+  `networkPolicy.egress.enabled` and `allowDns` the `kubernetes` type used to
+  admit port 53 of every pod in `kube-system`; it now admits the pods labelled
+  `k8s-app: kube-dns` there, as the `cilium` type does. A cluster whose DNS pods
+  carry another label, or that resolves through NodeLocal DNSCache, sets
+  `networkPolicy.egress.dnsTo` (see "Network policy"). The pods also set
+  `enableServiceLinks: false`, so the Service environment variables
+  (`WARDEND_SERVICE_HOST`, `WARDEND_PORT`, ...) are no longer injected.
 - **New render failures:** `persistence.enabled: false` now fails with every
   way of using PostgreSQL, including `secrets.keys.databaseUrl` and a
   `WARDEND_DATABASE_URL` in `extraEnv`. `extraEnv` can no longer set the
@@ -91,7 +99,13 @@ Verify a published chart:
 cosign verify ghcr.io/janwelker/charts/wardend@<digest> \
   --certificate-identity https://github.com/JanWelker/wardend/.github/workflows/release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/janwelker/charts/wardend@<digest> --repo JanWelker/wardend \
+  --signer-workflow JanWelker/wardend/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
 ```
+
+The build provenance attestation exists for charts released after 0.1.3; see
+[docs/verifying.md](../../docs/verifying.md).
 
 ## Configuration
 
@@ -554,6 +568,14 @@ that proxy and gets timeouts; name its pods in `networkPolicy.ingress.fromEndpoi
 (a `matchLabels` with the label `k8s:io.kubernetes.pod.namespace`), or, less
 tight, set `entities: [cluster]`.
 
+DNS lookups (`networkPolicy.egress.allowDns`, default on) go to the cluster DNS
+pods: namespace `kube-system`, label `k8s-app: kube-dns`. If your DNS pods carry
+another label, or the node resolves through NodeLocal DNSCache (a link-local
+address that is not a pod), replace the destination: `networkPolicy.egress.dnsTo`
+takes `NetworkPolicyPeer` entries for the `kubernetes` type and
+`networkPolicy.egress.dnsToEndpoints` endpoint selectors for `cilium`. For
+example, `dnsTo: [{ipBlock: {cidr: 169.254.20.10/32}}]`.
+
 Egress with the `kubernetes` type cannot match names, so list address ranges,
 per feature. Ports default to `[443]`. The icon fetcher also dials port 80 for
 sites without https, and SMTP uses the port of `WARDEND_SMTP_PORT` (587 or 465
@@ -595,6 +617,15 @@ When the kubelet changes the volume's ownership (always with
 files become group-readable (`0660`); the server sets them back to `0600` at
 start and logs a warning.
 
+That result holds for the default `podSecurityContext` and `securityContext`.
+The values schema accepts the fields an operator may need to loosen (for
+example `runAsUser`, `capabilities` or `seccompProfile`), so a changed security
+context can leave the profile; CI scans the rendering of every `ci/*-values.yaml`
+file against `restricted`, not an operator's own values. `hostUsers` (unset by
+default, which leaves the cluster default) set to `false` runs the pods in a
+user namespace on clusters that support it. The pods set
+`automountServiceAccountToken: false` and `enableServiceLinks: false`.
+
 ## Tests
 
 `helm test <release>` starts a pod from the same image that runs
@@ -618,6 +649,7 @@ Kubernetes: `>=1.29.0-0`
 | extraVolumeMounts | list | `[]` | Extra volume mounts for the container. |
 | extraVolumes | list | `[]` | Extra volumes for the pod. |
 | fullnameOverride | string | `""` | Overrides the full resource name. |
+| hostUsers | string | `nil` | Run the pods in a user namespace (`hostUsers: false`), where the cluster supports it (Kubernetes 1.33 and later by default). Unset leaves the cluster default; the field is omitted from the pods. |
 | httpRoute.annotations | object | `{}` | Route annotations. |
 | httpRoute.enabled | bool | `false` | Render a Gateway API HTTPRoute. |
 | httpRoute.filters | list | `[]` | Rule filters, for example a `ResponseHeaderModifier` for security headers. |
@@ -644,6 +676,8 @@ Kubernetes: `>=1.29.0-0`
 | networkPolicy.egress.database.fqdns | list | `[]` | `cilium` type: host names of the database server. |
 | networkPolicy.egress.database.pods | list | `[]` | Pods of the database in the cluster: entries `namespace` (default: the release namespace) and `labels` (a pod label map). |
 | networkPolicy.egress.database.port | int | `5432` | Database port. |
+| networkPolicy.egress.dnsTo | list | `[]` | `kubernetes` type: where DNS lookups may go (NetworkPolicyPeer entries), port 53 over UDP and TCP. Empty allows the cluster DNS pods: namespace `kube-system`, label `k8s-app: kube-dns` (CoreDNS carries it too). Set it where the DNS pods are labelled differently, or for NodeLocal DNSCache, which listens on a link-local address: `[{ipBlock: {cidr: 169.254.20.10/32}}]`. |
+| networkPolicy.egress.dnsToEndpoints | list | `[]` | `cilium` type: the same for endpoint selectors (`matchLabels`, with the namespace as `k8s:io.kubernetes.pod.namespace`). Empty allows the cluster DNS pods as above. |
 | networkPolicy.egress.enabled | bool | `false` | Restrict egress to what is listed here (plus DNS). Off: egress is not limited by this chart. |
 | networkPolicy.egress.fqdns | list | `[]` | `cilium` type: outside names the pod may reach. Entries: `name` or `pattern` (a wildcard such as `*.example.com`), and `ports` (default `[443]`). |
 | networkPolicy.ingress.entities | list | `["ingress"]` | `cilium` type: entities allowed to reach the HTTP port besides `host` and `remote-node` (always allowed for the probes). `ingress` is Cilium's Gateway and Ingress proxy. |
@@ -660,7 +694,7 @@ Kubernetes: `>=1.29.0-0`
 | persistence.storageClass | string | `""` | Storage class of the created claim; empty uses the cluster default. |
 | podAnnotations | object | `{}` | Pod annotations. |
 | podLabels | object | `{}` | Extra pod labels. |
-| podSecurityContext | object | `{"fsGroup":65532,"fsGroupChangePolicy":"OnRootMismatch","runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod security context. fsGroup makes the data volume writable for uid 65532. |
+| podSecurityContext | object | `{"fsGroup":65532,"fsGroupChangePolicy":"OnRootMismatch","runAsGroup":65532,"runAsNonRoot":true,"runAsUser":65532,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod security context. The defaults meet the Pod Security Standards Restricted profile; the schema lets you loosen them, and the profile no longer holds then. fsGroup makes the data volume writable for uid 65532. |
 | postgres.cnpg.affinity | object | `{}` | `spec.affinity` of the Cluster. |
 | postgres.cnpg.annotations | object | `{}` | Annotations of the Cluster (for example Argo CD `argocd.argoproj.io/sync-wave` and `sync-options`). `helm.sh/resource-policy: keep` is always added. |
 | postgres.cnpg.backup | object | `{}` | `spec.backup` of the Cluster (barman object store, retention, volume snapshots). |
@@ -716,7 +750,7 @@ Kubernetes: `>=1.29.0-0`
 | secrets.keys.ssoClientSecret | string | `""` | Key of `WARDEND_SSO_CLIENT_SECRET`; required when `sso.enabled`, unless the secret comes from `extraEnv`. |
 | secrets.keys.yubicoSecretKey | string | `""` | Key of `WARDEND_YUBICO_SECRET_KEY`. |
 | secrets.mountPath | string | `"/run/secrets/wardend"` | Directory the Secret keys are mounted at (read-only). |
-| securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context. |
+| securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Container security context (the defaults meet the Restricted profile, as above). |
 | serverKeys.codeKey | string | `"code.key"` | Key of the code key in the Secret; empty leaves the code key on the data volume. |
 | serverKeys.existingSecret | string | `""` | Name of an existing Secret holding the JWT signing key and the code key (the contents of `rsa_key.pem` and `code.key`, unchanged). Set: the keys are mounted read-only at `serverKeys.mountPath` and passed as `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE`; the server only reads them and refuses to start when one is missing or unusable. Empty: both keys are created on the data volume at the first start. The chart never creates this Secret. Moving an existing installation: chart README, "Signing and code keys". |
 | serverKeys.mountPath | string | `"/run/secrets/wardend-keys"` | Directory the keys are mounted at; outside `/data` and not the directory of `secrets.mountPath`. |

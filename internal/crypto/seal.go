@@ -16,6 +16,11 @@ const PurposeSSOToken = "sso-token"
 // A key of its own: the cookie is held by the client, the tokens are not.
 const PurposeSSOPending = "sso-pending"
 
+// PurposeTwoFactorSecret keys the encryption of two-step login secrets the
+// server must read back to check a code: authenticator keys and a user's
+// own Duo application keys.
+const PurposeTwoFactorSecret = "twofactor-secret"
+
 // ErrSealed is returned by Open for any value that does not decrypt.
 var ErrSealed = errors.New("crypto: sealed value invalid")
 

@@ -21,6 +21,8 @@ SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null)
 DATE     := $(shell date -u -d "@$(SOURCE_DATE_EPOCH)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -buildid= -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 GOFLAGS_BUILD := -trimpath -buildvcs=false -mod=readonly
+# `build` runs with GOWORK=off, as the Dockerfile does: the module alone
+# decides the binary, never a go.work file next to it.
 
 # Pinned here; Renovate bumps them through the comments.
 # renovate: datasource=go depName=golang.org/x/vuln
@@ -50,7 +52,7 @@ help: ## List the targets
 
 .PHONY: build
 build: ## Build ./bin/wardend (static, CGO-free)
-	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -ldflags "$(LDFLAGS)" -o bin/wardend ./cmd/wardend
+	CGO_ENABLED=0 GOWORK=off go build $(GOFLAGS_BUILD) -ldflags "$(LDFLAGS)" -o bin/wardend ./cmd/wardend
 
 .PHONY: fmt
 fmt: ## Fail when a Go file is not gofmt-formatted

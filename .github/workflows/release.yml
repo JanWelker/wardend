@@ -6,7 +6,7 @@
 # path; the first release (no tag yet) is cut by hand with workflow_dispatch
 # and dry-run unticked. Order of events: test, build by digest, scan, then
 # sign, attest, tag and release (publish, behind the `release` environment's
-# approval), then push and sign the Helm chart (chart).
+# approval), then push, sign and attest the Helm chart (chart).
 #
 # Finishing a release that stopped half-way:
 # - "Re-run failed jobs" on the failed run is safe: it reuses the build of
@@ -14,10 +14,11 @@
 #   of that run, so it cannot pick up a fix to this file. The publish and
 #   chart steps skip a signature or image tag that already exists, finish a
 #   draft release whose assets are the files of this run, byte for byte, and
-#   sign a chart already in the registry only if it holds the same files as
-#   the chart of this run; anything else in their way stops them. The two
-#   attestation steps do not check and attest again (a second attestation of
-#   the same digest is harmless).
+#   sign and attest a chart already in the registry only if it holds the same
+#   files as the chart of this run; anything else in their way stops them.
+#   The image and file attestation steps do not check and attest again (a
+#   second attestation of the same digest is harmless); the chart's is
+#   skipped when one by this workflow on main exists.
 # - "Re-run all jobs" is not a way to finish a release: it plans again. Once
 #   the release tag exists the plan finds nothing to release and fails;
 #   before that it builds a new image, and publish refuses to move a version
@@ -26,7 +27,8 @@
 #   release version runs the current file's chart steps for that release:
 #   nothing is built or tagged, the image digest is read from the published,
 #   signature-verified image of that version (the tag must be on main), and
-#   the chart is checked to pin that digest before it is signed. It passes
+#   the chart is checked to pin that digest before it is signed and
+#   attested. It passes
 #   the same approval, does nothing that already exists, and with dry-run
 #   ticked (the default) stops after packaging the chart.
 #
@@ -267,6 +269,8 @@ jobs:
       # The plan job does not count changes to these packages as shipped;
       # that is only true while the binary does not import them.
       - name: The binary imports no package the plan leaves out
+        env:
+          GOWORK: "off"
         run: |
           if go list -deps ./cmd/wardend | grep -E '^github\.com/JanWelker/wardend/(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)(/|$)'; then
             echo "::error::cmd/wardend imports a package that the plan job of release.yml does not count as shipped; remove it from the exclusion there"
@@ -297,6 +301,9 @@ jobs:
         env:
           GOOS: linux
           GOARCH: ${{ matrix.goarch }}
+          # As in the Dockerfile: no go.work file takes part in the build or
+          # in the module list of the licence texts.
+          GOWORK: "off"
           VERSION: ${{ needs.plan.outputs.version }}
           SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source-date-epoch }}
         run: |
@@ -369,7 +376,7 @@ jobs:
               copyrightText: "NOASSERTION",
               externalRefs: [{referenceCategory: "PACKAGE-MANAGER", referenceType: "purl",
                 referenceLocator: ("pkg:github/dani-garcia/bw_web_builds@" + $v)}],
-              comment: "Pre-built Bitwarden web client served from /web-vault in the container image; not part of the binary archives. The JavaScript libraries bundled in it are not listed."
+              comment: "Pre-built Bitwarden web client served from /web-vault in the container image, without its source maps (*.map); not part of the binary archives. The image labels io.github.janwelker.wardend.web-vault.* name the same archive. The JavaScript libraries bundled in it are not listed."
             }]
             | .relationships += [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES",
                 relatedSpdxElement: "SPDXRef-Package-web-vault"}]
@@ -994,13 +1001,16 @@ jobs:
           path: dist/wardend-*.tgz
           retention-days: 7
 
-  # Pushes and signs the packaged chart, as a cosign-signed OCI artifact next
-  # to the image. It runs only after publish (or the recover check)
-  # succeeded, so the image, its signature and the release exist first; a
-  # failure here leaves the image release intact. A chart version that is
-  # already in the registry is never pushed again: that copy is signed only
-  # if it holds exactly the files of the chart packaged in this run. Either
-  # way the chart must pin this release's image before it is signed.
+  # Pushes, signs and attests the packaged chart, as a cosign-signed OCI
+  # artifact next to the image with its build provenance attestation stored
+  # beside it. It runs only after publish (or the recover check) succeeded,
+  # so the image, its signature and the release exist first; a failure here
+  # leaves the image release intact. A chart version that is already in the
+  # registry is never pushed again: that copy is signed and attested only if
+  # it holds exactly the files of the chart packaged in this run. Either way
+  # the chart must pin this release's image before it is signed. Each of
+  # push, signature and attestation is skipped when it already exists, so a
+  # re-run or a recovery finishes a chart that stopped after any of them.
   chart:
     needs: [plan, publish, recover, chart-package]
     if: >-
@@ -1011,8 +1021,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write # push the chart
-      id-token: write # keyless signing
+      packages: write # push the chart and its attestation
+      id-token: write # keyless signing and the attestation
+      attestations: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       DIGEST: ${{ needs.chart-package.outputs.digest }}
@@ -1034,7 +1045,8 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Push and sign the chart
+      - id: push
+        name: Push and sign the chart
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
@@ -1111,10 +1123,57 @@ jobs:
             done
           fi
           echo "CHART_REF=${ref}" >> "$GITHUB_ENV"
+          {
+            echo "name=${chart#oci://}"
+            echo "digest=${chart_digest}"
+          } >> "$GITHUB_OUTPUT"
+
+      # SLSA provenance of the chart, stored in the registry next to it, like
+      # the image's. Reached only when the step above accepted the chart (this
+      # run's push, or a copy with the same files) and it is signed. A chart
+      # that already carries an attestation by this workflow on main (an
+      # earlier attempt, or the release being recovered) is not attested again.
+      - id: attested
+        name: Is the chart attested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh attestation verify "oci://${CHART_REF}" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
+            --deny-self-hosted-runners >/dev/null 2>&1; then
+            echo "skip: ${CHART_REF} is attested"
+            echo "attested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "attested=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: attest-chart
+        if: steps.attested.outputs.attested != 'true'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - if: steps.attest-chart.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attest-chart.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
       - name: Verify the published chart
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cosign verify --certificate-identity "$CERT_IDENTITY" \
             --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "$CHART_REF" >/dev/null
+          # No --source-digest: a chart finished by a recovery is attested
+          # from the commit main was at then, not from the release commit.
+          gh attestation verify "oci://${CHART_REF}" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
+            --deny-self-hosted-runners
           # By version, then compared with the digest that was signed.
           helm pull "${CHART_REGISTRY}/wardend" --version "$VERSION" --untar -d "$RUNNER_TEMP/verify" | tee pulled.txt
           test "$(awk '/^Digest:/ {print $2}' pulled.txt)" = "${CHART_REF#*@}"

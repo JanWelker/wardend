@@ -23,7 +23,10 @@ func LogSafe(s string) string { return logSafeReplacer.Replace(s) }
 // middleware outside the router (Logging, Recover) can log the route pattern
 // ("GET /icons/{domain}/icon.png") instead of the request path, which carries
 // vault sites, Send access ids and similar values.
-type routeInfo struct{ pattern string }
+type routeInfo struct {
+	pattern string
+	user    string // id of the authenticated or identified account, for the access line
+}
 
 type routeKey struct{}
 
@@ -33,6 +36,23 @@ func withRouteInfo(ctx context.Context) (context.Context, *routeInfo) {
 	}
 	ri := &routeInfo{}
 	return context.WithValue(ctx, routeKey{}, ri), ri
+}
+
+// SetLogUser records the id of the account a request acts for, once known, so
+// the access line and the security events of the request carry it. Never
+// pass an address or anything else request-supplied.
+func SetLogUser(ctx context.Context, id string) {
+	if ri, ok := ctx.Value(routeKey{}).(*routeInfo); ok {
+		ri.user = id
+	}
+}
+
+// LogUser returns the id recorded by SetLogUser, or "".
+func LogUser(ctx context.Context) string {
+	if ri, ok := ctx.Value(routeKey{}).(*routeInfo); ok {
+		return ri.user
+	}
+	return ""
 }
 
 // RouteOf returns the matched route pattern for logging, never the path.

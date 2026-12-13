@@ -49,7 +49,13 @@ volume encryption if you need that.
 
 Logs: at `info` and above the log names routes, not paths, query strings, bodies, tokens, e-mail
 addresses, Send ids or icon domains. `debug` logs real paths; do not leave it on
-([configuration.md](configuration.md#core)).
+([configuration.md](configuration.md#core)). Security events name the account by its user id
+where one is known (a failed login of an existing account, a failed token check for a token the
+server issued, the request line of an authenticated request), never by its address. Failed
+logins are logged at `info`; failed token checks (`token check failed`, at `info`) and refusals by
+a rate limit (`rate limit refused a request`, at `warn`) are written at levels that are on by
+default, at most ten lines a minute each, and the next line after a flood says how many were left
+out (`suppressed`). The request line of each is always written.
 
 ## What the server never sees
 

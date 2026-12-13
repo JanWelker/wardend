@@ -120,6 +120,18 @@
       "autoReplaceStringTemplate": "# renovate: datasource={{{datasource}}} depName={{{depName}}}\nARG WEB_VAULT_VERSION={{{newValue}}}\nARG WEB_VAULT_SHA256={{{newDigest}}}"
     },
     {
+      "description": "The web vault version the README states moves with the Dockerfile pin in the same PR (a test compares them).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "The bundled web vault is (?<currentValue>v\\d+\\.\\d+\\.\\d+) "
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "dani-garcia/bw_web_builds"
+    },
+    {
       "description": "The Caddy image of the e2e job, pinned by tag and digest in CADDY_IMAGE under a `# renovate-docker:` comment.",
       "customType": "regex",
       "managerFilePatterns": [

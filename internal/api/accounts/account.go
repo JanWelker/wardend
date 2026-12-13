@@ -216,8 +216,8 @@ func ValidateKDF(cfg *config.Config, k KDF) error {
 		if k.Iterations < cfg.ClientKDFIter {
 			return httpx.BadRequest(fmt.Sprintf("PBKDF2 KDF iterations must be at least %d.", cfg.ClientKDFIter))
 		}
-		if k.Iterations > 2_000_000 {
-			return httpx.BadRequest("PBKDF2 KDF iterations must be at most 2000000.")
+		if k.Iterations > config.MaxClientKDFIter {
+			return httpx.BadRequest(fmt.Sprintf("PBKDF2 KDF iterations must be at most %d.", config.MaxClientKDFIter))
 		}
 	case model.KDFArgon2id:
 		if k.Iterations < 2 || k.Iterations > 10 {

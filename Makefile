@@ -123,6 +123,10 @@ tidy: ## Verify modules and fail when go mod tidy changes anything
 	go mod tidy
 	git diff --exit-code -- go.mod go.sum
 
+.PHONY: licenses
+licenses: ## Fail when a module compiled into the server has a licence that is not on the allow-list
+	go run ./scripts/licenses
+
 .PHONY: hadolint
 hadolint: ## Lint the Dockerfile
 	hadolint Dockerfile
@@ -172,7 +176,7 @@ docker-multiarch: ## Build linux/amd64 and linux/arm64 without loading (smoke te
 	  --build-arg SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) .
 
 .PHONY: check
-check: fmt vet tidy lint test vuln ## The Go part of the PR gate, without Docker (not hadolint, actionlint, zizmor, chart)
+check: fmt vet tidy licenses lint test vuln ## The Go part of the PR gate, without Docker (not hadolint, actionlint, zizmor, chart)
 
 .PHONY: clean
 clean: ## Remove build output

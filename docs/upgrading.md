@@ -62,3 +62,7 @@ When a release adds, renames or changes the default of a `WARDEND_*` variable, i
 notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
 [configuration.md](configuration.md)), so after an upgrade compare your settings with the
 reference.
+
+After release 0.1.3: `WARDEND_CLIENT_KDF_ITERATIONS` above 2000000 (the most a client may
+choose) is refused at start-up, since such a value would refuse every registration and KDF change.
+Lower it before upgrading if you set it that high.

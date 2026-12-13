@@ -21,7 +21,8 @@ go test -run TestName ./internal/api/vault/
 WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...  # same suite on PostgreSQL
 go test -fuzz FuzzName -fuzztime 20s ./internal/...
 go run ./cmd/wardend                 # config from WARDEND_* env vars
-make check                           # the PR gate without Docker: fmt vet lint test vuln
+make check                           # the PR gate without Docker: fmt vet tidy licenses lint test vuln
+make licenses                        # every module compiled into the binary must carry a licence on the allow-list (scripts/licenses)
 make fuzz                            # every Fuzz* target, 20s each
 .claude/skills/bw-e2e/scripts/run.sh  # official bw CLI against a local build (skill bw-e2e)
 make chart                           # Helm chart: lint, kubeconform, helm-unittest, README check (needs helm, the unittest plugin, helm-docs, kubeconform)

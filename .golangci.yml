@@ -49,7 +49,34 @@ linters:
     - nosprintfhostport
     - predeclared
     - reassign
+    # project rules
+    - forbidigo # rules CLAUDE.md states, see settings
+    - gocyclo # a ceiling just above today's maximum, see settings
+    - sloglint # the project's logging style, see settings
   settings:
+    gocyclo:
+      # A ceiling, not a target: the most complex function today scores 104
+      # (the key rotation handler), so nothing existing is flagged, and a new
+      # function above this is a reason to split it. Lower it when the
+      # largest handlers are split.
+      min-complexity: 110
+    forbidigo:
+      forbid:
+        - pattern: '^(fmt\.(Print|Printf|Println)|print|println)$'
+          msg: "server code logs through slog, never to stdout (CLAUDE.md 'Rules': no request data or secrets in logs)"
+        - pattern: '^log\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$'
+          msg: "use the injected *slog.Logger"
+        - pattern: '^http\.(Get|Head|Post|PostForm|DefaultClient)$'
+          msg: "outbound HTTP uses the SSRF-safe client of internal/httpx (CLAUDE.md 'Rules')"
+    sloglint:
+      no-mixed-args: true # key-value pairs or attributes, never both in one call
+      kv-only: true # the project writes key-value pairs
+      key-naming-case: snake
+      forbidden-keys: # never log secrets or addresses at all (CLAUDE.md "Rules")
+        - password
+        - token
+        - secret
+        - email
     thelper:
       # Only the t.Helper() check: parameter names and order are style.
       test: {first: false, name: false}
@@ -102,6 +129,13 @@ linters:
       - comments
       - std-error-handling
     rules:
+      # Command line tools print their result; the rule is for the server.
+      - path: ^(cmd|scripts)/
+        linters:
+          - forbidigo
+      - path: _test\.go
+        linters:
+          - forbidigo
       # Tests may use weak randomness, fixed credentials and temp files.
       - path: _test\.go
         linters:

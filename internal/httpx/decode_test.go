@@ -297,3 +297,47 @@ func TestDecodeFormFirstNormalizedKeyWins(t *testing.T) {
 		t.Fatal("bad escape accepted")
 	}
 }
+
+// A body must be declared as application/json (parameters allowed, case
+// ignored); any other type, or none, is a 415. A request without a body is not
+// judged by its Content-Type.
+func TestDecodeJSONContentType(t *testing.T) {
+	tests := []struct {
+		name, ct, body string
+		status         int
+	}{
+		{"plain", "application/json", `{"n":1}`, 0},
+		{"charset", "application/json; charset=utf-8", `{"n":1}`, 0},
+		{"upper case", "Application/JSON;charset=UTF-8", `{"n":1}`, 0},
+		{"text/plain", "text/plain", `{"n":1}`, 415},
+		{"form", "application/x-www-form-urlencoded", `{"n":1}`, 415},
+		{"multipart", "multipart/form-data; boundary=x", `{"n":1}`, 415},
+		{"json lookalike", "application/jsonx", `{"n":1}`, 415},
+		{"missing", "", `{"n":1}`, 415},
+		{"malformed", "application/json;;=", `{"n":1}`, 415},
+		{"empty body without type", "", ``, 400},
+		{"empty body with other type", "text/plain", ``, 400},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
+			if tt.ct != "" {
+				r.Header.Set("Content-Type", tt.ct)
+			}
+			var got decTarget
+			err := DecodeJSON(httptest.NewRecorder(), r, 0, &got)
+			if tt.status == 0 {
+				if err != nil || got.N != 1 {
+					t.Fatalf("got %+v, %v", got, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if s := statusOf(t, err); s != tt.status {
+				t.Errorf("status %d want %d", s, tt.status)
+			}
+		})
+	}
+}

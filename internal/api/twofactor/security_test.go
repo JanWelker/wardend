@@ -141,7 +141,12 @@ func TestOTPBurstBounded(t *testing.T) {
 // L4: wrong second factors are counted persistently with exponential
 // lockout; failures before the master password checks out never count.
 func TestTwoFactorLockout(t *testing.T) {
-	srv := testutil.NewServer(t, emailOn)
+	srv := testutil.NewServer(t, func(c *config.Config) {
+		// The wrong master passwords below stay under the password step's
+		// own threshold, which is not what this test is about.
+		c.Lookup = config.MapLookup(map[string]string{"WARDEND_EMAIL_2FA_ENABLED": "true",
+			"WARDEND_LOGIN_LOCKOUT_THRESHOLD": "20"})
+	})
 	alice := srv.NewUser("alice@example.com")
 	key := enableTOTP(t, srv, alice)
 	srv.Mailer.Reset()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/api/identity"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
 	"github.com/JanWelker/wardend/internal/httpx"
@@ -386,28 +387,53 @@ func (h *handler) sendEmailLogin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return httpx.Internal(err)
 	}
-	// Same failure accounting as the password login (app.Limiters.LoginBlocked).
-	known := false
-	if err == nil && req.DeviceIdentifier != "" && len(req.DeviceIdentifier) <= 128 {
-		_, derr := h.d.Store.GetDevice(ctx, req.DeviceIdentifier, u.ID)
-		known = derr == nil
+	// Same failure accounting as the password login (app.Limiters.LoginBlocked
+	// and identity.PasswordThrottle), with the same device lookup.
+	var account *model.User
+	if err == nil {
+		account = u
 	}
+	knownDev := identity.LookupKnownDevice(ctx, h.d, account, req.DeviceIdentifier)
+	known := knownDev != nil
 	// Charged before the password is compared, given back once it checked out.
 	refund, allowed := h.d.Limits.LoginAttempt(acct, ip, known)
 	if !allowed {
 		return httpx.TooManyRequests()
 	}
-	fail := func() error { return generic }
 	// The code is bound to the requesting device, so one must be named (the
 	// official clients always send it).
-	if err != nil || req.DeviceIdentifier == "" || len(req.DeviceIdentifier) > 128 {
+	noDevice := req.DeviceIdentifier == "" || len(req.DeviceIdentifier) > 128
+	// A master password check is counted per address like the password
+	// grant's (identity.PasswordThrottle); decided from the request alone,
+	// so an address without an account is counted the same way.
+	var attempt *identity.PasswordAttempt
+	if req.MasterPasswordHash != "" && !noDevice {
+		var terr error
+		if attempt, terr = h.pw.Begin(ctx, email, knownDev, httpx.TooManyRequests()); terr != nil {
+			refund()
+			return terr
+		}
+	}
+	fail := func() error { return generic }
+	if err != nil || noDevice {
 		crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
+		attempt.Failed(ctx, nil)
 		return fail()
 	}
 	switch {
 	case req.MasterPasswordHash != "":
-		if !u.HasMasterPassword() || !accounts.CheckPassword(u, req.MasterPasswordHash) {
+		if !u.HasMasterPassword() {
+			// The same hashing work as a wrong password.
+			crypto.DummyVerify(req.MasterPasswordHash, h.d.Config.PasswordIterations)
+			attempt.Failed(ctx, nil)
 			return fail()
+		}
+		if !accounts.CheckPassword(u, req.MasterPasswordHash) {
+			attempt.Failed(ctx, u)
+			return fail()
+		}
+		if err := attempt.Succeeded(ctx); err != nil {
+			return err
 		}
 	case req.SsoEmail2FaSessionToken != "":
 		// Handed out with the 2FA prompt of an SSO login: the provider was

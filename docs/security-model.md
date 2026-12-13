@@ -344,10 +344,50 @@ Beyond the settings:
   `WARDEND_SSO_ONLY`; accounts that must stay at AAL2 must not use one.
 - A client's vault timeout (locking the vault) happens in the client. The server never sees it and
   it does not count as reauthentication.
-- Guesses against the master password are limited by in-memory rate limits per address and per
-  account, which a restart clears. Guesses against a second factor have a stored lockout
+- Guesses against the master password are limited by in-memory rate limits first and then by a
+  stored count per login address ([Guessing master passwords online](#guessing-master-passwords-online)),
+  which a restart does not clear. Guesses against a second factor have a stored lockout
   ([configuration.md](configuration.md#two-factor-authentication)).
 - AAL3 is not claimed for any path.
+
+## Guessing master passwords online
+
+Master password checks before login (the password grant, the two-step recovery form and the
+e-mail code request) are limited twice. In-memory token buckets per IP, per (address, IP) and per
+address come first; they are cheap, but start empty after a restart and are per instance. Behind
+them every check is counted in the database per login address: `WARDEND_LOGIN_LOCKOUT_THRESHOLD`
+(default 5) failures in a row start a waiting window that doubles per further window up to
+`WARDEND_LOGIN_LOCKOUT_MAX` (default 1m to 1h). With the defaults, an address gets at most 35
+guesses before the windows reach an hour, and 5 an hour after that, from however many IP
+addresses the guesses come ([configuration.md](configuration.md#security-limits-and-proxies)).
+
+- **The correct password is refused during a window**, with the same 429 and `Retry-After` as a
+  wrong one. Otherwise the answer would tell a guesser that the guess was right, and the window
+  would not slow guessing down at all.
+- **Devices that logged in before keep working.** A request from a device that has completed a
+  login for the account before is counted on its own row, with the same limits, and the address's
+  window does not apply to it. An outsider who knows only the address cannot name such a device
+  (device identifiers are random and only the account's clients know them), so they can keep the
+  address in windows but not the owner's existing devices. Someone who holds a device identifier
+  of the account gets that device's budget, not an unlimited one; wrong passwords from a known
+  device open a window for that device only. A removed device loses this.
+- **Nobody can lock an account for good.** There is no permanent lock. During an address window a
+  new device cannot log in with the password, even the right one. The owner can wait for the
+  window to end, log in on a device that has logged in before, use a passkey, or use login with
+  device from a logged-in device. Sessions that exist keep working (refresh tokens are not
+  counted). The owner is mailed when the first window since the last correct password starts,
+  for the address or for one of their devices. A correct password on a known device resets that
+  device's count only, so an outsider's count on the address is not reset by the owner's logins. This is a deliberate trade-off
+  against NIST SP 800-63B-4 section 3.2.2, which asks for at most 100 consecutive failures
+  before the authenticator is disabled: wardend never disables the password, but the waiting
+  windows hold a guesser to a few attempts an hour long before 100.
+- **Addresses without an account look the same.** The count is keyed by a keyed hash (with
+  `code.key`) of the normalised address, not by account, so an unknown address is counted,
+  refused, answered and timed like a known one; the dummy password hashing for unknown addresses
+  stays. Only the owner of a real account gets the mail, sent so that the request takes the same
+  time either way.
+- **Two-step login has its own lockout.** A correct password ends the password count; wrong
+  second factors after it count only towards `WARDEND_TWO_FACTOR_LOCKOUT_THRESHOLD`.
 
 ## Cryptographic inventory
 
@@ -369,6 +409,7 @@ Values keyed with `code.key`:
 | Value | Algorithm | Notes |
 | --- | --- | --- |
 | E-mailed and typed codes: e-mail two-step codes, protected-action codes, Send e-mail codes, e-mail change codes, the access code of a login-with-device request | HMAC-SHA256, the stored value is the hex of the result | Digits from the random generator: 6 by default, 6 to 20 for e-mail two-step codes. E-mail two-step codes last 10 minutes by default and Send codes 5 minutes. A code is void after a few wrong guesses. |
+| Login throttle row key: the normalised login address, or an account and device | HMAC-SHA256 | The database holds this hash, never the address ([Guessing master passwords online](#guessing-master-passwords-online)). |
 | Next refresh token | HMAC-SHA256 of the previous token | Makes concurrent refreshes with one token give one successor. |
 | Identity provider tokens (access and refresh token of the provider) | AES-256-GCM, random 96-bit nonce, bound to its database row | Stored only for single sign-on. ID tokens are not stored. |
 | The pending single sign-on login in the browser cookie | AES-256-GCM | Valid for 10 minutes. |
@@ -429,6 +470,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | --- | --- | --- | --- |
 | `user logged in` | info | `user`, `method`, `ip` | A login finished. `method` is `password` (also login with device), `webauthn` (passkey), `userapikey` or `sso`. Organization API key logins are not logged apart from the request line. |
 | `login failed` | info | `reason`, `ip` | A password or login-with-device login failed. `reason` is `password`, `auth request` or `unknown user`. It has no `user`: the log does not say which account was tried, and an unknown account looks the same as a wrong password. |
+| `password logins paused after repeated failures` | warn | `until`, `window`, `known_device`, `ip` | A waiting window of the password throttle started. It has no `user`: the address is not logged. |
 | `2fa login failed` | info | `user`, `provider`, `ip` | A wrong second factor. `provider` is the number of the type (0 authenticator, 1 e-mail, 2 Duo, 3 YubiKey, 7 WebAuthn, 8 recovery code). |
 | `two-step login locked after repeated failures` | warn | `user`, `until`, `ip` | The lockout started; the owner gets a mail. |
 | `api key login failed` | info | `user`, `ip` | A wrong personal API key for a known account. |
@@ -460,7 +502,8 @@ address, and shown to organization admins ([above](#what-the-server-stores)).
 - Weak master passwords, phishing, malware on the devices of users.
 - Denial of service by someone with enough bandwidth. There are rate limits and size limits
   ([configuration.md](configuration.md)), but no promise.
-- More than one server instance (rate limits and WebSocket state live in memory).
+- More than one server instance (rate limits and WebSocket state live in memory; the persistent
+  login throttle and the two-step login lockout are in the database and shared).
 - Deployments without TLS in front, or with a deliberately weakened configuration.
 
 ## Hardening that is built in

@@ -2,7 +2,6 @@ package httpx
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +68,7 @@ func TestDecodeFormRefusesUnstorableText(t *testing.T) {
 // The database's refusal of such text, from any other input, is the
 // client's error: 400, not 500.
 func TestWriteErrorUnstorableTextIsBadRequest(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	for _, err := range []error{
 		fmt.Errorf("create device: %w", db.ErrUnstorableText),
 		Internal(fmt.Errorf("save: %w", db.ErrUnstorableText)),

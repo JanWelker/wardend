@@ -116,8 +116,9 @@ env:
     Makefile
     .golangci.yml
   # The tests also open files outside the Go tree: docs/configuration.md
-  # (internal/api/accounts), the chart templates (internal/server) and
-  # .upstream/*.json (scripts/upstream).
+  # (internal/api/accounts), the chart templates (internal/server),
+  # .upstream/*.json (scripts/upstream) and the Dockerfile and README.md
+  # (internal/api/web: the claimed server version against the web vault pin).
   PATHS_GO_TEST: |
     **/*.go
     cmd/**
@@ -132,6 +133,8 @@ env:
     docs/configuration.md
     charts/wardend/templates/**
     .upstream/**
+    Dockerfile
+    README.md
   # The binary: test files and testdata are not compiled into it. Go files
   # outside cmd/ and internal/ count too, since a package anywhere in the
   # module can be imported. A new top-level package directory with embedded
@@ -397,7 +400,8 @@ jobs:
       - if: steps.paths.outputs.match == 'true'
         run: make vuln
 
-  # go mod verify checks the module cache against go.sum; tidy must be a no-op.
+  # go mod verify checks the module cache against go.sum; tidy must be a no-op;
+  # every module's licence must be on the allow-list.
   modules:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -416,6 +420,11 @@ jobs:
           go-version-file: go.mod
       - if: steps.paths.outputs.match == 'true'
         run: make tidy
+      # The licences of the modules compiled into the binary must be on the
+      # allow-list in scripts/licenses (the texts are the ones the release
+      # ships in /licenses).
+      - if: steps.paths.outputs.match == 'true'
+        run: make licenses
 
   # Native cross-compilation, CGO off: the binary must be fully static.
   build:

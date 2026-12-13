@@ -116,6 +116,7 @@ func TestLoadRejects(t *testing.T) {
 		{"int too low", []string{"WARDEND_SMTP_PORT", "0"}, "must be between"},
 		{"int too high", []string{"WARDEND_SMTP_PORT", "70000"}, "must be between"},
 		{"iterations too low", []string{"WARDEND_PASSWORD_ITERATIONS", "10"}, "must be between"},
+		{"client KDF iterations above what a client may choose", []string{"WARDEND_CLIENT_KDF_ITERATIONS", "2000001"}, "must be between"},
 		{"bad int64", []string{"WARDEND_MAX_JSON_BODY", "1.5"}, "invalid integer"},
 		{"int64 low", []string{"WARDEND_MAX_JSON_BODY", "10"}, "must be between"},
 		{"bad duration", []string{"WARDEND_SMTP_TIMEOUT", "soon"}, "invalid duration"},
@@ -176,6 +177,7 @@ func TestLoadAccepts(t *testing.T) {
 		{"postgres url", []string{"WARDEND_DATABASE_URL", "postgres://app:pw@db.example.com/app"}},
 		{"pool settings", []string{"WARDEND_DATABASE_MAX_OPEN_CONNS", "20", "WARDEND_DATABASE_MAX_IDLE_CONNS", "20",
 			"WARDEND_DATABASE_CONN_MAX_LIFETIME", "0s", "WARDEND_DATABASE_STARTUP_TIMEOUT", "0s"}},
+		{"client KDF iterations at the maximum", []string{"WARDEND_CLIENT_KDF_ITERATIONS", "2000000"}},
 		{"ignore sqlite", []string{"WARDEND_DATABASE_IGNORE_SQLITE", "true"}},
 		{"no connection cap", []string{"WARDEND_HTTP_MAX_CONNECTIONS", "0", "WARDEND_UNAUTH_HASH_CONCURRENCY", "4"}},
 	}

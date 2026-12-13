@@ -39,6 +39,15 @@ import (
 // gate features on it ("individual cipher key encryption" 2024.2.0, mobile
 // MasterPasswordUnlockData 2025.8.0, ...), so it must track the newest server
 // feature set wardend supports, independent of wardend's own version.
+//
+// It is deliberately not the version of the bundled web vault: a client that
+// sees a newer server version uses the endpoints of that version, and raising
+// the claim is a decision about what the server implements, taken together
+// with the port of those endpoints. It may never exceed the web vault the
+// image ships (the web vault would then expect a server newer than the one it
+// is served by); TestCompatVersionNotNewerThanWebVault checks that against
+// WEB_VAULT_VERSION in the Dockerfile, which Renovate bumps. Raise it when a
+// web vault bump brings a server feature the port implements.
 const compatVersion = "2026.6.0"
 
 const timeFormat = "2006-01-02T15:04:05.000000Z"

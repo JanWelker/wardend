@@ -3,7 +3,6 @@ package identity_test
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +41,7 @@ func newDeviceMailServer(t *testing.T, require bool) (*testutil.Server, *failing
 	clk := clock.NewFake(testutil.Epoch)
 	notifier := &app.RecordingNotifier{}
 	srvApp, err := server.New(context.Background(), cfg, server.Options{
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: clk, Mailer: mailer, Notifier: notifier})
+		Log: slog.New(slog.DiscardHandler), Clock: clk, Mailer: mailer, Notifier: notifier})
 	if err != nil {
 		t.Fatal(err)
 	}

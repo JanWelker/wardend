@@ -82,7 +82,7 @@ func TestConfigurationDocStatesKDFFloor(t *testing.T) {
 			t.Errorf("doc understates the floor: %q", bad)
 		}
 	}
-	for _, want := range []string{"is also the floor", "2000000", "2 to 10 iterations", "15 to 1024 MiB", "parallelism 1 to 16"} {
+	for _, want := range []string{"is also the floor", "100000 to 2000000", "2 to 10 iterations", "15 to 1024 MiB", "parallelism 1 to 16"} {
 		if !strings.Contains(row, want) {
 			t.Errorf("doc row misses %q", want)
 		}

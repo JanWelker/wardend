@@ -477,12 +477,14 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | `msg` | Level | Fields | When |
 | --- | --- | --- | --- |
 | `user logged in` | info | `user`, `method`, `ip` | A login finished. `method` is `password` (also login with device), `webauthn` (passkey), `userapikey` or `sso`. Organization API key logins are not logged apart from the request line. |
-| `login failed` | info | `reason`, `ip` | A password or login-with-device login failed. `reason` is `password`, `auth request` or `unknown user`. It has no `user`: the log does not say which account was tried, and an unknown account looks the same as a wrong password. |
+| `login failed` | info | `reason`, `ip`, `user` | A password or login-with-device login failed. `reason` is `password`, `auth request` or `unknown user`. `user` is the id of the account the address belongs to and is left out when there is none, so the line for an unknown address has no `user` (the answer to the client is the same either way). |
 | `password logins paused after repeated failures` | warn | `until`, `window`, `known_device`, `ip` | A waiting window of the password throttle started. It has no `user`: the address is not logged. |
 | `2fa login failed` | info | `user`, `provider`, `ip` | A wrong second factor. `provider` is the number of the type (0 authenticator, 1 e-mail, 2 Duo, 3 YubiKey, 7 WebAuthn, 8 recovery code). |
 | `two-step login locked after repeated failures` | warn | `user`, `until`, `ip` | The lockout started; the owner gets a mail. |
 | `api key login failed` | info | `user`, `ip` | A wrong personal API key for a known account. |
 | `passkey login failed` | info | `ip` | An invalid passkey assertion. |
+| `token check failed` | info | `route`, `ip`, `reason`, `user` | A request carried a bearer token the server refused. `user` is present when the token was a valid one for an account. At most ten lines a minute; the next line after a flood has `suppressed`, the number left out. The `request` line of each is always written. |
+| `rate limit refused a request` | warn | `route`, `ip`, `req_id`, `user` | A request was answered 429 by a rate limit. `user` is present when the account is known. Throttled like `token check failed`. |
 | `refresh token reuse detected, device session ended` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
 | `sso refresh refused, session ended` | info | `user`, `device`, `err` | The provider ended the session. |
 | `sso: account created`, `sso: identity linked to an existing account` | info | `user`, `ip` | First login with single sign-on. |
@@ -496,7 +498,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 To tie a line to an account, take its `user` value and look it up in the database
 (`SELECT email FROM users WHERE uuid = '...'`, or the PostgreSQL equivalent). The admin panel does
 not print ids. A logged-in user's own id is the `id` of `GET /api/accounts/profile`. Lines without a
-`user` (`login failed`, `passkey login failed`) can be tied to a login attempt only by `ip` and
+`user` (`login failed` for an unknown address, `passkey login failed`) can be tied to a login attempt only by `ip` and
 time, and to the `request` line of the same `req_id`.
 
 Organization audit events are not in the log: they are stored in the database, with the client

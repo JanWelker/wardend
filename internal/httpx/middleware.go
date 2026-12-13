@@ -84,12 +84,17 @@ func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(s.ResponseWriter).Hijack()
 }
 
+// refusalLogBurst is how many rate-limit refusals per minute get a line of
+// their own (the access line of each is always written).
+const refusalLogBurst = 10
+
 // Logging logs one line per request: method, route pattern, status, size,
 // duration and client IP. The path is logged only at debug level: it carries
 // the sites in users' vaults (/icons/<domain>/...), Send access ids and other
 // per-user values, and together with the IP the info log would list them per
 // client. The query string (tokens), bodies and headers are never logged.
 func Logging(log *slog.Logger) Middleware {
+	refusals := NewLogThrottle(refusalLogBurst, time.Minute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -111,12 +116,28 @@ func Logging(log *slog.Logger) Middleware {
 			attrs := []any{"method", r.Method, "route", route, "status", sw.status,
 				"bytes", sw.bytes, "duration_ms", time.Since(start).Milliseconds(), "ip", ClientIPString(ctx),
 				"req_id", RequestID(ctx)}
+			attrs = append(attrs, userAttr(ri.user)...)
 			if log.Enabled(ctx, slog.LevelDebug) {
 				attrs = append(attrs, "path", LogSafe(r.URL.Path))
 			}
 			log.Log(ctx, lvl, "request", attrs...)
+			if sw.status == http.StatusTooManyRequests {
+				// A refusal by a rate limit is a security event of its own, on
+				// by default, but a flood of them must not fill the log.
+				refusals.Log(ctx, log, slog.LevelWarn, "rate limit refused a request",
+					append([]any{"route", route, "ip", ClientIPString(ctx), "req_id", RequestID(ctx)}, userAttr(ri.user)...)...)
+			}
 		})
 	}
+}
+
+// userAttr is the "user" attribute of a log line, or nothing when the account
+// is not known.
+func userAttr(id string) []any {
+	if id == "" {
+		return nil
+	}
+	return []any{"user", id}
 }
 
 func isStaticPath(p string) bool {

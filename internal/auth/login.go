@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -136,6 +137,30 @@ func mustIdentity(ctx context.Context) *Identity {
 // ErrUnauthenticated is returned by Authenticate for any failure.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
+// failure is the error of a token that failed a check after its signature
+// verified: it names the account the token was issued to (an id the server
+// signed, safe to log) and a short reason for the log.
+type failure struct {
+	user, reason string
+	err          error
+}
+
+func (f *failure) Error() string { return f.err.Error() }
+func (f *failure) Unwrap() error { return f.err }
+
+func failed(user, reason string, err error) error {
+	return &failure{user: user, reason: reason, err: fmt.Errorf("%w: %w", ErrUnauthenticated, err)}
+}
+
+// failureOf returns the account id and the reason of a failed check.
+func failureOf(err error) (user, reason string) {
+	var f *failure
+	if errors.As(err, &f) {
+		return f.user, f.reason
+	}
+	return "", "token"
+}
+
 // Authenticate verifies an access token and loads its user and device. It
 // fails when the token is invalid or expired, the device was removed, the
 // user is disabled, or the security stamp changed since the token was
@@ -151,17 +176,17 @@ func (a *Auth) Authenticate(ctx context.Context, st *store.Store, token string) 
 	}
 	u, err := st.GetUser(ctx, c.Subject)
 	if err != nil {
-		return nil, fmt.Errorf("%w: user: %w", ErrUnauthenticated, err)
+		return nil, failed(c.Subject, "user", fmt.Errorf("user: %w", err))
 	}
 	if !u.Enabled {
-		return nil, fmt.Errorf("%w: user disabled", ErrUnauthenticated)
+		return nil, failed(u.ID, "disabled", errors.New("user disabled"))
 	}
 	if !crypto.ConstantTimeEqual(u.SecurityStamp, c.SecurityStamp) {
-		return nil, fmt.Errorf("%w: security stamp changed", ErrUnauthenticated)
+		return nil, failed(u.ID, "stamp", errors.New("security stamp changed"))
 	}
 	d, err := st.GetDevice(ctx, c.Device, u.ID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: device: %w", ErrUnauthenticated, err)
+		return nil, failed(u.ID, "device", fmt.Errorf("device: %w", err))
 	}
 	return &Identity{User: u, Device: d, Claims: c}, nil
 }
@@ -181,19 +206,32 @@ func BearerToken(r *http.Request) string {
 // Organization role guards are built on top of it in the orgs module: a
 // middleware that reads auth.User(ctx), loads the membership for the
 // {orgId} path value and checks the role.
-func (a *Auth) Require(st *store.Store, log interface {
-	Debug(msg string, args ...any)
-}) httpx.Middleware {
+//
+// A failed check is logged at info with the route, the client address, a short
+// reason and, when the token was a valid one for an account, its id; at most
+// a few lines a minute, so a flood of bad tokens cannot fill the log (the
+// access line of each request is always written). The token and the error
+// text are never logged above debug.
+func (a *Auth) Require(st *store.Store, log *slog.Logger) httpx.Middleware {
+	failures := httpx.NewLogThrottle(10, time.Minute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id, err := a.Authenticate(r.Context(), st, BearerToken(r))
 			if err != nil {
 				if log != nil {
+					user, reason := failureOf(err)
+					httpx.SetLogUser(r.Context(), user)
+					attrs := []any{"route", httpx.RouteOf(r), "ip", httpx.ClientIPString(r.Context()), "reason", reason}
+					if user != "" {
+						attrs = append(attrs, "user", user)
+					}
+					failures.Log(r.Context(), log, slog.LevelInfo, "token check failed", attrs...)
 					log.Debug("authentication failed", "path", r.URL.Path, "err", err.Error())
 				}
 				httpx.WriteError(w, r, nil, httpx.Unauthorized("Unauthorized."))
 				return
 			}
+			httpx.SetLogUser(r.Context(), id.User.ID)
 			next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
 		})
 	}

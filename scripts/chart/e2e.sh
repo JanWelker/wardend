@@ -57,7 +57,7 @@ CLUSTER="${CLUSTER:-wardend-e2e}"
 VARIANT="${E2E_VARIANT:-sqlite}"
 # Defaults for `make chart-e2e`; CI passes its own from ci.yml (keep them equal).
 # renovate: datasource=github-releases depName=cloudnative-pg/cloudnative-pg extractVersion=^v(?<version>.+)$
-CNPG_VERSION="${CNPG_VERSION:-1.30.3}"
+CNPG_VERSION="${CNPG_VERSION:-1.31.0}"
 # SHA-256 of the operator manifest of CNPG_VERSION; change both together.
 CNPG_MANIFEST_SHA256="${CNPG_MANIFEST_SHA256:-31b9ff24a7e69de6d2742ffc7f3bfb0363da0a98f5f1495bc625a2ee48177251}"
 CNPG_TIMEOUT="${CNPG_TIMEOUT:-8m}"

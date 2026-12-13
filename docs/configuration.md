@@ -228,7 +228,7 @@ the proxy and shares one bucket.
 | `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
 | `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
 | `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |
-| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. |
+| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. The same number caps the notices of changed security settings per event and address (they do not count against `WARDEND_MAIL_UNAUTH_PER_HOUR`). |
 | `WARDEND_MAIL_UNAUTH_PER_HOUR` | `300` | Such mails to all addresses together per hour (1 to 1000000). |
 | `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |
@@ -257,6 +257,18 @@ directory. It does not edit configuration.
 Mail is enabled when both `WARDEND_SMTP_HOST` and `WARDEND_SMTP_FROM` are set; setting
 only one is an error. Without mail, features that need it (signup verification,
 device email, email two-factor, account recovery, invitations by mail) are unavailable.
+
+With mail enabled the owner of an account is also told when a security setting of it
+changes: master password or KDF, email address (mailed to the old address, which is not told
+the new one), key rotation, two-step login turned on, off, or a method added or removed
+(also by the server administrator), passkey added or removed, recovery code viewed, personal API
+key viewed or rotated, sessions deauthorized. Each mail names the event, the time (UTC), the
+client address and the device type, and what to do if it was not the owner; it carries no code,
+token or link. There is no setting to turn them off. At most
+`WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` mails per event and address go out per hour, so a client
+that repeats an action cannot flood a mailbox. A full queue or a failed delivery is only logged.
+Emergency-access takeovers and account-recovery resets by an organization administrator already
+send their own mails.
 
 Organization invitations work without mail, but nobody is added to an organization without
 accepting: the invited member stays Invited until they open their invitation link, log in (or

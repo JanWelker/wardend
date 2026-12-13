@@ -192,7 +192,7 @@ and keep that machine's access small.
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |
 | The SSO provider and its client secret | The provider decides who can log in as whom: whoever controls it, or an account at it that is linked to a wardend user, can open that user's session. The vault stays encrypted with the master password, which the provider never sees. | Sessions for linked users; not vault contents. |
 | The reverse proxy and the TLS certificate | The proxy sees all traffic in clear text, including login hashes and tokens, and can serve changed web vault code. | As a compromised server. |
-| SMTP credentials and the e-mail accounts of users | E-mail is used for invitations, verification and e-mail codes. | Takeover of flows that rely on a mailed link or code. |
+| SMTP credentials and the e-mail accounts of users | E-mail is used for invitations, verification, e-mail codes and notices of changed security settings. | Takeover of flows that rely on a mailed link or code. |
 | The host and the container runtime | Whoever controls them controls the server. | See above. |
 
 ## What other parties learn

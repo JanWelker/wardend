@@ -214,6 +214,7 @@ func (h *handler) activateAuthenticator(w http.ResponseWriter, r *http.Request) 
 	}
 	h.d.Limits.TwoFactor.Refund(limKey)
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, authenticatorBody(true, key, "twoFactorAuthenticatorUpdate"))
 }
 
@@ -236,6 +237,7 @@ func (h *handler) disableAuthenticator(w http.ResponseWriter, r *http.Request) e
 	if !crypto.ConstantTimeEqual(c.Binding, req.Key) {
 		return httpx.BadRequest(msgVerifyFailed)
 	}
+	removed := false
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeAuthenticator)
 	switch {
 	case err == nil:
@@ -255,10 +257,11 @@ func (h *handler) disableAuthenticator(w http.ResponseWriter, r *http.Request) e
 			return httpx.Internal(err)
 		}
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
+		removed = true
 	case !errors.Is(err, store.ErrNotFound):
 		return httpx.Internal(err)
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, removed); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)

@@ -1061,6 +1061,9 @@ func TestKeyRotation(t *testing.T) {
 	if st := alice.PostJSON(path, bad, nil); st != http.StatusBadRequest {
 		t.Fatalf("changed public key: %d", st)
 	}
+	if n := len(srv.Mailer.Sent()); n != 0 {
+		t.Fatalf("%d mails after refused rotations", n)
+	}
 	// Nothing changed so far.
 	var c map[string]any
 	alice.MustGetJSON("/api/ciphers/"+c1, &c)
@@ -1069,6 +1072,9 @@ func TestKeyRotation(t *testing.T) {
 	}
 	if st, msg := alice.ErrorMessage("POST", path, build(c1, c2)); !is2xx(st) {
 		t.Fatalf("rotation: %d %s", st, msg)
+	}
+	if m, ok := srv.Mailer.Last("SecurityChange", alice.Email); !ok || m.Args["event"] != "keys-rotated" || len(srv.Mailer.Sent()) != 1 {
+		t.Fatalf("mails after rotation: %+v", srv.Mailer.Sent())
 	}
 	if st := alice.GetJSON("/api/sync", nil); st != http.StatusUnauthorized {
 		t.Fatalf("old token still valid: %d", st)

@@ -49,7 +49,8 @@ volume encryption if you need that.
 
 Logs: at `info` and above the log names routes, not paths, query strings, bodies, tokens, e-mail
 addresses, Send ids or icon domains. `debug` logs real paths; do not leave it on
-([configuration.md](configuration.md#core)).
+([configuration.md](configuration.md#core)). What the login and security lines hold, and how to
+tie one to an account, is in [The security log](#the-security-log).
 
 ## What the server never sees
 
@@ -184,6 +185,249 @@ and keep that machine's access small.
   the clients and sends the e-mail address or user name being checked, together with the key.
 - Mail goes through your SMTP server in the clear form it is sent.
 
+## Login paths and sessions
+
+This section says how a person can log in, which paths ask for two-step login, how long a session
+lasts and what ends it. Two-step login is optional for each account. No setting makes it
+mandatory for every account; an organization's two-step login policy requires it of that
+organization's members.
+
+### Which login paths ask for two-step login
+
+All logins go to `POST /identity/connect/token`; the grant type tells the paths apart.
+
+| Path | Grant | Two-step login | Notes |
+| --- | --- | --- | --- |
+| Master password | `password` | Asked, when the account has it. | Wrong second factors are counted and lock two-step login for a while ([configuration.md](configuration.md#two-factor-authentication)). |
+| Login with device | `password` with an `auth_request` | Asked, when the account has it. | The approval from a device that is already logged in replaces the master password only. The request is used up after the second factor passed. It must be used within 5 minutes of its creation, from the same address and by the device that asked. |
+| Single sign-on | `authorization_code` | Asked after the provider's login, when the account has it. | The provider decides who the user is; wardend's own two-step login comes on top. |
+| Passkey login | `webauthn` | **Not asked.** | The passkey is the whole login: the server requires user verification (PIN or biometrics on the authenticator) and checks it on every assertion. An organization's two-step login policy is still enforced for a user who has no two-step login set up. |
+| Personal API key | `client_credentials`, scope `api` | **Not asked.** | The key is a second secret by itself (30 random characters, about 178 bits). It gets an access token and no refresh token: the client logs in with the key again. The key is deleted when the master password changes, on "Deauthorize sessions" and on key rotation, and viewing it in a client creates a new one. |
+| Organization API key | `client_credentials`, scope `api.organization` | Not applicable. | It identifies an organization, not a person. The access token lasts 1 hour and is not renewed. |
+| Refresh token | `refresh_token` | Not asked again. | It continues a session whose login already passed ([Sessions](#sessions-and-token-lifetimes)). |
+| "Remember this device" | the remember token, sent as the second factor | Replaces the second factor on that device. | Valid for `WARDEND_2FA_REMEMBER_LIFETIME` (30 days by default), only on the device it was issued to, and ended by every security stamp change, by removing the device and by using the recovery code. `WARDEND_DISABLE_2FA_REMEMBER=true` turns it off. |
+| Recovery code | sent as the second factor | Is the second factor. | Using it removes every second factor of the account and the remembered devices, and mails the owner. |
+
+With `WARDEND_SSO_ONLY=true` the password grant (which carries login with device), passkey login and
+the personal API key are refused.
+
+None of these paths record in the access token how the user logged in or whether a second factor
+was used: the token's `amr` claim is `Application` for all of them, and the server does not restrict
+routes by login path. A session opened with a personal API key can do what any other session can,
+except that actions that ask for the master password (changing two-step login, creating a passkey,
+rotating the personal API key, deleting the account) still ask for it.
+
+### Sessions and token lifetimes
+
+| What | Form | Lifetime | Setting |
+| --- | --- | --- | --- |
+| Access token | RS256 JWT | 2 hours | `WARDEND_ACCESS_TOKEN_LIFETIME` (5m1s to 24h) |
+| Refresh token | 48 random bytes, stored as a SHA-256 hash, one per device | 30 days, 90 days on mobile devices, counted from the last refresh | `WARDEND_REFRESH_TOKEN_LIFETIME`, `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` |
+| Refresh chain | all refresh tokens that follow one login | 90 days from the login, however often the device refreshes | `WARDEND_REFRESH_CHAIN_LIFETIME` |
+| Remember-device token | RS256 JWT, its hash stored on the device | 30 days | `WARDEND_2FA_REMEMBER_LIFETIME` |
+| Login-with-device request | row in the database | 15 minutes to answer, 5 minutes to log in with an approval | fixed |
+| Organization API key access token | RS256 JWT | 1 hour | fixed |
+| Admin panel session | RS256 JWT cookie, session kept in memory | 20 minutes, 12 hours at most | `WARDEND_ADMIN_SESSION_LIFETIME` |
+
+The lifetimes of mailed links and one-time codes are in the [inventory](#cryptographic-inventory)
+and in [configuration.md](configuration.md#accounts-and-signups).
+
+Why these values:
+
+- The access token, refresh token and mobile refresh token defaults are the ones vaultwarden uses,
+  so the official clients behave as they do against it.
+- An access token is not trusted for its whole lifetime. Every request loads the user and the device
+  and compares the token's security stamp with the account's, so a disabled account, a removed
+  device or a changed stamp stops the token at once. The lifetime only bounds a token that nothing
+  has revoked.
+- Each refresh issues a new refresh token and moves its expiry forward. The absolute chain limit is
+  wardend's addition: without it a device that refreshes in time would never log in again.
+- The previous refresh token is accepted for 60 seconds after a refresh, so two processes of one
+  client that refresh at the same moment end up with the same new token. A refresh token from an
+  older generation ends the device's session: a copy of the token is in other hands, and the server
+  cannot tell which holder is the owner.
+- Each refresh checks again that the user is enabled, that the security stamp is the one the chain
+  started under and, for single sign-on, that the provider session is alive (unless
+  `WARDEND_SSO_AUTH_ONLY_NOT_SESSION=true`).
+
+**What "log out" ends.** The server has no logout request. Logging out in a client discards the
+tokens on that device and the server is not told; mobile apps only ask it to forget the device's
+push token. The refresh token, and a copy of it, keeps working until it expires or something below
+ends it. To end a session on the server:
+
+| Action | Ends |
+| --- | --- |
+| Remove a device (`DELETE /api/devices/{id}`) | That device: its access tokens, refresh token and remember token stop at once, and its pending login-with-device requests are deleted. |
+| Deauthorize sessions (`POST /api/accounts/security-stamp`; asks for the master password again) | Every session of the account: new security stamp, refresh tokens and remember tokens revoked, login-with-device requests deleted, every device removed, the personal API key deleted. |
+| Change of master password, KDF settings or e-mail address, or key rotation | Every session through the new security stamp and revoked refresh tokens (the device rows stay, and the remember tokens are cleared). A password change and a key rotation also delete the personal API key. |
+| Admin panel: Deauthorize, Disable, Unlink SSO; **Sign out all users** | The user's sessions, or everyone's. |
+| A new `rsa_key.pem` or `code.key` | Every session of every user ([below](#if-someone-reads-the-data-directory-or-a-backup)). |
+| Reuse of an older refresh token | The session of that device. |
+
+An access token that was already issued stops working at its next use after any of these, because
+of the stamp, device and enabled checks, not at the end of its 2 hours.
+
+**Concurrent sessions are not limited.** An account can be logged in on any number of devices at
+once; a new login does not end the others, and the server sets no cap on devices or sessions per
+account. A session belongs to a device identifier, which the client chooses: a second login with the
+same identifier replaces that device's refresh token, while access tokens it already holds keep
+working until they expire or are revoked. A login from a device identifier the account does not
+know yet mails the owner (when SMTP is configured; `WARDEND_REQUIRE_DEVICE_EMAIL` makes the mail
+a condition). Failed logins are limited per address and per account, not the number of sessions.
+
+### Assurance levels (NIST SP 800-63B)
+
+This is the maintainer's own reading of the authenticator assurance levels (AAL) of NIST SP 800-63B-4
+against what the code does. It is a self-assessment, not a certification, nobody outside the
+project has checked it, and wardend is one part of a login: the official clients do the work on
+the user's side, and the master password's length and content can only be checked there, because
+the server receives a hash. The claims below are the highest level each path can reasonably
+make under the settings given; they are not something wardend enforces or reports.
+
+| Login | Highest level | What it depends on |
+| --- | --- | --- |
+| Master password only | AAL1 | Single factor. |
+| Master password and an authenticator app (TOTP) | AAL2 | Remember-device off (below). The code is single-use: a time step is accepted once. |
+| Master password and a YubiKey OTP | AAL2 | Remember-device off. The OTP is checked by Yubico's validation service. |
+| Master password and a WebAuthn security key | AAL2 | Remember-device off. The server asks for user presence, not user verification, for this second factor. It does not check attestation or whether the key can be exported, so AAL3 is not claimed. |
+| Master password and Duo | No claim | Not assessed: the level depends on how the Duo application is set up. |
+| Master password and an e-mail code | AAL1 | SP 800-63B-4 does not allow e-mail as an out-of-band authenticator. Do not count an account that has only e-mail codes. |
+| Master password and a remember-device token | AAL1 | A "remember this device" token stands in for the second factor ([above](#which-login-paths-ask-for-two-step-login)). |
+| Recovery code | No claim | It is an account recovery step, and the session that follows has no second factor. |
+| Login with device | AAL1 at most | The approval of another session is not an authenticator type of the standard. A second factor, when the account has one, is still asked. |
+| Passkey login | AAL2 | The server requires user verification and user presence, and the passkey is bound to the server's domain. It is not AAL3: attestation and the backup flags are not checked, so the server cannot tell a device-bound key from a synced one. |
+| Personal API key | AAL1 | A random secret, single factor, can be replayed. |
+| Single sign-on | The provider's level | wardend sends no `acr_values` or `max_age` and checks no `acr`, `amr` or `auth_time` of the ID token, so it cannot know or enforce the provider's level. Its own two-step login comes on top when the account has it. |
+
+AAL2 also needs the reauthentication limits of the standard (an overall time limit of 24 hours
+and an inactivity limit of 1 hour, both recommendations). With the default lifetimes the overall
+limit is 90 days and the inactivity limit 30 days. The settings that come closest, all in
+[configuration.md](configuration.md#accounts-and-signups):
+
+| Setting | Value for AAL2 |
+| --- | --- |
+| `WARDEND_REFRESH_CHAIN_LIFETIME` | `24h`: the user logs in again, with both factors, every 24 hours. |
+| `WARDEND_REFRESH_TOKEN_LIFETIME`, `WARDEND_MOBILE_REFRESH_TOKEN_LIFETIME` | `1h`, the lowest value, which is also the most `WARDEND_ACCESS_TOKEN_LIFETIME` can then be. A device that stops refreshing loses its session 1 hour after its last refresh. |
+| `WARDEND_ACCESS_TOKEN_LIFETIME` | `1h` or less. |
+| `WARDEND_DISABLE_2FA_REMEMBER` | `true`. |
+| `WARDEND_EMAIL_2FA_ENABLED` | `false`, so that e-mail codes are not offered. An account whose only second factor is an e-mail code cannot log in afterwards until its second factor is removed in the admin panel and set up again. |
+
+Beyond the settings:
+
+- Every account must have a second factor of an accepted type. There is no server-wide
+  requirement; users turn it on themselves, or an organization's policy requires it of its members.
+- The personal API key signs in without a second factor. It is not turned off by any setting except
+  `WARDEND_SSO_ONLY`; accounts that must stay at AAL2 must not use one.
+- A client's vault timeout (locking the vault) happens in the client. The server never sees it and
+  it does not count as reauthentication.
+- Guesses against the master password are limited by in-memory rate limits per address and per
+  account, which a restart clears. Guesses against a second factor have a stored lockout
+  ([configuration.md](configuration.md#two-factor-authentication)).
+- AAL3 is not claimed for any path.
+
+## Cryptographic inventory
+
+Every key, algorithm and lifetime the server uses, so that a reviewer does not have to read the
+code. The vault's own encryption (AES-256 and the key derivation of the master key) belongs to the
+clients and is not listed; the server only checks the form of what it stores. All random values come
+from `crypto/rand`. All secret comparisons are constant time.
+
+Keys of the server, both in the data directory with mode `0600`, both outside the database:
+
+| Key | Use | Algorithm and size | Lifecycle |
+| --- | --- | --- | --- |
+| `rsa_key.pem` | Signs every token of the table below | RSA 2048 bits, RS256 (RSASSA-PKCS1-v1_5 with SHA-256); a smaller key is refused at start. | Created at the first start. No scheduled rotation: replaced by deleting the file, which ends every session ([above](#if-someone-reads-the-data-directory-or-a-backup)). |
+| a key derived from `rsa_key.pem` | Picks which KDF settings the server answers for an unknown e-mail address, so that the answer does not tell whether an account exists | HMAC-SHA256 with the private exponent as the key, one fixed label | Changes with the key. |
+| `code.key` | Everything below that is keyed with it | 32 random bytes, hex in the file. One key per purpose is derived with HKDF-SHA256. | Created at the first start. No scheduled rotation: replacing it ends every session, voids pending codes and makes sealed provider tokens unreadable (users log in through the provider again). |
+
+Values keyed with `code.key`:
+
+| Value | Algorithm | Notes |
+| --- | --- | --- |
+| E-mailed and typed codes: e-mail two-step codes, protected-action codes, Send e-mail codes, e-mail change codes, the access code of a login-with-device request | HMAC-SHA256, the stored value is the hex of the result | Digits from the random generator: 6 by default, 6 to 20 for e-mail two-step codes. E-mail two-step codes last 10 minutes by default and Send codes 5 minutes. A code is void after a few wrong guesses. |
+| Next refresh token | HMAC-SHA256 of the previous token | Makes concurrent refreshes with one token give one successor. |
+| Identity provider tokens (access and refresh token of the provider) | AES-256-GCM, random 96-bit nonce, bound to its database row | Stored only for single sign-on. ID tokens are not stored. |
+| The pending single sign-on login in the browser cookie | AES-256-GCM | Valid for 10 minutes. |
+| Check value of the key file | HMAC-SHA256 | Lets the server notice a replaced key. |
+
+Tokens signed with `rsa_key.pem` (RS256). The kind is part of the issuer and audience, so a token
+of one kind is refused for any other:
+
+| Token | Lifetime |
+| --- | --- |
+| API access token | 2 hours (`WARDEND_ACCESS_TOKEN_LIFETIME`) |
+| Organization API key access token | 1 hour |
+| Remember-device token | 30 days (`WARDEND_2FA_REMEMBER_LIFETIME`) |
+| Organization, admin and emergency access invitation link | 120 hours (`WARDEND_INVITATION_LIFETIME`) |
+| E-mail verification, account deletion and e-mail change link | 24 hours (`WARDEND_EMAIL_TOKEN_LIFETIME`) |
+| Registration verification | 30 minutes |
+| Two-step login setup verification | 10 minutes |
+| Passkey and WebAuthn ceremony state | 17 minutes, 7 minutes for registering a passkey |
+| Send access token, Send file download link | 5 minutes each |
+| Attachment download link | 1 minute |
+| Single sign-on e-mail code session | 5 minutes |
+| Admin panel session cookie | 20 minutes, 12 hours at most (`WARDEND_ADMIN_SESSION_LIFETIME`) |
+
+Secrets that the server stores as hashes or in clear:
+
+| Secret | Generated as | Stored as |
+| --- | --- | --- |
+| Master password hash from the client | Client, the output of its KDF | PBKDF2-HMAC-SHA256 with a 64-byte salt per user and a 32-byte result; 600000 iterations by default, stored per user and raised at the next login when the setting is raised ([configuration.md](configuration.md#key-derivation-and-password-hashing-minimums)). |
+| Refresh token | 48 random bytes, base64url | SHA-256 |
+| Personal and organization API key | 30 random letters and digits (about 178 bits) | SHA-256 |
+| Two-step login recovery code | 20 random bytes, base32 (160 bits) | SHA-256 |
+| Remember-device token | the RS256 token above | SHA-256, one per device |
+| Authenticator (TOTP) secret | 20 random bytes, base32 | **In clear**: the server needs it to check a code. HMAC-SHA1, 6 digits, 30-second steps, one step before and after accepted (`WARDEND_AUTHENTICATOR_DISABLE_TIME_DRIFT` allows only the current step), every step accepted once. |
+| Admin token | Operator, with `wardend hash` | Argon2id PHC string in the configuration ([configuration.md](configuration.md#key-derivation-and-password-hashing-minimums)). |
+| Send password | Client | PBKDF2-HMAC-SHA256 with 100000 iterations (fixed). |
+| WebAuthn credentials | Authenticator | The public key and counter, as the library stores them. |
+
+Other points:
+
+- The server speaks plain HTTP: TLS is the reverse proxy's job. The connection to PostgreSQL
+  verifies the server certificate by default, and SMTP and outbound calls use Go's TLS defaults.
+- Identity provider ID tokens are accepted with an asymmetric algorithm (RS, PS, ES or EdDSA; RSA keys
+  of 2048 bits or more) and the provider's published keys, and with HMAC only when
+  `WARDEND_SSO_ID_TOKEN_HMAC` is set. Both the request to the provider and the one-time code wardend hands the client are bound to a PKCE challenge (S256).
+- Public keys of accounts and organizations must be RSA keys of 2048 to 8192 bits.
+- The algorithms are fixed in the code, with no version tag on sealed values. wardend has no
+  scheduled key rotation and no migration plan for post-quantum algorithms: RSA signatures and
+  the clients' own cryptography are not post-quantum safe.
+
+## The security log
+
+Logs are JSON, one object per line, on stderr (`WARDEND_LOG_LEVEL`, [configuration.md](configuration.md#core)).
+Every line has `time`, `level` and `msg`. Lines about an account carry `user`, the account's
+**id** (a UUID), never the e-mail address, name or any token. `ip` is the client address as the
+server sees it (see `WARDEND_TRUSTED_PROXIES`).
+
+| `msg` | Level | Fields | When |
+| --- | --- | --- | --- |
+| `user logged in` | info | `user`, `method`, `ip` | A login finished. `method` is `password` (also login with device), `webauthn` (passkey), `userapikey` or `sso`. Organization API key logins are not logged apart from the request line. |
+| `login failed` | info | `reason`, `ip` | A password or login-with-device login failed. `reason` is `password`, `auth request` or `unknown user`. It has no `user`: the log does not say which account was tried, and an unknown account looks the same as a wrong password. |
+| `2fa login failed` | info | `user`, `provider`, `ip` | A wrong second factor. `provider` is the number of the type (0 authenticator, 1 e-mail, 2 Duo, 3 YubiKey, 7 WebAuthn, 8 recovery code). |
+| `two-step login locked after repeated failures` | warn | `user`, `until`, `ip` | The lockout started; the owner gets a mail. |
+| `api key login failed` | info | `user`, `ip` | A wrong personal API key for a known account. |
+| `passkey login failed` | info | `ip` | An invalid passkey assertion. |
+| `refresh token reuse detected, device session revoked` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
+| `sso refresh refused, session ended` | info | `user`, `device`, `err` | The provider ended the session. |
+| `sso: account created`, `sso: identity linked to an existing account` | info | `user`, `ip` | First login with single sign-on. |
+| `user registered`, `user deleted` | info | `user`, `ip` for registration | Account created or removed. |
+| `admin login`, `admin login failed` | info, warn | `ip` | Admin panel login. |
+| `admin action` | info | `action`, `target`, `ip` | A change in the admin panel. `target` is the id of the user or organization it applied to. |
+| `new key in the data directory: every user was signed out ...` | warn | `keys`, `users` | A signing or code key was replaced at start. |
+| `request` | info | `method`, `route`, `status`, `bytes`, `duration_ms`, `ip`, `req_id` | One line per request. `route` is the pattern, not the path. |
+| `request error` | info to error | `status`, `method`, `route`, `msg`, `req_id`, `ip`, `err` | An error answer. The client sees `req_id` in the `X-Request-Id` header, so a user can quote it. |
+
+To tie a line to an account, take its `user` value and look it up in the database
+(`SELECT email FROM users WHERE uuid = '...'`, or the PostgreSQL equivalent). The admin panel does
+not print ids. A logged-in user's own id is the `id` of `GET /api/accounts/profile`. Lines without a
+`user` (`login failed`, `passkey login failed`) can be tied to a login attempt only by `ip` and
+time, and to the `request` line of the same `req_id`.
+
+Organization audit events are not in the log: they are stored in the database, with the client
+address, and shown to organization admins ([above](#what-the-server-stores)).
+
 ## Out of scope
 
 - The official clients and the bundled web vault: report to Bitwarden and to
@@ -197,7 +441,8 @@ and keep that machine's access small.
 
 ## Hardening that is built in
 
-Unknown or unsafe settings stop the server from starting; the container runs as a non-root user
+Invalid or unsafe settings stop the server from starting (a setting name the server does not
+read only gets a warning, see [configuration.md](configuration.md)); the container runs as a non-root user
 on a read-only root filesystem (when you start it that way); the code checks, and has tests for,
 object access per user; secrets are compared in constant time; the admin panel is off unless configured and has no
 JavaScript. These reduce what a bug can do. They do not make the code audited. The list of

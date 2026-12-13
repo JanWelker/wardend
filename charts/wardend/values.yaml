@@ -353,6 +353,16 @@ networkPolicy:
     # -- Allow DNS lookups to the cluster DNS. Turn off where the platform grants
     # them cluster-wide.
     allowDns: true
+    # -- `kubernetes` type: where DNS lookups may go (NetworkPolicyPeer entries),
+    # port 53 over UDP and TCP. Empty allows the cluster DNS pods: namespace
+    # `kube-system`, label `k8s-app: kube-dns` (CoreDNS carries it too). Set it
+    # where the DNS pods are labelled differently, or for NodeLocal DNSCache,
+    # which listens on a link-local address: `[{ipBlock: {cidr: 169.254.20.10/32}}]`.
+    dnsTo: []
+    # -- `cilium` type: the same for endpoint selectors (`matchLabels`, with the
+    # namespace as `k8s:io.kubernetes.pod.namespace`). Empty allows the cluster
+    # DNS pods as above.
+    dnsToEndpoints: []
     # -- `cilium` type: outside names the pod may reach. Entries: `name` or
     # `pattern` (a wildcard such as `*.example.com`), and `ports` (default `[443]`).
     fqdns: []
@@ -384,7 +394,13 @@ serviceAccount:
 podAnnotations: {}
 # -- Extra pod labels.
 podLabels: {}
-# -- Pod security context. fsGroup makes the data volume writable for uid 65532.
+# -- Run the pods in a user namespace (`hostUsers: false`), where the cluster
+# supports it (Kubernetes 1.33 and later by default). Unset leaves the cluster
+# default; the field is omitted from the pods.
+hostUsers: null
+# -- Pod security context. The defaults meet the Pod Security Standards
+# Restricted profile; the schema lets you loosen them, and the profile no
+# longer holds then. fsGroup makes the data volume writable for uid 65532.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -393,7 +409,7 @@ podSecurityContext:
   fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
-# -- Container security context.
+# -- Container security context (the defaults meet the Restricted profile, as above).
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

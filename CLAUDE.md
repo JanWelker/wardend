@@ -25,6 +25,7 @@ make check                           # the PR gate without Docker: fmt vet lint 
 make fuzz                            # every Fuzz* target, 20s each
 .claude/skills/bw-e2e/scripts/run.sh  # official bw CLI against a local build (skill bw-e2e)
 make chart                           # Helm chart: lint, kubeconform, helm-unittest, README check (needs helm, the unittest plugin, helm-docs, kubeconform)
+make chart-scan                      # trivy: every chart rendering must stay within the Restricted Pod Security Standard (needs trivy, jq)
 make chart-docs                      # regenerate charts/wardend/README.md after editing values.yaml
 make chart-e2e                       # install on a kind cluster with a local image, helm test (needs docker and kind)
 ```
@@ -47,7 +48,7 @@ locally without `-race` and failed in CI.
   list errs towards running: everything it reads, including embedded files and files its tests
   open (`docs/configuration.md`, chart templates, `.upstream/*.json`). Pushes to `main` run all.
 - The Helm chart (`charts/wardend`) is released by the `chart` job of `release.yml`, after `publish`, as
-  `oci://ghcr.io/janwelker/charts/wardend` signed with cosign; `Chart.yaml` keeps placeholder versions and
+  `oci://ghcr.io/janwelker/charts/wardend` signed with cosign and attested (build provenance); `Chart.yaml` keeps placeholder versions and
   the job sets version, appVersion and the image digest; `image.tag` in `values.yaml` stays empty (a pinned digest there renders an invalid image reference). `charts/` is not a shipped path, so a chart-only
   change releases with the next shipped change. Chart tools are pinned like the other CI tools
   (`HELM_VERSION` and friends under `# renovate:` comments); the kind node image and kubectl stay on 1.29

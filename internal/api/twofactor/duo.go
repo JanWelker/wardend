@@ -416,7 +416,8 @@ var errDuoRejected = errors.New("duo login rejected")
 func (h *handler) duoKeysFor(tf *model.TwoFactor) (duoKeys, bool) {
 	if tf.Data != "" {
 		var k duoKeys
-		if json.Unmarshal([]byte(tf.Data), &k) == nil && k.valid() {
+		s, err := openSecret(h.d.CodeKey, tf)
+		if err == nil && json.Unmarshal([]byte(s), &k) == nil && k.valid() {
 			return k, true
 		}
 		return duoKeys{}, false
@@ -455,8 +456,14 @@ func (h *handler) duoViewOf(tf *model.TwoFactor) duoView {
 	case tf.Data == "":
 		return duoView{enabled: tf.Enabled, host: duoGlobalMessage, ik: duoGlobalMessage, sk: duoGlobalMessage, value: "global"}
 	}
+	s, err := openSecret(h.d.CodeKey, tf)
+	if err != nil {
+		// Keys that do not decrypt (code.key replaced) are not shown; the
+		// user enters them again or turns Duo off.
+		return duoView{enabled: tf.Enabled, value: "unreadable"}
+	}
 	var k duoKeys
-	_ = json.Unmarshal([]byte(tf.Data), &k)
+	_ = json.Unmarshal([]byte(s), &k)
 	return duoView{enabled: tf.Enabled, host: k.Host, ik: k.IK, sk: maskDuoSecret(k.SK),
 		value: "user:" + k.Host + "|" + k.IK + "|" + maskDuoSecret(k.SK)}
 }
@@ -551,7 +558,8 @@ func (h *handler) activateDuo(w http.ResponseWriter, r *http.Request) error {
 		// long as host and client id did not change either.
 		if old != nil && old.Data != "" {
 			var prev duoKeys
-			if json.Unmarshal([]byte(old.Data), &prev) == nil && prev.Host == k.Host && prev.IK == k.IK &&
+			s, err := openSecret(h.d.CodeKey, old)
+			if err == nil && json.Unmarshal([]byte(s), &prev) == nil && prev.Host == k.Host && prev.IK == k.IK &&
 				crypto.ConstantTimeEqual(k.SK, maskDuoSecret(prev.SK)) {
 				k.SK = prev.SK
 			}
@@ -568,13 +576,14 @@ func (h *handler) activateDuo(w http.ResponseWriter, r *http.Request) error {
 			return httpx.BadRequest(msgDuoInvalid)
 		}
 		b, _ := json.Marshal(k)
-		data = string(b)
+		data = sealSecret(h.d.CodeKey, u.ID, TypeDuo, string(b))
 	}
 	tf := &model.TwoFactor{ID: crypto.NewUUID(), UserID: u.ID, Type: TypeDuo, Enabled: true, Data: data}
 	if err := h.d.Store.UpsertTwoFactor(ctx, tf); err != nil {
 		return httpx.Internal(err)
 	}
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, h.duoViewOf(tf).body("twoFactorDuoUpdate"))
 }
 
@@ -605,7 +614,7 @@ func (h *handler) deleteDuo(w http.ResponseWriter, r *http.Request) error {
 	if deleted {
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, deleted); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)

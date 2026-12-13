@@ -318,6 +318,8 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "allowDns": { "type": "boolean" },
+            "dnsTo": { "type": "array", "items": { "type": "object" } },
+            "dnsToEndpoints": { "type": "array", "items": { "type": "object" } },
             "fqdns": {
               "type": "array",
               "items": {
@@ -378,6 +380,7 @@
     },
     "podAnnotations": { "type": "object" },
     "podLabels": { "type": "object" },
+    "hostUsers": { "type": ["boolean", "null"] },
     "podSecurityContext": {
       "type": "object",
       "additionalProperties": false,

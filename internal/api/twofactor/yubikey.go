@@ -445,6 +445,7 @@ func (h *handler) activateYubiKey(w http.ResponseWriter, r *http.Request) error 
 		return httpx.Internal(err)
 	}
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, yubiKeyBody(true, yd, "twoFactorYubiKeyUpdate"))
 }
 
@@ -475,7 +476,7 @@ func (h *handler) deleteYubiKey(w http.ResponseWriter, r *http.Request) error {
 	if deleted {
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, deleted); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)

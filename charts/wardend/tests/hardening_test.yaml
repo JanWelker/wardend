@@ -1,0 +1,92 @@
+suite: pod hardening and DNS egress
+templates:
+  - deployment.yaml
+  - networkpolicy.yaml
+  - tests/test-alive.yaml
+tests:
+  - it: neither pod gets Service environment variables or a service account token
+    asserts:
+      - equal: {path: spec.template.spec.enableServiceLinks, value: false}
+        template: deployment.yaml
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+        template: deployment.yaml
+      - equal: {path: spec.enableServiceLinks, value: false}
+        template: tests/test-alive.yaml
+      - equal: {path: spec.automountServiceAccountToken, value: false}
+        template: tests/test-alive.yaml
+  - it: hostUsers is omitted unless set
+    asserts:
+      - notExists: {path: spec.template.spec.hostUsers}
+        template: deployment.yaml
+      - notExists: {path: spec.hostUsers}
+        template: tests/test-alive.yaml
+  - it: hostUsers false is passed to both pods
+    set:
+      hostUsers: false
+    asserts:
+      - equal: {path: spec.template.spec.hostUsers, value: false}
+        template: deployment.yaml
+      - equal: {path: spec.hostUsers, value: false}
+        template: tests/test-alive.yaml
+  - it: hostUsers must be a boolean
+    set:
+      hostUsers: "no"
+    asserts:
+      - failedTemplate: {}
+        template: deployment.yaml
+  - it: DNS egress of the kubernetes type goes to the cluster DNS pods only
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+    asserts:
+      - equal:
+          path: "spec.egress[0].to"
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+        template: networkpolicy.yaml
+      - equal: {path: "spec.egress[0].ports[0].port", value: 53}
+        template: networkpolicy.yaml
+  - it: dnsTo replaces the DNS destination, for example NodeLocal DNSCache
+    set:
+      networkPolicy.type: kubernetes
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.dnsTo:
+        - ipBlock: {cidr: 169.254.20.10/32}
+    asserts:
+      - equal:
+          path: "spec.egress[0].to"
+          value:
+            - ipBlock: {cidr: 169.254.20.10/32}
+        template: networkpolicy.yaml
+  - it: the Cilium policy keeps the DNS pods by default and dnsToEndpoints replaces them
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+    asserts:
+      - equal:
+          path: "spec.egress[0].toEndpoints[0].matchLabels"
+          value:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+        template: networkpolicy.yaml
+  - it: dnsToEndpoints of the Cilium policy
+    set:
+      networkPolicy.type: cilium
+      networkPolicy.egress.enabled: true
+      networkPolicy.egress.dnsToEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: dns
+            app: resolver
+    asserts:
+      - equal:
+          path: "spec.egress[0].toEndpoints"
+          value:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: dns
+                app: resolver
+        template: networkpolicy.yaml

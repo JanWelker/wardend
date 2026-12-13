@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
+	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/httpx"
 	"github.com/JanWelker/wardend/internal/model"
@@ -451,6 +452,7 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	}
 	// The other sessions hold the old key; the acting device logs itself out.
 	h.d.Notifier.Logout(ctx, u.ID, deviceID(r))
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityKeysRotated)
 	return httpx.NoContent(w)
 }
 

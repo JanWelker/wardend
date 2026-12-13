@@ -32,9 +32,16 @@ spec:
   egress:
     {{- if .Values.networkPolicy.egress.allowDns }}
     - to:
+        {{- with .Values.networkPolicy.egress.dnsTo }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        {{- end }}
       ports:
         - port: 53
           protocol: UDP
@@ -157,9 +164,13 @@ spec:
   egress:
     {{- if .Values.networkPolicy.egress.allowDns }}
     - toEndpoints:
+        {{- with .Values.networkPolicy.egress.dnsToEndpoints }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: kube-system
             k8s-app: kube-dns
+        {{- end }}
       toPorts:
         - ports:
             - port: "53"

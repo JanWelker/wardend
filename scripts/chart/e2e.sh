@@ -20,6 +20,11 @@
 #   must still exist and its access token must still verify.
 # Upgrade of install 1: an admin token from an existing Secret turns on the
 #   admin panel, which proves the *_FILE wiring and the Secret mount.
+# Key move of install 1: rsa_key.pem and code.key are copied from the volume
+#   (read on the kind node) into a Secret and serverKeys is set, as the chart
+#   README describes. The account's token must still verify, the log must say
+#   the keys are unchanged; after the files are deleted from the volume the
+#   next start must not create them again.
 # Install 2: a path prefix in the domain, no persistence, a NetworkPolicy:
 #   the probes and `helm test` must follow the prefix.
 #
@@ -284,6 +289,49 @@ helm test one -n "$NS"
 profile_ok one
 # With a token the panel exists: it redirects to its login instead of answering 404.
 expect one /admin/ 303
+
+# --- move the keys of install 1 into a Secret
+step "moving the signing and code keys into a Secret: nobody is signed out"
+pv="$(k get pvc one-wardend -o jsonpath='{.spec.volumeName}')"
+voldir="$(kubectl get pv "$pv" -o jsonpath='{.spec.hostPath.path}{.spec.local.path}')"
+node="$CLUSTER-control-plane"
+if [ -z "$voldir" ] || ! docker exec "$node" test -f "$voldir/rsa_key.pem"; then
+  echo "no rsa_key.pem in the volume directory '$voldir' on $node" >&2
+  exit 1
+fi
+docker exec "$node" cat "$voldir/rsa_key.pem" >"$work/rsa_key.pem"
+docker exec "$node" cat "$voldir/code.key" >"$work/code.key"
+k create secret generic wardend-keys --from-file="$work/rsa_key.pem" --from-file="$work/code.key"
+rm -f "$work/rsa_key.pem" "$work/code.key"
+install one --set config.WARDEND_SIGNUPS_ALLOWED=true \
+  --set secrets.existingSecret=wardend-config --set secrets.keys.adminToken=admin-token \
+  --set serverKeys.existingSecret=wardend-keys
+helm test one -n "$NS"
+profile_ok one
+logs="$(k logs deployment/one-wardend)"
+grep -q 'server keys unchanged since the last start' <<<"$logs" || {
+  echo "the log does not say the keys are unchanged" >&2
+  exit 1
+}
+grep -q 'still in the data directory' <<<"$logs" || {
+  echo "no warning about the key files left on the volume" >&2
+  exit 1
+}
+step "deleting the key files from the volume"
+docker exec "$node" rm "$voldir/rsa_key.pem" "$voldir/code.key"
+k rollout restart deployment/one-wardend
+k rollout status deployment/one-wardend --timeout=3m
+helm test one -n "$NS"
+profile_ok one
+logs="$(k logs deployment/one-wardend)"
+if grep -q 'KEY_FILE' <<<"$logs"; then
+  echo "key file warning after the files were deleted" >&2
+  exit 1
+fi
+if docker exec "$node" test -e "$voldir/rsa_key.pem" || docker exec "$node" test -e "$voldir/code.key"; then
+  echo "a key file was created on the volume again" >&2
+  exit 1
+fi
 
 # --- install 2: path prefix, no persistence, plain NetworkPolicy
 install two --set domain=https://vault.example.com/vault \

@@ -42,13 +42,19 @@ the value does not show up in `docker inspect` or the process environment. The H
 does this for you: it mounts the keys listed in `secrets.keys` from an existing Secret and sets
 the `_FILE` variables (see the chart README).
 
+`WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` are not such variants: there is no
+`WARDEND_RSA_KEY` or `WARDEND_CODE_KEY` with the key in the environment, and the files are read
+with their own checks ([Signing and code keys](#signing-and-code-keys)).
+
 ## Core
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_DOMAIN` | none, required | Public base URL clients use, for example `https://vault.example.com` or `https://example.com/vault`. Must be an absolute URL without credentials, query or fragment. `http` is accepted only for `localhost`, `*.localhost` and loopback addresses; anything else needs `https`. A path prefix is supported. Used for links in mail, origins and CSP. |
 | `WARDEND_LISTEN_ADDR` | `127.0.0.1:8000` | `host:port` the HTTP server listens on. The container image sets `:8080`. The server speaks plain HTTP; put a TLS terminating proxy in front. |
-| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys, attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
+| `WARDEND_DATA_DIR` | `data` | Directory for the SQLite database, the signing keys (unless `WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` name them elsewhere), attachments, Send files and the icon cache. The container image sets `/data`. Must be writable by the server user. Needed with PostgreSQL too: only the database moves. |
+| `WARDEND_RSA_KEY_FILE` | empty | File holding the JWT signing key, instead of `rsa_key.pem` in the data directory; see [Signing and code keys](#signing-and-code-keys). |
+| `WARDEND_CODE_KEY_FILE` | empty | File holding the code key, instead of `code.key` in the data directory; see [Signing and code keys](#signing-and-code-keys). |
 | `WARDEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on stderr. At `info` and above a request line names the route pattern (`GET /icons/{domain}/icon.png`), never the path, the query string or a body: icon domains, Send access ids, download tokens and e-mail addresses stay out of the log, and mail errors are masked. `debug` adds the real path and the icon fetcher's domain; do not keep debug logs. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | empty | Proxy for outbound requests to fixed or operator-configured hosts: push relay, SSO provider, YubiKey validation, Duo (`*.duosecurity.com`) and Have I Been Pwned. Lower-case forms work too; loopback hosts are never proxied. Icon downloads never use a proxy, because their address checks must apply to the site itself. |
 | `WARDEND_WEB_VAULT_ENABLED` | `true` | Serve the web vault. Set to `false` to run the API only. |
@@ -59,6 +65,59 @@ the `_FILE` variables (see the chart README).
 | `WARDEND_CLIENT_SUPPRESS_ONBOARDING` | `false` | Ask clients to hide onboarding prompts. |
 | `WARDEND_FILL_ASSIST_RULES_URL` | `https://fillassist.bitwarden.com` | Autofill rules URL advertised to clients. Must be an `https` URL. |
 | `WARDEND_HIBP_API_KEY` (and `_FILE`) | empty | API key for the "Have I Been Pwned" breach report in the web vault. The server then calls haveibeenpwned.com on behalf of the client. |
+
+### Signing and code keys
+
+The server has two keys of its own: `rsa_key.pem` signs access tokens and the links it mails or
+hands out, and `code.key` protects short codes and encrypts SSO provider tokens. By default both
+live in the data directory and are created at the first start, with mode `0600`. Nothing changes
+for an installation that sets neither variable below.
+
+`WARDEND_RSA_KEY_FILE` and `WARDEND_CODE_KEY_FILE` name files outside the data directory, for
+example a Kubernetes Secret, a Docker secret (`/run/secrets/...`) or a file a secret store
+writes. The files have the same contents as the ones in the data directory, so an existing pair
+is copied without conversion: `rsa_key.pem` is an RSA private key of at least 2048 bits in PEM
+(`PRIVATE KEY`, as wardend writes it, or `RSA PRIVATE KEY`), `code.key` is 32 bytes as 64 hex
+digits on one line. To make a new pair: `openssl genpkey -algorithm RSA -pkeyopt
+rsa_keygen_bits:2048 -out rsa_key.pem` and `openssl rand -hex 32 > code.key`.
+
+When a variable is set, the server only reads that file:
+
+- It never creates, rewrites or changes the mode of the file. A missing file refuses the start
+  instead of generating a key; so does a file that does not parse, an RSA key below 2048 bits or
+  a code key of the wrong length. The message names the variable and says which.
+- Symbolic links are followed (a Kubernetes secret volume links each key through `..data`), and
+  the file reached must be a regular file of at most 64 KiB.
+- Its mode must give others no access and nobody but the owner write access: `0400`, `0440`,
+  `0600` or `0640` are accepted, `0444` or `0644` are refused. Group read is allowed because a
+  secret volume with an `fsGroup` makes its files `0440`, owned by root and that group, and the
+  server reads them through the group. The owner, the directory and the file system are not
+  checked: they belong to whatever mounts the secret, and the mount may be read-only. A Docker
+  secret is `0444` unless its `mode` says otherwise; set `mode: 0400` (or `0440` with a group
+  the server user is in).
+- The data directory must still exist and be writable: it keeps the database (SQLite),
+  attachments, Send files and caches.
+
+The two variables are independent: one key can come from a file while the other stays in the data
+directory. They must not name the same file.
+
+The server records an identifier of each key in the database and signs every user out when a key
+differs from the recorded one (see [differences.md](differences.md)). The identifier depends on
+the key, not on where it was read from: the same key moved into a secret keeps every session, and
+the start logs `server keys unchanged since the last start` with the source of each key. A
+different key signs everyone out, exactly like a replaced file in the data directory.
+
+While a variable is set and the data directory still holds `rsa_key.pem` or `code.key`, the
+server warns at every start: that file is not used, never preferred, and should be deleted (a copy
+of the key in use: `still in the data directory`; another key: `differs from the one named by`).
+The server does not delete it itself.
+
+**Moving an existing installation.** 1. Copy `rsa_key.pem` and `code.key` from the data
+directory into the secret, unchanged. 2. Set both variables to where the secret puts the files.
+3. Restart and check that the log says `server keys unchanged since the last start` and does not
+say `every user was signed out`. 4. Delete the two files from the data directory (and keep in
+mind that older backups of it still hold the keys). Back up the secret from then on: see
+[backup.md](backup.md). The Helm chart does this with `serverKeys`; its README has the commands.
 
 ## Database
 
@@ -225,10 +284,15 @@ the proxy and shares one bucket.
 | `WARDEND_CLIENT_IP_HEADER` | `X-Forwarded-For` | Header the trusted proxy sets. One of `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `Fly-Client-IP`. |
 | `WARDEND_RATELIMIT_LOGIN_PER_MINUTE` / `_BURST` | `10` / `10` | Password and token requests on `/identity/connect/token` per IP; also the budget of failed logins per (account, IP) pair, so failures from one address never lock the owner out elsewhere. |
 | `WARDEND_RATELIMIT_LOGIN_ACCOUNT_PER_MINUTE` / `_BURST` | `300` / `300` | Failed logins per account from all addresses together: a backstop against distributed guessing. Logins from a device the account already knows are exempt from it. |
+| `WARDEND_LOGIN_LOCKOUT_THRESHOLD` | `5` | Persistent throttle of master password checks before login (password grant, two-step recovery form, e-mail code request), counted in the database per login address and kept across restarts and instances: this many failures in a row start a waiting window (3 to 100). An address without an account is counted and answered in the same way. A check is counted before the password is compared; requests refused earlier (malformed, or by the limits above) are not counted. During a window every attempt is refused with 429 and `Retry-After`, the correct password too: if a correct password got in, the window would not slow down guessing. After the window the address gets this many attempts again; a correct password resets everything. A device that has logged in to the account before is counted separately, on its own row with the same limits: the address's window does not apply to it, and its failures open a window for that device only. During an address window a new device cannot log in with the password, even the right one; devices that logged in before keep working, and so do login with device, passkey login, the personal API key and refresh tokens, which are not counted. |
+| `WARDEND_LOGIN_LOCKOUT_BASE` | `1m` | Length of the first window; every further window without a correct password in between doubles it (1s to 1h). |
+| `WARDEND_LOGIN_LOCKOUT_MAX` | `1h` | Upper bound for the doubled window (1s to 24h, not shorter than `WARDEND_LOGIN_LOCKOUT_BASE`). There is no permanent lock, and someone who only knows an address can keep only new devices waiting, since they cannot name a device the account knows. The owner can wait for the window to end, or log in on a device that has logged in before, with a passkey, or through login with device. With the defaults, windows reach the cap after 35 failures, and an address gets at most 5 attempts an hour from then on. The owner is mailed when the first window since the last correct password starts, for the address or for one of their devices (subject to `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR`). |
+| `WARDEND_LOGIN_LOCKOUT_RESET` | `24h` | An address without a failure for this long, and whose last window ended this long ago, is forgotten, so its next window is of base length again (1h to 720h, not shorter than `WARDEND_LOGIN_LOCKOUT_MAX`). |
+| `WARDEND_LOGIN_LOCKOUT_MAX_ENTRIES` | `100000` | Upper bound on stored addresses (1000 to 10000000); rows of known devices are bounded by the devices and removed with them, so they do not count here. Rows hold a keyed hash of the address, never the address. Over the bound a new address replaces the least recently tried one that never reached a window; addresses with a window history are kept, and if only those are left a new address is limited by the in-memory limits alone (logged as a warning). Invalid `WARDEND_LOGIN_LOCKOUT_*` values stop the server at startup. |
 | `WARDEND_RATELIMIT_UNAUTH_PER_MINUTE` / `_BURST` | `30` / `20` | Unauthenticated endpoints: prelogin, registration, password hints and similar. |
 | `WARDEND_RATELIMIT_ADMIN_PER_MINUTE` / `_BURST` | `3` / `3` | Admin panel login. |
 | `WARDEND_RATELIMIT_TWOFACTOR_PER_MINUTE` / `_BURST` | `10` / `10` | Two-factor verification and code mails. |
-| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. The same number caps the notices of changed security settings per event and address (they do not count against `WARDEND_MAIL_UNAUTH_PER_HOUR`). |
+| `WARDEND_MAIL_PER_RECIPIENT_PER_HOUR` | `3` | Mails of one kind that unauthenticated requests (registration verification, delete-account link, password hint, login throttle notice) may send to one address per hour (1 to 1000). Beyond it the request answers as usual but no mail goes out. The same number caps the notices of changed security settings per event and address (they do not count against `WARDEND_MAIL_UNAUTH_PER_HOUR`). |
 | `WARDEND_MAIL_UNAUTH_PER_HOUR` | `300` | Such mails to all addresses together per hour (1 to 1000000). |
 | `WARDEND_RATELIMIT_MAX_KEYS` | `100000` | Upper bound on tracked keys per limiter (100 to 10000000). |
 | `WARDEND_HTTP_READ_HEADER_TIMEOUT` | `10s` | Time allowed to read request headers (1s to 5m). |

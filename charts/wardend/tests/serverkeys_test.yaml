@@ -1,0 +1,167 @@
+suite: signing and code keys from a Secret
+templates:
+  - deployment.yaml
+  - NOTES.txt
+tests:
+  - it: without serverKeys the keys stay on the data volume
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RSA_KEY_FILE, value: /run/secrets/wardend-keys/rsa_key.pem}
+      - notContains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: server-keys, mountPath: /run/secrets/wardend-keys, readOnly: true}
+      - lengthEqual: {path: "spec.template.spec.volumes", count: 2}
+  - it: an existing Secret is mounted read-only outside /data and both settings point into it
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RSA_KEY_FILE, value: /run/secrets/wardend-keys/rsa_key.pem}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_CODE_KEY_FILE, value: /run/secrets/wardend-keys/code.key}
+      - contains:
+          path: "spec.template.spec.containers[0].volumeMounts"
+          content: {name: server-keys, mountPath: /run/secrets/wardend-keys, readOnly: true}
+      - contains:
+          path: "spec.template.spec.volumes"
+          content:
+            name: server-keys
+            secret:
+              secretName: wardend-keys
+              defaultMode: 0440
+              items:
+                - {key: rsa_key.pem, path: rsa_key.pem}
+                - {key: code.key, path: code.key}
+      # No extra privileges for the mount: the container keeps the read-only root and dropped capabilities.
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation", value: false}
+  - it: custom key names and mount path
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: vault-keys
+      serverKeys.mountPath: /etc/wardend/keys/
+      serverKeys.signingKey: jwt
+      serverKeys.codeKey: code
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RSA_KEY_FILE, value: /etc/wardend/keys/jwt}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_CODE_KEY_FILE, value: /etc/wardend/keys/code}
+  - it: one key alone leaves the other on the data volume
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.codeKey: ""
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RSA_KEY_FILE, value: /run/secrets/wardend-keys/rsa_key.pem}
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_CODE_KEY_FILE, value: /run/secrets/wardend-keys/code.key}
+  - it: a Secret without any key name is refused
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.signingKey: ""
+      serverKeys.codeKey: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "both empty"
+  - it: the same key of the Secret for both is refused
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.signingKey: k
+      serverKeys.codeKey: k
+    asserts:
+      - failedTemplate:
+          errorPattern: "two different keys"
+  - it: a mount path on the data volume is refused
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.mountPath: /data/keys
+    asserts:
+      - failedTemplate:
+          errorPattern: "outside /data"
+  - it: the mount path of the other secrets is refused
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.mountPath: /run/secrets/wardend
+    asserts:
+      - failedTemplate:
+          errorPattern: "must differ from secrets.mountPath"
+  - it: config may not set the key files the chart sets
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      config:
+        WARDEND_RSA_KEY_FILE: /x
+    asserts:
+      - failedTemplate:
+          errorPattern: managed by the chart
+  - it: extraEnv may not set the key files the chart sets
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      extraEnv:
+        - {name: WARDEND_CODE_KEY_FILE, value: /x}
+    asserts:
+      - failedTemplate:
+          errorPattern: "managed by the chart \\(serverKeys\\)"
+  - it: without serverKeys the settings may come from config (own volume, CSI driver)
+    template: deployment.yaml
+    set:
+      config:
+        WARDEND_RSA_KEY_FILE: /mnt/keys/rsa_key.pem
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_RSA_KEY_FILE, value: /mnt/keys/rsa_key.pem}
+  - it: PostgreSQL with persistence off stays refused with a key Secret (attachments and Sends)
+    template: deployment.yaml
+    set:
+      persistence.enabled: false
+      postgres.cnpg.enabled: true
+      serverKeys.existingSecret: wardend-keys
+    asserts:
+      - failedTemplate:
+          errorPattern: "emptyDir loses"
+  - it: NOTES warns that keys are lost without persistence and without a key Secret
+    template: NOTES.txt
+    set:
+      persistence.enabled: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "every restart creates new ones and signs every user out"
+  - it: NOTES does not warn about the keys when they come from a Secret
+    template: NOTES.txt
+    set:
+      persistence.enabled: false
+      serverKeys.existingSecret: wardend-keys
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "signs every user out"
+  - it: NOTES names the key Secret as something to back up
+    template: NOTES.txt
+    set:
+      serverKeys.existingSecret: wardend-keys
+    asserts:
+      - matchRegexRaw:
+          pattern: "come from the Secret wardend-keys: back it up"
+  - it: the schema refuses an invalid key name
+    template: deployment.yaml
+    set:
+      serverKeys.existingSecret: wardend-keys
+      serverKeys.signingKey: "a/b"
+    asserts:
+      - failedTemplate: {}

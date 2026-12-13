@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/db"
 )
@@ -27,6 +29,9 @@ type Error struct {
 	Body any
 	// Compact selects the smaller error shape some newer endpoints use.
 	Compact bool
+	// RetryAfter, when positive, is sent as the Retry-After header (whole
+	// seconds, rounded up).
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -186,6 +191,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		body = compactErrorBody(he.Message)
 	default:
 		body = apiErrorBody(he.Message)
+	}
+	if he.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((he.RetryAfter+time.Second-1)/time.Second), 10))
 	}
 	WriteJSON(w, he.Status, body)
 }

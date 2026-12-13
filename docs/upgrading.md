@@ -55,6 +55,21 @@ this check: they start on the newer schema without a message and ignore what a n
 added. With the Helm chart, restore the volume and the database from the backup, then run
 `helm upgrade --version <older version>`.
 
+## Cookie names
+
+With an `https://` `WARDEND_DOMAIN` the admin panel's session and login cookies and the cookie of a
+pending SSO login are set and read under a `__Secure-` name prefix (`__Secure-wardend_admin`,
+`__Secure-wardend_admin_login`, `__Secure-WARDEND_SSO_PENDING`). The old names are no longer
+read, so after the upgrade:
+
+- every admin panel session ends and the operator logs in once more;
+- an SSO login that was started but not finished before the upgrade fails at the callback, and the
+  user starts it again.
+
+The old cookies are cleared at the next login or logout. Vault sessions use tokens, not cookies,
+and are not affected. With an `http://` `WARDEND_DOMAIN` (local development) the names do not
+change.
+
 ## Settings that changed
 
 When a release adds, renames or changes the default of a `WARDEND_*` variable, it is described in

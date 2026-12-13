@@ -151,7 +151,7 @@ func (o HeaderOptions) CSP() string {
 		"default-src 'none'",
 		"font-src 'self'",
 		"manifest-src 'self'",
-		"base-uri 'self'",
+		"base-uri 'none'",
 		"form-action 'self'",
 		"media-src 'self'",
 		"object-src 'self' blob:",
@@ -216,6 +216,17 @@ func SecurityHeaders(o HeaderOptions) Middleware {
 					if h.Get("Content-Security-Policy") != "" {
 						h.Set("Content-Security-Policy", imageCSP)
 					}
+				}
+				// Documents get their own browsing context group. Nothing the
+				// server serves relies on window.opener across origins: the
+				// web vault opens other sites with noopener, the SSO, Duo and
+				// WebAuthn connector pages report back through the redirect,
+				// BroadcastChannel (same-origin, unaffected by COOP) or
+				// content scripts of the browser extensions, and connector
+				// pages shown in an iframe are not top-level documents, which
+				// is all COOP applies to.
+				if strings.HasPrefix(h.Get("Content-Type"), "text/html") && h.Get("Cross-Origin-Opener-Policy") == "" {
+					h.Set("Cross-Origin-Opener-Policy", "same-origin")
 				}
 				if h.Get("Cache-Control") == "" {
 					h.Set("Cache-Control", "no-cache, no-store, max-age=0")

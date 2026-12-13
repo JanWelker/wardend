@@ -101,7 +101,7 @@ func (h *handler) sealPending(p *pendingLogin) (string, error) {
 // openPending returns the pending login of the cookie if it is wardend's,
 // unexpired and belongs to the provider's state.
 func (h *handler) openPending(r *http.Request, state string, now time.Time) (*pendingLogin, bool) {
-	ck, err := r.Cookie(pendingCookie)
+	ck, err := r.Cookie(h.pendingName())
 	if err != nil || len(ck.Value) > 4096 {
 		return nil, false
 	}
@@ -120,10 +120,21 @@ func (h *handler) openPending(r *http.Request, state string, now time.Time) (*pe
 	return p, true
 }
 
+// pendingName is the cookie's name: __Secure- prefixed when the public URL is
+// https, plain on an http URL where the prefix would make browsers reject the
+// cookie. Not __Host-: the cookie is scoped to /identity/connect/ so that it
+// is not sent with every other request, and __Host- requires Path=/.
+func (h *handler) pendingName() string {
+	if h.d.Config.IsHTTPS() {
+		return "__Secure-" + pendingCookie
+	}
+	return pendingCookie
+}
+
 func (h *handler) pendingCookieOf(value string, maxAge int) *http.Cookie {
 	// Lax: the callback is a top-level navigation from the provider's site.
 	return &http.Cookie{ //nolint:gosec // G124: Secure follows the configured scheme (plain-HTTP localhost setups); HttpOnly and SameSite=Lax are always set
-		Name: pendingCookie, Value: value, Path: h.d.Config.DomainPath + "/identity/connect/",
+		Name: h.pendingName(), Value: value, Path: h.d.Config.DomainPath + "/identity/connect/",
 		MaxAge: maxAge, HttpOnly: true, Secure: h.d.Config.IsHTTPS(), SameSite: http.SameSiteLaxMode,
 	}
 }
@@ -349,6 +360,11 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) error {
 		return callbackFailed(w)
 	}
 	http.SetCookie(w, h.pendingCookieOf("", -1))
+	if h.d.Config.IsHTTPS() { // a leftover of the unprefixed name
+		c := h.pendingCookieOf("", -1) //nolint:gosec // G124: pendingCookieOf sets the attributes
+		c.Name = pendingCookie
+		http.SetCookie(w, c)
+	}
 	back, err := url.Parse(p.RedirectURI)
 	if err != nil {
 		return httpx.Internal(err)

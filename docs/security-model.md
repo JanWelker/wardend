@@ -202,3 +202,38 @@ on a read-only root filesystem (when you start it that way); the code checks, an
 object access per user; secrets are compared in constant time; the admin panel is off unless configured and has no
 JavaScript. These reduce what a bug can do. They do not make the code audited. The list of
 deliberate deviations from the upstream servers is in [differences.md](differences.md).
+
+## Cookies and response headers
+
+Vault clients authenticate with bearer tokens, not cookies. The server sets three cookies, all
+`HttpOnly`: the admin panel session and the admin login cookie (`SameSite=Strict`, path
+`/admin`) and the cookie of a pending SSO login (`SameSite=Lax`, path `/identity/connect/`).
+
+- **Prefix.** Over an `https://` `WARDEND_DOMAIN` they are `Secure` and carry the `__Secure-`
+  prefix, so a browser refuses to accept them from an insecure connection. `__Host-` would be
+  stronger (no `Domain`, so a sibling subdomain cannot set them), but it requires `Path=/`, and
+  the path scope is worth keeping: the admin cookies are then not sent with every request to the
+  web vault and the API on the same origin, and the SSO cookie only travels on the two SSO
+  routes. Over an `http://` URL (local development, tests) a prefixed cookie without `Secure`
+  would be rejected by browsers, so the plain names are used there. Upgrading changes the names:
+  see [upgrading.md](upgrading.md).
+- **Admin panel and fetch metadata.** The panel shares its origin with the web vault. Besides the
+  `Strict` cookie, the Origin check and the CSRF token, it refuses requests whose `Sec-Fetch-*`
+  headers show it embedded or fetched by script, and state-changing requests from another site.
+  A cross-site top-level GET navigation is allowed: those pages change nothing, and the session
+  cookie is not sent on it, so the visitor sees the login page. Requests without the headers
+  (old browsers, `curl`) are not affected by this check, only by the others.
+- **Opener policy.** HTML responses send `Cross-Origin-Opener-Policy: same-origin`. The web
+  vault, the SSO redirect and the Duo and WebAuthn connector pages do not use `window.opener`
+  across origins (they report back by redirect, `BroadcastChannel` or the browser extension's
+  content script), and pages framed by a client are not top-level documents.
+- **CSP.** `base-uri 'none'`: the shipped web vault has no `<base>` element. `object-src` still
+  allows `'self'` and `blob:` (PDF preview of attachments opens a blob document); it can be
+  closed once that is checked in a browser.
+- **HSTS** is sent with `max-age=31536000` and without `includeSubDomains` or `preload`: the
+  server cannot know whether sibling subdomains of the host serve HTTPS, and pinning them would
+  lock out services it does not run. A reverse proxy or the operator that knows may add the
+  directive (and preload) for the whole domain.
+- **No CSP report endpoint.** It would be an unauthenticated write endpoint, to be rate-limited
+  and stored, for little value on a self-hosted server whose policy is fixed and tested; browsers
+  show violations in their own console.

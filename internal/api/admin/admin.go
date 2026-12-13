@@ -292,6 +292,10 @@ func adminHeaders(next http.Handler) http.Handler {
 func (h *handler) guard(rt routeDef) httpx.HandlerFunc {
 	mutating := rt.method != http.MethodGet
 	return func(w http.ResponseWriter, r *http.Request) error {
+		if !fetchMetadataOK(r) {
+			h.d.Log.Warn("admin request refused by fetch metadata", "path", httpx.LogSafe(r.URL.Path), "ip", httpx.LogSafe(app.ClientIP(r)))
+			return httpx.Forbidden("Request refused.")
+		}
 		if mutating {
 			if !h.sameOrigin(r) {
 				h.d.Log.Warn("admin request from foreign origin refused", "path", httpx.LogSafe(r.URL.Path), "ip", httpx.LogSafe(app.ClientIP(r)))
@@ -303,7 +307,7 @@ func (h *handler) guard(rt routeDef) httpx.HandlerFunc {
 			}
 		}
 		if rt.login {
-			c, err := r.Cookie(loginCSRFCookie)
+			c, err := r.Cookie(h.cookieName(loginCSRFCookie))
 			if err != nil || !tokenEqual(c.Value, r.PostFormValue("csrf")) {
 				return httpx.Forbidden("Invalid or missing CSRF token. Reload the page and try again.")
 			}
@@ -390,7 +394,32 @@ func safeNext(s string) string {
 
 // ---- session ----
 
+// cookieName is the name the cookie is set and read under: with the
+// __Secure- prefix when the public URL is https (browsers then refuse to
+// store it from, or send it over, a plain-HTTP connection), the plain name on
+// an http URL, where a prefixed cookie without Secure would be rejected.
+// __Secure- rather than __Host-: the admin cookies are scoped to the admin
+// path so that they are not sent with every request to the web vault and the
+// API on the same origin, and __Host- requires Path=/.
+func (h *handler) cookieName(name string) string {
+	if h.d.Config.IsHTTPS() {
+		return "__Secure-" + name
+	}
+	return name
+}
+
+// clearLegacy expires the cookie under its unprefixed name, used before the
+// prefix was introduced, so that a copy is not left in the browser.
+func (h *handler) clearLegacy(w http.ResponseWriter, name string) {
+	if h.d.Config.IsHTTPS() {
+		c := h.cookie(name, "", h.base, -1, time.Unix(0, 0)) //nolint:gosec // G124: h.cookie sets the attributes
+		c.Name = name
+		http.SetCookie(w, c)
+	}
+}
+
 func (h *handler) cookie(name, value, cookiePath string, maxAge int, expires time.Time) *http.Cookie {
+	name = h.cookieName(name)
 	return &http.Cookie{ //nolint:gosec // G124: Secure follows the configured scheme on purpose so plain-HTTP dev setups still log in; HttpOnly and SameSite=Strict are always set
 		Name: name, Value: value, Path: cookiePath, MaxAge: maxAge, Expires: expires,
 		HttpOnly: true, Secure: h.d.Config.IsHTTPS(), SameSite: http.SameSiteStrictMode,
@@ -418,7 +447,7 @@ func (h *handler) issue(w http.ResponseWriter, sid, csrf string, started time.Ti
 
 // session returns the verified session of the request, or nil.
 func (h *handler) session(r *http.Request) *session {
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(h.cookieName(sessionCookie))
 	if err != nil {
 		return nil
 	}
@@ -565,6 +594,8 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request, _ *session) erro
 		return httpx.Internal(err)
 	}
 	http.SetCookie(w, h.cookie(loginCSRFCookie, "", h.base, -1, time.Unix(0, 0)))
+	h.clearLegacy(w, loginCSRFCookie)
+	h.clearLegacy(w, sessionCookie)
 	h.d.Log.Info("admin login", "ip", ip)
 	target := h.d.Config.DomainPath + "/admin/users/overview"
 	if next := safeNext(r.PostFormValue("next")); next != "" {
@@ -579,6 +610,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request, s *session) err
 		h.sessions.remove(s.sid) // a copy of the cookie stops working too
 	}
 	http.SetCookie(w, h.cookie(sessionCookie, "", h.base, -1, time.Unix(0, 0)))
+	h.clearLegacy(w, sessionCookie)
 	h.audit(r, "logout", "")
 	http.Redirect(w, r, h.base, http.StatusSeeOther)
 	return nil

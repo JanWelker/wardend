@@ -81,7 +81,12 @@ Copy of `db.sqlite3` or the PostgreSQL database, with no key files:
 ## If someone reads the data directory or a backup
 
 With SQLite the data directory holds the database next to `rsa_key.pem` and `code.key`, and a
-backup holds all of them. With PostgreSQL the same follows from a copy of the data directory
+backup holds all of them. With the keys in a secret (`WARDEND_RSA_KEY_FILE`,
+`WARDEND_CODE_KEY_FILE`, the chart's `serverKeys`) the data directory holds no key: a copy of
+it, a volume snapshot or a file backup is then as good as a copy of the database (previous
+section), and whoever reads the secret (or its backup) together with the database is in the
+position described here. Keys moved out of an older installation are still in the backups made
+before the move. With PostgreSQL the same follows from a copy of the data directory
 together with one of the database. Besides everything in the previous section, whoever has the
 key and the database can, for as long as that key is in use, create access tokens and mailed
 links (account deletion links included) for every account, and with them open sessions that do
@@ -90,11 +95,14 @@ read.
 
 What to do:
 
-1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it. It creates new keys, sees
+1. Stop the server, delete `rsa_key.pem` and `code.key`, and start it (with the keys in a
+   secret: put a new pair into the secret, made as
+   [configuration.md](configuration.md#signing-and-code-keys) shows, and restart; the server
+   never makes keys for a secret). It creates new keys, sees
    that they differ from the ones the database recorded, and signs every user out in one
    transaction: a new security stamp for everyone, and every refresh token, login-with-device
    request (pending or approved) and remembered two-step login device revoked. The log has one
-   warning, `new key in the data directory: every user was signed out`. Everything signed with
+   warning, `new server key: every user was signed out`. Everything signed with
    the old key stops working too: access tokens, invitation, verification and account deletion
    links, download links and the admin session. Pending mailed codes stop working, and SSO users
    log in again through the provider. If the process stops before that transaction, the next
@@ -186,7 +194,7 @@ and keep that machine's access small.
 
 | Asset | Why | If it leaks |
 | --- | --- | --- |
-| The data directory, especially `rsa_key.pem` and `code.key` | They sign sessions and protect codes, provider tokens and two-step login secrets. Anyone who can read `rsa_key.pem` can create access tokens for every account. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
+| The data directory, especially `rsa_key.pem` and `code.key`, or the secret that holds them (`WARDEND_RSA_KEY_FILE`, `WARDEND_CODE_KEY_FILE`) | They sign sessions and protect codes, provider tokens and two-step login secrets. Anyone who can read `rsa_key.pem` can create access tokens for every account. Keeping them in a secret limits who can read them to who can read the secret, instead of everyone with access to the volume, its snapshots and file backups. | Replace the keys, which signs everyone out, and find out how they leaked: [next section](#if-someone-reads-the-data-directory-or-a-backup). |
 | Backups | A backup contains the database and the keys. | Same as the data directory: [next section](#if-someone-reads-the-data-directory-or-a-backup). Encrypt backups. |
 | The admin token | The admin panel at `/admin` can list users, invite, disable, delete users and organizations, end all sessions of a user or of every user, remove a user's two-step login and unlink their SSO identity. It cannot read vault items, and it cannot change settings. Only the Argon2id hash is configured, and a plain-text token is refused. | An attacker can lock people out or strip second factors. Rate limited, but choose a long password. |
 | The PostgreSQL credentials (`WARDEND_DATABASE_URL`) | Read access: see above. Write access: see above. | Change the database password and read the sections above for what a reader or writer of the database gains. TLS to the database verifies the server certificate by default. |
@@ -396,13 +404,13 @@ code. The vault's own encryption (AES-256 and the key derivation of the master k
 clients and is not listed; the server only checks the form of what it stores. All random values come
 from `crypto/rand`. All secret comparisons are constant time.
 
-Keys of the server, both in the data directory with mode `0600`, both outside the database:
+Keys of the server, both in the data directory with mode `0600` or in files outside it (`WARDEND_RSA_KEY_FILE`, `WARDEND_CODE_KEY_FILE`; the server then only reads them), both outside the database:
 
 | Key | Use | Algorithm and size | Lifecycle |
 | --- | --- | --- | --- |
-| `rsa_key.pem` | Signs every token of the table below | RSA 2048 bits, RS256 (RSASSA-PKCS1-v1_5 with SHA-256); a smaller key is refused at start. | Created at the first start. No scheduled rotation: replaced by deleting the file, which ends every session ([above](#if-someone-reads-the-data-directory-or-a-backup)). |
+| `rsa_key.pem` | Signs every token of the table below | RSA 2048 bits, RS256 (RSASSA-PKCS1-v1_5 with SHA-256); a smaller key is refused at start. | Created at the first start (not for a file named by `WARDEND_RSA_KEY_FILE`: it must exist). No scheduled rotation: replaced by deleting the file or pointing the setting at another one, which ends every session ([above](#if-someone-reads-the-data-directory-or-a-backup)). |
 | a key derived from `rsa_key.pem` | Picks which KDF settings the server answers for an unknown e-mail address, so that the answer does not tell whether an account exists | HMAC-SHA256 with the private exponent as the key, one fixed label | Changes with the key. |
-| `code.key` | Everything below that is keyed with it | 32 random bytes, hex in the file. One key per purpose is derived with HKDF-SHA256. | Created at the first start. No scheduled rotation: replacing it ends every session, voids pending codes and makes sealed provider tokens unreadable (users log in through the provider again). |
+| `code.key` | Everything below that is keyed with it | 32 random bytes, hex in the file. One key per purpose is derived with HKDF-SHA256. | Created at the first start (not for a file named by `WARDEND_CODE_KEY_FILE`: it must exist). No scheduled rotation: replacing it ends every session, voids pending codes and makes sealed provider tokens unreadable (users log in through the provider again). |
 
 Values keyed with `code.key`:
 
@@ -481,7 +489,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | `user registered`, `user deleted` | info | `user`, `ip` for registration | Account created or removed. |
 | `admin login`, `admin login failed` | info, warn | `ip` | Admin panel login. |
 | `admin action` | info | `action`, `target`, `ip` | A change in the admin panel. `target` is the id of the user or organization it applied to. |
-| `new key in the data directory: every user was signed out ...` | warn | `keys`, `users` | A signing or code key was replaced at start. |
+| `new server key: every user was signed out ...` | warn | `keys`, `users`, `signing_key`, `code_key` | A signing or code key was replaced at start, whether it lives in the data directory or in a file named by `WARDEND_RSA_KEY_FILE` / `WARDEND_CODE_KEY_FILE`. `signing_key` and `code_key` say where each came from. |
 | `request` | info | `method`, `route`, `status`, `bytes`, `duration_ms`, `ip`, `req_id` | One line per request. `route` is the pattern, not the path. |
 | `request error` | info to error | `status`, `method`, `route`, `msg`, `req_id`, `ip`, `err` | An error answer. The client sees `req_id` in the `X-Request-Id` header, so a user can quote it. |
 

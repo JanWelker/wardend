@@ -140,6 +140,8 @@ func TestLoadRejects(t *testing.T) {
 		{"bad cidr", []string{"WARDEND_TRUSTED_PROXIES", "10.0.0.0/33"}, "invalid CIDR"},
 		{"bad ip", []string{"WARDEND_TRUSTED_PROXIES", "not-an-ip"}, "invalid IP"},
 		{"bad listen", []string{"WARDEND_LISTEN_ADDR", "nonsense"}, "WARDEND_LISTEN_ADDR"},
+		{"connection cap too small", []string{"WARDEND_HTTP_MAX_CONNECTIONS", "10"}, "at least 64"},
+		{"hash concurrency negative", []string{"WARDEND_UNAUTH_HASH_CONCURRENCY", "-1"}, "must be between"},
 		{"refresh shorter than access", []string{"WARDEND_ACCESS_TOKEN_LIFETIME", "10h", "WARDEND_REFRESH_TOKEN_LIFETIME", "2h"}, "must not be shorter"},
 	}
 	for _, tt := range tests {
@@ -177,6 +179,7 @@ func TestLoadAccepts(t *testing.T) {
 			"WARDEND_DATABASE_CONN_MAX_LIFETIME", "0s", "WARDEND_DATABASE_STARTUP_TIMEOUT", "0s"}},
 		{"client KDF iterations at the maximum", []string{"WARDEND_CLIENT_KDF_ITERATIONS", "2000000"}},
 		{"ignore sqlite", []string{"WARDEND_DATABASE_IGNORE_SQLITE", "true"}},
+		{"no connection cap", []string{"WARDEND_HTTP_MAX_CONNECTIONS", "0", "WARDEND_UNAUTH_HASH_CONCURRENCY", "4"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

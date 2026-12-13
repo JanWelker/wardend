@@ -76,9 +76,17 @@ notes. The server of release 0.1.0 does not report a misspelled or removed varia
 0.1.1 on it logs a warning for each (see [configuration.md](configuration.md)). It still starts, so
 after an upgrade read the start-up log and compare your settings with the reference.
 
-After release 0.1.3: `WARDEND_CLIENT_KDF_ITERATIONS` above 2000000 (the most a client may
-choose) is refused at start-up, since such a value would refuse every registration and KDF change.
-Lower it before upgrading if you set it that high.
+Changes worth checking after an upgrade:
+
+- `WARDEND_INVITATIONS_ALLOWED=false` now also covers organization invitations: an invitation of
+  an address without an account is recorded but mails nothing, and no organization invitation,
+  also one sent before the upgrade, lets an address register while the setting is off. Pending
+  invitees of such addresses register under the signup rules, or after you turn the setting on.
+- `WARDEND_HTTP_MAX_CONNECTIONS` (default 16384) caps open connections. An installation that
+  holds more WebSocket clients than that raises it.
+- `WARDEND_CLIENT_KDF_ITERATIONS` above 2000000 (the most a client may choose) is refused at
+  start-up, since such a value would refuse every registration and KDF change. Lower it before
+  upgrading if you set it that high.
 
 ### SSO providers with endpoints on other hosts
 

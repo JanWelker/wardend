@@ -62,6 +62,9 @@ type settings struct {
 	maxPerIP     int   // concurrent fetches one client may start
 	cacheBytes   int64 // on-disk cache budget
 	cacheEntries int
+	// cachePerDomain bounds the stored icons per registrable domain, so
+	// made-up sub-domains of one zone cannot fill the cache.
+	cachePerDomain int
 }
 
 const (
@@ -88,6 +91,7 @@ func readSettings(cfg *config.Config) (settings, error) {
 	s.maxPerIP = r.Int("WARDEND_ICON_MAX_CONCURRENT_PER_IP", 2, 1, 256)
 	s.cacheBytes = int64(r.Int("WARDEND_ICON_CACHE_MAX_BYTES", 256<<20, 1<<20, 1<<40))
 	s.cacheEntries = r.Int("WARDEND_ICON_CACHE_MAX_ENTRIES", 20000, 10, 10_000_000)
+	s.cachePerDomain = r.Int("WARDEND_ICON_CACHE_MAX_PER_DOMAIN", 64, 1, 10_000_000)
 	if rx := r.String("WARDEND_ICON_DENY_REGEX", ""); rx != "" {
 		re, err := regexp.Compile(rx)
 		if err != nil {
@@ -400,8 +404,9 @@ type cacheLister interface {
 	List(storage.Area) ([]storage.FileInfo, error)
 }
 
-// enforceBudget evicts the oldest icons until the cache fits the configured
-// byte and entry budget.
+// enforceBudget evicts the oldest icons until every registrable domain
+// holds at most its quota of entries and the cache fits the configured byte
+// and entry budget.
 func (h *handler) enforceBudget() {
 	l, ok := h.d.Files.(cacheLister)
 	if !ok {
@@ -414,6 +419,8 @@ func (h *handler) enforceBudget() {
 		h.d.Log.Warn("listing icon cache failed", "err", httpx.LogErr(err))
 		return
 	}
+	sort.Slice(files, func(i, j int) bool { return files[i].ModTime.Before(files[j].ModTime) })
+	files = h.enforceDomainQuota(files)
 	var total int64
 	for _, f := range files {
 		total += f.Size
@@ -421,7 +428,6 @@ func (h *handler) enforceBudget() {
 	if total <= h.s.cacheBytes && len(files) <= h.s.cacheEntries {
 		return
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].ModTime.Before(files[j].ModTime) })
 	n := len(files)
 	for _, f := range files {
 		if total <= h.s.cacheBytes && n <= h.s.cacheEntries {
@@ -434,6 +440,60 @@ func (h *handler) enforceBudget() {
 		total -= f.Size
 		n--
 	}
+}
+
+// enforceDomainQuota evicts, oldest first, the entries of a registrable
+// domain beyond cachePerDomain and returns the files that remain. The
+// cache is keyed by host and anyone can invent sub-domains of a zone they
+// control; without the quota one zone could push every other site's icon
+// out of the global budget. The domain itself and its "www." name are
+// evicted last (exempt): they are the sites people keep in their vaults.
+// files must be sorted oldest first.
+func (h *handler) enforceDomainQuota(files []storage.FileInfo) []storage.FileInfo {
+	count := map[string]int{}
+	for _, f := range files {
+		if currentEntry(f.Name) {
+			count[registrable(strings.TrimSuffix(f.Name, cacheSuffix))]++
+		}
+	}
+	over := false
+	for _, n := range count {
+		if n > h.s.cachePerDomain {
+			over = true
+			break
+		}
+	}
+	if !over {
+		return files
+	}
+	gone := map[string]bool{}
+	// Two passes over the oldest-first list: names anyone can invent first,
+	// the exempt ones only if a domain is still over its quota.
+	for _, exemptPass := range []bool{false, true} {
+		for _, f := range files {
+			if !currentEntry(f.Name) || gone[f.Name] {
+				continue
+			}
+			domain := strings.TrimSuffix(f.Name, cacheSuffix)
+			reg := registrable(domain)
+			if count[reg] <= h.s.cachePerDomain || exempt(domain, reg) != exemptPass {
+				continue
+			}
+			if err := h.d.Files.Delete(storage.IconCache, f.Name); err != nil {
+				h.d.Log.Warn("evicting icon failed", "err", httpx.LogErr(err))
+				continue
+			}
+			gone[f.Name] = true
+			count[reg]--
+		}
+	}
+	kept := files[:0]
+	for _, f := range files {
+		if !gone[f.Name] {
+			kept = append(kept, f)
+		}
+	}
+	return kept
 }
 
 // purge deletes expired icons and the entries older versions wrote (".miss" files, unversioned names),

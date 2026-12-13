@@ -636,10 +636,15 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 			u, err = tx.GetUserByEmail(ctx, email)
 			switch {
 			case errors.Is(err, store.ErrNotFound):
-				if !cfg.InvitationsAllowed {
-					return httpx.BadRequest("User does not exist: " + email)
-				}
-				if !domainAllowed(cfg, cfg.SignupsDomainsAllowed, email) {
+				// With invitations of new addresses off the address is still
+				// invited, as one with an account: no "user does not exist"
+				// answer (and no domain check, which only matters for
+				// registering), so the answer does not tell the inviter
+				// whether the address has an account. No mail goes out and
+				// the invitation does not let the address register
+				// (identity's invitePermits); vaultwarden answers "User does
+				// not exist".
+				if cfg.InvitationsAllowed && !domainAllowed(cfg, cfg.SignupsDomainsAllowed, email) {
 					return httpx.BadRequest("Email domain not eligible for invitations")
 				}
 				// A placeholder account without a password; registering with
@@ -649,7 +654,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 					return err
 				}
 				created = true
-				if !mail {
+				if !mail && cfg.InvitationsAllowed {
 					if err := tx.AddInvitation(ctx, email); err != nil {
 						return err
 					}
@@ -665,7 +670,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 				// The membership stays Invited with or without mail: only the
 				// invited user accepts it (invite_link.go). An account without
 				// a password gets the invitation row that lets it register.
-				if !mail && !u.HasMasterPassword() {
+				if !mail && !u.HasMasterPassword() && cfg.InvitationsAllowed {
 					if err := tx.AddInvitation(ctx, email); err != nil {
 						return err
 					}
@@ -684,7 +689,7 @@ func (h *handler) invite(w http.ResponseWriter, r *http.Request) error {
 			}
 			return httpx.Internal(err)
 		}
-		if mail {
+		if mail && (cfg.InvitationsAllowed || !created) {
 			if err := h.sendInvite(ctx, u, o, m.ID, &inviter); err != nil {
 				// Undo, as upstream: the invitation could not be delivered.
 				app.Compensate(ctx, h.d.Log, "remove undelivered invitation", func(ctx context.Context) error {
@@ -718,9 +723,6 @@ func (h *handler) reinviteOne(r *http.Request, id string) error {
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	if !h.d.Config.InvitationsAllowed && !u.HasMasterPassword() {
-		return httpx.BadRequest("Invitations are not allowed.")
-	}
 	o, err := h.loadOrg(r)
 	if err != nil {
 		return err
@@ -730,6 +732,10 @@ func (h *handler) reinviteOne(r *http.Request, id string) error {
 	}
 	inviter := org(r).User.Email
 	switch {
+	case !h.d.Config.InvitationsAllowed && !u.HasMasterPassword():
+		// An address without a usable account gets nothing while invitations
+		// of new addresses are off, and the answer is the same as for an
+		// account (no "not allowed" that would tell them apart).
 	case h.d.Config.MailEnabled():
 		if err := h.sendInvite(ctx, u, o, m.ID, &inviter); err != nil {
 			return httpx.BadRequest("Error sending invite").WithErr(err)

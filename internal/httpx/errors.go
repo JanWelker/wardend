@@ -71,6 +71,13 @@ func TooManyRequests() *Error {
 	return &Error{Status: http.StatusTooManyRequests, Message: "Too many requests, try again later."}
 }
 
+// Busy returns a 503 with Retry-After: the server is at a capacity limit
+// that is not the client's own (a shared concurrency cap), so the client
+// may try again shortly.
+func Busy() *Error {
+	return &Error{Status: http.StatusServiceUnavailable, Message: "The server is busy, try again later.", RetryAfter: time.Second}
+}
+
 // Internal wraps err as a generic 500.
 func Internal(err error) *Error {
 	return &Error{Status: http.StatusInternalServerError, Message: "An internal error occurred.", Err: err}

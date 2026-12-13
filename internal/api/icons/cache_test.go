@@ -160,3 +160,51 @@ func TestQuotaDoesNotHideTheMainSite(t *testing.T) {
 		t.Fatalf("main site: status %d, want its icon", resp.StatusCode)
 	}
 }
+
+// Stored icons are bounded per registrable domain: sub-domains of one zone
+// evict each other (oldest first, the zone's own name last) and never the
+// icons of other sites.
+func TestCachePerRegistrableDomainQuota(t *testing.T) {
+	var hits atomic.Int32
+	fakeNet(t, siteMux(&hits))
+	srv := newIconServer(t, func(c *config.Config) {
+		lookupWith(c, map[string]string{"WARDEND_ICON_CACHE_MAX_PER_DOMAIN": "4"})
+	})
+	base := time.Now().Add(-time.Hour)
+	domains := []string{"other.example.org", "attacker.net"}
+	for i := range 8 {
+		domains = append(domains, fmt.Sprintf("s%d.attacker.net", i))
+	}
+	for i, d := range domains {
+		if resp, _ := get(t, srv, "/icons/"+d+"/icon.png"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d", d, resp.StatusCode)
+		}
+		at := base.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(filepath.Join(srv.Config.DataDir, "icon_cache", d+".v2.png"), at, at); err != nil {
+			// Already evicted by the quota: nothing to date.
+			if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+	}
+	have := map[string]bool{}
+	zone := 0
+	for _, f := range iconFiles(t, srv) {
+		d := strings.TrimSuffix(f.Name, ".v2.png")
+		have[d] = true
+		if strings.HasSuffix(d, "attacker.net") {
+			zone++
+		}
+	}
+	if zone > 4 {
+		t.Fatalf("%d icons of one registrable domain cached, quota is 4: %v", zone, have)
+	}
+	for _, d := range []string{"other.example.org", "attacker.net", "s7.attacker.net"} {
+		if !have[d] {
+			t.Errorf("%s evicted: %v", d, have)
+		}
+	}
+	if have["s0.attacker.net"] {
+		t.Errorf("oldest sub-domain kept: %v", have)
+	}
+}

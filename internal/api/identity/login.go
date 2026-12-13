@@ -150,8 +150,15 @@ func (h *handler) passwordLogin(w http.ResponseWriter, r *http.Request, f httpx.
 			return terr
 		}
 	}
+	// The id of the account the address belongs to is logged with a failure,
+	// never the address; an address without an account has none.
 	fail := func(reason, msg string) error {
-		d.Log.Info("login failed", "reason", reason, "ip", ip.String())
+		attrs := []any{"reason", reason, "ip", ip.String()}
+		if u != nil {
+			attrs = append(attrs, "user", u.ID)
+			httpx.SetLogUser(ctx, u.ID)
+		}
+		d.Log.Info("login failed", attrs...)
 		return invalidGrant(msg)
 	}
 

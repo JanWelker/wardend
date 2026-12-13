@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"database/sql"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -28,7 +27,7 @@ func addUser(t *testing.T, d *sql.DB, id string) {
 // target stands in for the PostgreSQL database (any migrated database).
 func TestAbandonedSQLiteRefused(t *testing.T) {
 	ctx := context.Background()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	cases := []struct {
 		name         string
 		sqliteUsers  int // -1: no file
@@ -76,7 +75,7 @@ func TestOpenDBRefusesAbandonedSQLite(t *testing.T) {
 		t.Skip("PostgreSQL only")
 	}
 	ctx := context.Background()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	cfg := &config.Config{DataDir: t.TempDir(), DatabaseURL: dbtest.SchemaURL(t), DatabaseMaxOpenConns: 4}
 	s, err := db.Open(ctx, filepath.Join(cfg.DataDir, DBFile))
 	if err != nil {

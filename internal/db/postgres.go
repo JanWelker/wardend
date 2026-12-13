@@ -203,7 +203,7 @@ func OpenPostgres(ctx context.Context, rawURL string, o PostgresOptions) (*sql.D
 	}
 	log := o.Log
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
 	if hosts := UnverifiedHosts(cfg); len(hosts) > 0 {
 		log.Warn("the database connection is not verified TLS: the database password and vault data can be read or changed on the network. Use sslmode=verify-full",

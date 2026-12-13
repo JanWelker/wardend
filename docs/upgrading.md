@@ -99,6 +99,9 @@ Changes worth checking after an upgrade:
   invitees of such addresses register under the signup rules, or after you turn the setting on.
 - `WARDEND_HTTP_MAX_CONNECTIONS` (default 16384) caps open connections. An installation that
   holds more WebSocket clients than that raises it.
+- `WARDEND_CLIENT_KDF_ITERATIONS` above 2000000 (the most a client may choose) is refused at
+  start-up, since such a value would refuse every registration and KDF change. Lower it before
+  upgrading if you set it that high.
 
 ### SSO providers with endpoints on other hosts
 

@@ -92,7 +92,12 @@ const maxJSONDepth = 64
 // bytes (DefaultMaxBody when 0) while it is read, so an unknown or lying
 // Content-Length cannot make the server buffer more. Unknown fields are
 // ignored (clients send many), trailing data is rejected. Errors are 400s
-// with a generic message; 413 when the body is too large.
+// with a generic message; 413 when the body is too large. A request that
+// carries a body must declare it as application/json (parameters such as
+// charset are fine), otherwise the answer is 415: every official client does,
+// and a body of another type (a form, text/plain from a cross-site form post)
+// is not something a JSON route should interpret. An empty body is judged by
+// the handler as before, whatever its Content-Type.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 	if limit <= 0 {
 		limit = DefaultMaxBody
@@ -108,7 +113,17 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) erro
 		}
 		return BadRequest("Could not read request body.").WithErr(err)
 	}
+	if len(bytes.TrimSpace(body)) > 0 && !isJSONContentType(r.Header.Get("Content-Type")) {
+		return &Error{Status: http.StatusUnsupportedMediaType, Message: "Expected a JSON body (Content-Type: application/json)."}
+	}
 	return DecodeJSONBytes(body, v)
+}
+
+// isJSONContentType reports whether a Content-Type header names
+// application/json, with or without parameters.
+func isJSONContentType(h string) bool {
+	mt, _, err := mime.ParseMediaType(h)
+	return err == nil && mt == "application/json"
 }
 
 // DecodeJSONBytes decodes a JSON document with the same rules as DecodeJSON.

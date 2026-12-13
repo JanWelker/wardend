@@ -18,7 +18,7 @@ import (
 	"github.com/JanWelker/wardend/internal/app"
 )
 
-func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 type parsed struct {
 	hdr        mail.Header

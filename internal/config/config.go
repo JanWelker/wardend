@@ -18,9 +18,10 @@ import (
 
 // Defaults that tests and other packages refer to.
 const (
-	DefaultPasswordIterations = 600_000 // server-side PBKDF2 rounds over the client hash
-	DefaultClientKDFIter      = 600_000 // client PBKDF2 rounds for new accounts and unknown emails
-	MinClientKDFIter          = 100_000 // lowest PBKDF2 iteration count a client may choose
+	DefaultPasswordIterations = 600_000   // server-side PBKDF2 rounds over the client hash
+	DefaultClientKDFIter      = 600_000   // client PBKDF2 rounds for new accounts and unknown emails
+	MinClientKDFIter          = 100_000   // lowest PBKDF2 iteration count a client may choose
+	MaxClientKDFIter          = 2_000_000 // highest one: ValidateKDF refuses more, so a default above it would refuse every registration
 )
 
 // SMTP holds outbound mail settings. Mail is enabled when Host and From are set.
@@ -319,7 +320,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.RequireDeviceEmail = r.Bool("WARDEND_REQUIRE_DEVICE_EMAIL", false)
 
 	c.PasswordIterations = r.Int("WARDEND_PASSWORD_ITERATIONS", DefaultPasswordIterations, 100_000, 10_000_000)
-	c.ClientKDFIter = r.Int("WARDEND_CLIENT_KDF_ITERATIONS", DefaultClientKDFIter, MinClientKDFIter, 10_000_000)
+	c.ClientKDFIter = r.Int("WARDEND_CLIENT_KDF_ITERATIONS", DefaultClientKDFIter, MinClientKDFIter, MaxClientKDFIter)
 
 	c.MaxJSONBody = r.Int64("WARDEND_MAX_JSON_BODY", 4*mib, 64<<10, 512*mib)
 	c.MaxAttachmentSize = r.Int64("WARDEND_MAX_ATTACHMENT_SIZE", 100*mib, 1, 1<<40)

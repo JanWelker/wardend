@@ -2,7 +2,6 @@ package orgs
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +32,7 @@ func TestCollectEventsWithoutDevice(t *testing.T) {
 	}
 	h := &handler{
 		d: &app.Deps{Config: &config.Config{MaxJSONBody: 1 << 20}, Store: st, Clock: clock.NewFake(now),
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+			Log: slog.New(slog.DiscardHandler)},
 		cfg: modConfig{events: true},
 	}
 	body := `[{"type":1007,"date":"` + now.Format(time.RFC3339) + `"}]`

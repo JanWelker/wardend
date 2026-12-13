@@ -123,6 +123,9 @@ type Options struct {
 	// test a hook contract with a fake provider: NewServerWith(t,
 	// Options{SkipModules: []string{"twofactor"}}).
 	SkipModules []string
+	// Log replaces the server's logger (default: warnings and above into the
+	// test log), e.g. to read security log lines.
+	Log *slog.Logger
 }
 
 // NewServerWith is NewServer with wiring options.
@@ -136,6 +139,9 @@ func NewServerWith(t testing.TB, o Options, opts ...func(*config.Config)) *Serve
 	mailer := &app.RecordingMailer{}
 	notifier := &app.RecordingNotifier{}
 	log := slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	if o.Log != nil {
+		log = o.Log
+	}
 	srv, err := server.New(context.Background(), cfg, server.Options{Log: log, Clock: clk, Mailer: mailer, Notifier: notifier,
 		SkipModules: o.SkipModules})
 	if err != nil {
@@ -345,7 +351,9 @@ func (c *Client) Do(method, path string, body any) *http.Response {
 	switch b := body.(type) {
 	case nil:
 	case io.Reader:
-		r = b
+		// A raw body is JSON unless the caller's ExtraHeaders say otherwise
+		// (multipart uploads): JSON routes refuse a body of another type.
+		r, ct = b, "application/json"
 	default:
 		buf, err := json.Marshal(b)
 		if err != nil {

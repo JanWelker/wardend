@@ -55,13 +55,26 @@ this check: they start on the newer schema without a message and ignore what a n
 added. With the Helm chart, restore the volume and the database from the backup, then run
 `helm upgrade --version <older version>`.
 
+### Encrypted two-step login secrets
+
+From the release that encrypts authenticator (TOTP) secrets and per-user Duo keys with `code.key`,
+the first start encrypts the existing ones, in one transaction after the migrations, and logs how
+many. From then on the database and `code.key` belong together: restore both from the same
+backup ([backup.md](backup.md)).
+
+This change has no schema migration, so an earlier version does not refuse such a database (its
+check only catches a newer schema version). It does not read the encrypted values as clear ones
+either: an authenticator login fails with a server error and Duo with per-user keys is not offered,
+in both cases without skipping the second factor; the recovery code and the other methods still
+work. Restore the backup from before the upgrade, or start the newer version again.
+
 ## Settings that changed
 
 When a release adds, renames or changes the default of a `WARDEND_*` variable, it is described in
 [configuration.md](configuration.md) and, if it can break an existing installation, in the release
-notes. A misspelled or removed variable name is not reported by the server of release 0.1.0 (see
-[configuration.md](configuration.md)), so after an upgrade compare your settings with the
-reference.
+notes. The server of release 0.1.0 does not report a misspelled or removed variable name; from
+0.1.1 on it logs a warning for each (see [configuration.md](configuration.md)). It still starts, so
+after an upgrade read the start-up log and compare your settings with the reference.
 
 Changes worth checking after an upgrade:
 

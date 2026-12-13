@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -151,6 +152,9 @@ func Register(r *httpx.Router, d *app.Deps) error {
 	h, err := newHandler(d)
 	if err != nil {
 		return err
+	}
+	if err := startUpSecrets(context.Background(), d); err != nil {
+		return fmt.Errorf("encrypt two-step login secrets: %w", err)
 	}
 	a := r.With(d.RequireAuth())
 	tf := r.With(httpx.RateLimitIP(d.Limits.TwoFactor))
@@ -371,6 +375,7 @@ func (h *handler) getRecover(w http.ResponseWriter, r *http.Request) error {
 	if err := h.d.Store.SetTOTPRecover(ctx, u.ID, &hash); err != nil {
 		return httpx.Internal(err)
 	}
+	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityRecoveryCode)
 	return httpx.JSON(w, map[string]any{"code": code, "object": "twoFactorRecover"})
 }
 
@@ -491,7 +496,7 @@ func (h *handler) disable(w http.ResponseWriter, r *http.Request) error {
 	if deleted {
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, deleted); err != nil {
 		return err
 	}
 	return httpx.JSON(w, map[string]any{"enabled": false, "type": t, "object": "twoFactorProvider"})
@@ -499,8 +504,9 @@ func (h *handler) disable(w http.ResponseWriter, r *http.Request) error {
 
 // afterRemoval runs after a provider or key was removed: no remembered
 // device may keep skipping the providers that are left, and once the last
-// provider is gone the organizations' 2FA policy applies.
-func (h *handler) afterRemoval(ctx context.Context, u *model.User) error {
+// provider is gone the organizations' 2FA policy applies. removed is whether
+// a provider was actually deleted; only then the account is mailed.
+func (h *handler) afterRemoval(ctx context.Context, u *model.User, removed bool) error {
 	if err := h.d.Store.ClearTwoFactorRemember(ctx, u.ID); err != nil {
 		return httpx.Internal(err)
 	}
@@ -508,11 +514,29 @@ func (h *handler) afterRemoval(ctx context.Context, u *model.User) error {
 	if err != nil {
 		return httpx.Internal(err)
 	}
+	if removed {
+		ev := app.SecurityTwoFactorRemoved
+		if n == 0 {
+			ev = app.SecurityTwoFactorDisabled
+		}
+		h.d.NotifySecurityChange(ctx, u.Email, ev)
+	}
 	if n == 0 {
 		ip, _ := httpx.ClientIP(ctx)
 		return h.enforcePolicy(ctx, u, true, deviceType(ctx), ip)
 	}
 	return nil
+}
+
+// notifyAdded mails the account that a two-step login method was set up:
+// "turned on" when it is the only one, "added" otherwise. Called after the
+// method is stored.
+func (h *handler) notifyAdded(ctx context.Context, u *model.User) {
+	ev := app.SecurityTwoFactorAdded
+	if n, err := h.d.Store.CountTwoFactors(ctx, u.ID); err == nil && n <= 1 {
+		ev = app.SecurityTwoFactorEnabled
+	}
+	h.d.NotifySecurityChange(ctx, u.Email, ev)
 }
 
 // Upstream's placeholder: new-device verification is not supported.

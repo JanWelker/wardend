@@ -120,7 +120,7 @@ func New(s Settings, log *slog.Logger, now func() time.Time) (*Mailer, error) {
 var priorityKinds = map[string]bool{
 	"TwoFactorEmail": true, "ProtectedActionToken": true, "SendOTP": true,
 	"NewDeviceLoggedIn": true, "AuthRequestLogin": true, "IncompleteTwoFactorLogin": true, "RecoverTwoFactor": true,
-	"TwoFactorLockout": true,
+	"TwoFactorLockout": true, "SecurityChange": true,
 	// Emergency access steps toward access to the grantor's account: the
 	// grantor must get them in time to reject or delete the contact.
 	"EmergencyAccessNotice": true, "EmergencyInviteAccepted": true, "EmergencyRecoveryInitiated": true,

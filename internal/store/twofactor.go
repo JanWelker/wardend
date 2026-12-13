@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/model"
@@ -36,6 +37,21 @@ func (s *Store) GetTwoFactor(ctx context.Context, userID string, atype int) (*mo
 func (s *Store) ListTwoFactors(ctx context.Context, userID string) ([]*model.TwoFactor, error) {
 	return collect(ctx, s, scanTwoFactor, `SELECT `+twoFactorCols+` FROM twofactor WHERE user_uuid=? AND atype<?
 		ORDER BY atype`, userID, TwoFactorImplTypes)
+}
+
+// ListTwoFactorsOfTypes returns the rows of the given types of every user,
+// for start-up maintenance (twofactor.sealStoredSecrets).
+func (s *Store) ListTwoFactorsOfTypes(ctx context.Context, types ...int) ([]*model.TwoFactor, error) {
+	if len(types) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(types))
+	for i, t := range types {
+		args[i] = t
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
+	return collect(ctx, s, scanTwoFactor, `SELECT `+twoFactorCols+` FROM twofactor WHERE atype IN (`+marks+`)
+		ORDER BY user_uuid, atype`, args...)
 }
 
 // CountTwoFactors returns the number of enabled provider rows of the user.

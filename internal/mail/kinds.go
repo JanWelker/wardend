@@ -404,3 +404,43 @@ func (m *Mailer) SendTest(ctx context.Context, to string) error {
 		Paras: []string{"If you can read this, outgoing mail from " + strings.TrimPrefix(strings.TrimPrefix(m.s.baseURL(), "https://"), "http://") + " works."},
 	})
 }
+
+// securityChanges is the fixed text of every SecurityNotice event: subject,
+// then what happened. The texts name no value (no new address, code or key).
+var securityChanges = map[string][2]string{
+	app.SecurityPasswordChanged:   {"Your master password was changed", "The master password of your account was changed. Every other session was signed out."},
+	app.SecurityKDFChanged:        {"Your encryption settings were changed", "The key derivation (KDF) settings and the master password of your account were changed. Every other session was signed out."},
+	app.SecurityEmailChanged:      {"Your account email address was changed", "The email address of your account was changed. This address is no longer the one of the account and gets no further mail about it. Every other session was signed out."},
+	app.SecurityKeysRotated:       {"Your account encryption key was rotated", "The encryption key of your account was rotated and your vault was re-encrypted. Every other session was signed out and the personal API key stopped working."},
+	app.SecurityTwoFactorEnabled:  {"Two-step login was turned on", "Two-step login was turned on for your account: a first method was set up."},
+	app.SecurityTwoFactorAdded:    {"A two-step login method was added", "A two-step login method was added to or changed on your account."},
+	app.SecurityTwoFactorRemoved:  {"A two-step login method was removed", "A two-step login method was removed from your account. Devices that were remembered for two-step login must use a second factor again."},
+	app.SecurityTwoFactorDisabled: {"Two-step login was turned off", "The last two-step login method was removed from your account, so two-step login is off. Devices that were remembered for two-step login are forgotten."},
+	app.SecurityTwoFactorAdmin:    {"Two-step login was removed by an administrator", "A server administrator removed two-step login and the recovery code from your account. Sign in with your master password and set up two-step login again."},
+	app.SecurityPasskeyAdded:      {"A passkey was added", "A passkey that can be used to log in was added to your account."},
+	app.SecurityPasskeyRemoved:    {"A passkey was removed", "A passkey was removed from your account."},
+	app.SecurityRecoveryCode:      {"Your two-step login recovery code was viewed", "The recovery code for two-step login was viewed. Viewing it creates a new code and the previous one stopped working."},
+	app.SecurityAPIKey:            {"Your personal API key was changed", "A new personal API key was created (viewing or rotating the key creates a new one). The previous key stopped working."},
+	app.SecuritySessions:          {"Your sessions were deauthorized", "Every session of your account was ended. All devices must sign in again."},
+}
+
+func (m *Mailer) SendSecurityChange(_ context.Context, to string, n app.SecurityNotice) error {
+	txt, ok := securityChanges[n.Event]
+	if !ok {
+		return fmt.Errorf("unknown security notice event %q", n.Event)
+	}
+	details := []detail{{"Date:", fmtTime(n.At)}}
+	if n.IP != "" {
+		details = append(details, detail{"IP address:", cleanText(n.IP)})
+	}
+	if n.DeviceName != "" || n.DeviceType >= 0 {
+		details = append(details, detail{"Device name:", cleanText(n.DeviceName)}, detail{"Device type:", model.DeviceTypeName(n.DeviceType)})
+	}
+	return m.enqueue("SecurityChange", to, content{
+		Subject: txt[0], Title: txt[0],
+		Paras:   []string{txt[1]},
+		Details: details,
+		Footer: "If this was not you, someone may have access to your account. Change your master password, deauthorize " +
+			"your sessions in the web vault under Settings, My account, and contact your administrator.",
+	})
+}

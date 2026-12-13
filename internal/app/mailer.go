@@ -63,6 +63,11 @@ type Mailer interface {
 	// grants that they may not have taken themselves (wardend addition).
 	SendEmergencyAccessNotice(ctx context.Context, to string, n EmergencyNotice) error
 
+	// Security settings
+	// SendSecurityChange tells the account's address that a security setting
+	// changed (see SecurityNotice). It carries no secret and no link.
+	SendSecurityChange(ctx context.Context, to string, n SecurityNotice) error
+
 	// Sends
 	SendSendOTP(ctx context.Context, to, code string) error
 
@@ -274,6 +279,9 @@ func (m *RecordingMailer) SendEmergencyAccessNotice(_ context.Context, to string
 }
 func (m *RecordingMailer) SendEmergencyRecoveryTimedOut(_ context.Context, to, grantee, typ string) error {
 	return m.rec("EmergencyRecoveryTimedOut", to, "granteeName", grantee, "accessType", typ)
+}
+func (m *RecordingMailer) SendSecurityChange(_ context.Context, to string, n SecurityNotice) error {
+	return m.rec("SecurityChange", to, "event", n.Event, "ip", n.IP, "at", n.At, "deviceName", n.DeviceName, "deviceType", n.DeviceType)
 }
 func (m *RecordingMailer) SendSendOTP(_ context.Context, to, code string) error {
 	return m.rec("SendOTP", to, "code", code)

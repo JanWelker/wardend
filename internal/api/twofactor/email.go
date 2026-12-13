@@ -316,6 +316,7 @@ func (h *handler) activateEmail(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Internal(err)
 	}
 	h.logEvent(ctx, eventUserUpdated2fa, u, deviceType(ctx))
+	h.notifyAdded(ctx, u)
 	return httpx.JSON(w, emailBody(true, &ed.Email, "twoFactorEmailUpdate"))
 }
 
@@ -332,6 +333,7 @@ func (h *handler) disableEmail(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	removed := false
 	tf, err := h.d.Store.GetTwoFactor(ctx, u.ID, TypeEmail)
 	switch {
 	case err == nil:
@@ -346,10 +348,11 @@ func (h *handler) disableEmail(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Internal(err)
 		}
 		h.logEvent(ctx, eventUserDisabled2fa, u, deviceType(ctx))
+		removed = true
 	case !errors.Is(err, store.ErrNotFound):
 		return httpx.Internal(err)
 	}
-	if err := h.afterRemoval(ctx, u); err != nil {
+	if err := h.afterRemoval(ctx, u, removed); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)

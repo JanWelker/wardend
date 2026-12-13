@@ -2,6 +2,7 @@ package twofactor
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -36,6 +37,11 @@ func (p *provider) Enabled(ctx context.Context, userID string) (bool, error) {
 	return n > 0, err
 }
 
+// msgSecretUnreadable answers a login with a method whose stored secret no
+// longer decrypts (the server's code.key was replaced).
+const msgSecretUnreadable = "This two-step login method can no longer be used on this server. " +
+	"Log in with your recovery code or another method, then set it up again."
+
 func invalidToken() *httpx.Error {
 	return httpx.IdentityError(http.StatusBadRequest, "invalid_grant", msgTokenInvalid)
 }
@@ -60,7 +66,11 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	if len(tfs) == 0 {
 		return app.TwoFactorResult{}, h.enforcePolicy(ctx, u, false, dev.Type, in.IP)
 	}
-	if len(providers) == 0 {
+	// The recovery code works whatever state the providers are in (Duo
+	// keys removed, a secret that no longer decrypts): it depends on none of
+	// them.
+	recovering := in.Provider != nil && *in.Provider == TypeRecoveryCode && in.Token != ""
+	if len(providers) == 0 && !recovering {
 		return app.TwoFactorResult{}, httpx.IdentityError(http.StatusBadRequest, "invalid_grant",
 			"No enabled and usable two factor providers are available for this account")
 	}
@@ -73,7 +83,10 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 		}
 	}
 
-	selected := providers[0]
+	selected := TypeRecoveryCode
+	if len(providers) > 0 {
+		selected = providers[0]
+	}
 	if in.Provider != nil {
 		selected = *in.Provider
 	}
@@ -171,12 +184,18 @@ func (p *provider) Login(ctx context.Context, in app.TwoFactorLogin) (app.TwoFac
 	}
 	if err != nil {
 		// The provider failed (an outage, a bad stored key): no code was
-		// judged, so the attempt is not held against the user.
+		// judged, so the attempt is not held against the user. A secret that
+		// no longer decrypts keeps the method enrolled; the user is told to
+		// use another one.
 		refund()
 		if selected != TypeRecoveryCode {
 			if rerr := d.Store.RefundTwoFactorAttempt(ctx, u.ID); rerr != nil {
 				d.Log.Error("refunding 2FA attempt", "err", rerr)
 			}
+		}
+		if errors.Is(err, errSecretUnreadable) {
+			d.Log.Warn("2fa login: stored secret does not decrypt with the code key", "user", u.ID, "provider", selected)
+			return app.TwoFactorResult{}, httpx.IdentityError(http.StatusBadRequest, "invalid_grant", msgSecretUnreadable)
 		}
 		return app.TwoFactorResult{}, httpx.Internal(err)
 	}

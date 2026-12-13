@@ -136,6 +136,9 @@ func TestRenderAllKinds(t *testing.T) {
 		{"EmergencyAccessNoticePasswordReset", func() error {
 			return m.SendEmergencyAccessNotice(ctx, "a@example.com", app.EmergencyNotice{Event: app.EmergencyNoticePasswordReset, Contact: hostile})
 		}, "Two-step login was removed"},
+		{"SecurityChange", func() error {
+			return m.SendSecurityChange(ctx, "a@example.com", app.SecurityNotice{Event: app.SecurityPasswordChanged, IP: "1.2.3.4", At: at, DeviceName: hostile, DeviceType: 9})
+		}, "1.2.3.4"},
 		{"SendOTP", func() error { return m.SendSendOTP(ctx, "a@example.com", "999000") }, "999000"},
 		{"Test", func() error { return m.SendTest(ctx, "a@example.com") }, ""},
 	}
@@ -477,4 +480,38 @@ func FuzzSanitize(f *testing.F) {
 			t.Fatalf("header structure broken for subject %q: %v", s, err)
 		}
 	})
+}
+
+func TestSecurityChangeContent(t *testing.T) {
+	f := newFake(t, nil, false, false)
+	m := plainMailer(t, f)
+	ctx := context.Background()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	events := []string{app.SecurityPasswordChanged, app.SecurityKDFChanged, app.SecurityEmailChanged, app.SecurityKeysRotated,
+		app.SecurityTwoFactorEnabled, app.SecurityTwoFactorAdded, app.SecurityTwoFactorRemoved, app.SecurityTwoFactorDisabled,
+		app.SecurityTwoFactorAdmin, app.SecurityPasskeyAdded, app.SecurityPasskeyRemoved, app.SecurityRecoveryCode,
+		app.SecurityAPIKey, app.SecuritySessions}
+	for i, ev := range events {
+		if err := m.SendSecurityChange(ctx, "a@example.com", app.SecurityNotice{Event: ev, IP: "1.2.3.4", At: at, DeviceType: -1}); err != nil {
+			t.Fatalf("%s: %v", ev, err)
+		}
+		p := parseMsg(t, f.wait(t, i+1)[i].data)
+		for _, part := range []string{p.text, p.html} {
+			for _, want := range []string{"Friday, January 2, 2026 at 03:04:05 UTC", "1.2.3.4", "Change your master password", "contact your administrator"} {
+				if !strings.Contains(part, want) {
+					t.Errorf("%s lacks %q:\n%s", ev, want, part)
+				}
+			}
+			if strings.Contains(part, "<a ") {
+				t.Errorf("%s carries a link:\n%s", ev, part)
+			}
+		}
+		// No device lines when no device is known.
+		if strings.Contains(p.text, "Device name") || strings.Contains(p.text, "Device type") {
+			t.Errorf("%s: device details without a device:\n%s", ev, p.text)
+		}
+	}
+	if err := m.SendSecurityChange(ctx, "a@example.com", app.SecurityNotice{Event: "nope"}); err == nil {
+		t.Fatal("unknown event accepted")
+	}
 }

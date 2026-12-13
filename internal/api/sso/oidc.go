@@ -19,6 +19,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/clock"
 	"github.com/JanWelker/wardend/internal/config"
+	"github.com/JanWelker/wardend/internal/httpx"
 )
 
 // Limits of the provider client.
@@ -111,7 +112,7 @@ func newProvider(cfg *config.SSO, redirect string, clk clock.Clock, log *slog.Lo
 		// No redirects: every endpoint comes from the discovery document of
 		// the configured issuer, and a redirect could carry the client
 		// secret or a token to another host.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: httpx.RefuseRedirects,
 	}
 	return &provider{cfg: cfg, redir: redirect, hc: hc, clk: clk, log: log}
 }
@@ -196,13 +197,18 @@ func (p *provider) fetchMetadata(ctx context.Context) (*metadata, error) {
 	}
 	for _, e := range []struct{ name, v string }{
 		{"authorization_endpoint", m.AuthorizationEndpoint}, {"token_endpoint", m.TokenEndpoint}, {"jwks_uri", m.JWKSURI},
+		{"userinfo_endpoint", m.UserinfoEndpoint},
 	} {
+		if e.v == "" && e.name == "userinfo_endpoint" {
+			continue // optional
+		}
 		if !p.endpointOK(e.v) {
 			return nil, fmt.Errorf("%w: discovery: missing or unusable %s", errUnavailable, e.name)
 		}
-	}
-	if m.UserinfoEndpoint != "" && !p.endpointOK(m.UserinfoEndpoint) {
-		return nil, fmt.Errorf("%w: discovery: unusable userinfo_endpoint", errUnavailable)
+		if hp := endpointHostPort(e.v); !p.hostAllowed(hp) {
+			return nil, fmt.Errorf("%w: discovery: %s is on %s, not on the issuer's host; if the provider really serves it there, add that host to WARDEND_SSO_ENDPOINT_HOSTS",
+				errUnavailable, e.name, hp)
+		}
 	}
 	// client_secret_basic is the default (also when the provider lists no
 	// methods); client_secret_post only when basic is not offered.
@@ -228,6 +234,42 @@ func (p *provider) endpointOK(s string) bool {
 	case "http":
 		iss, err := url.Parse(p.cfg.Authority)
 		return err == nil && iss.Scheme == "http" && isLoopback(u.Hostname())
+	}
+	return false
+}
+
+// endpointHostPort is the lower-case "host:port" a URL connects to, with
+// the scheme's default port when it names none. "" when s does not parse.
+func endpointHostPort(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// hostAllowed reports whether an endpoint on hp may be used: the provider's
+// endpoints live on the issuer's host and port, or on a host the operator
+// listed in WARDEND_SSO_ENDPOINT_HOSTS (providers such as Google and
+// Microsoft Entra serve the token, keys or userinfo endpoint from another
+// host). The token request carries the client secret and the keys decide
+// which ID tokens are believed, so a discovery document that points them
+// anywhere else is refused rather than followed.
+func (p *provider) hostAllowed(hp string) bool {
+	if hp == "" {
+		return false
+	}
+	if hp == endpointHostPort(p.cfg.Authority) {
+		return true
+	}
+	for _, h := range p.cfg.EndpointHosts {
+		if hp == h {
+			return true
+		}
 	}
 	return false
 }

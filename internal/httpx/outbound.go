@@ -19,6 +19,15 @@ import (
 // the proxy's address while the proxy reached the real target unchecked.
 // The healthcheck talks to the local server and uses no proxy either.
 
+// RefuseRedirects is the CheckRedirect of every outbound client whose
+// destination the server fixes or pins: the response to the first request
+// is returned as it is, a redirect included. Following one would send the
+// request, with its credentials (an API key header, a client secret, a
+// token), to a host nobody configured; Go strips only Authorization and
+// Cookie on a cross-host redirect. The icon client, which must follow
+// redirects, checks every hop instead.
+func RefuseRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // Proxy is the transport Proxy function of the rule above: the environment's
 // proxy settings, read once.
 type Proxy struct {

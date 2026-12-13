@@ -46,8 +46,9 @@ func (s *Store) SetServerKeyID(ctx context.Context, name, id string, now time.Ti
 // deauthorize does for one (accounts.SaveWithNewStamp): a new security stamp
 // per user, which fails every access token and stamp-bound link issued
 // before; every refresh token; every remembered two-step login device; every
-// login-with-device request, pending or approved; and every SSO login that
-// has passed the provider but not yet been exchanged for tokens. It returns
+// login-with-device request, pending or approved; every pending e-mail
+// change; and every SSO login that has passed the provider but not yet been
+// exchanged for tokens. It returns
 // the ids of the users whose stamp changed.
 //
 // Each user gets one narrow UPDATE of the stamp columns that also bumps
@@ -63,6 +64,7 @@ func (s *Store) RevokeAllSessions(ctx context.Context, now time.Time) ([]string,
 		}
 		for _, id := range ids {
 			if _, err := tx.exec(ctx, `UPDATE users SET security_stamp=?, stamp_exception=NULL, updated_at=?,
+				email_new=NULL, email_new_token=NULL, email_new_token_expires_at=NULL,
 				row_version=row_version+1 WHERE uuid=?`, crypto.NewUUID(), tv(now), id); err != nil {
 				return fmt.Errorf("new security stamp: %w", err)
 			}

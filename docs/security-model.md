@@ -483,7 +483,7 @@ server sees it (see `WARDEND_TRUSTED_PROXIES`).
 | `two-step login locked after repeated failures` | warn | `user`, `until`, `ip` | The lockout started; the owner gets a mail. |
 | `api key login failed` | info | `user`, `ip` | A wrong personal API key for a known account. |
 | `passkey login failed` | info | `ip` | An invalid passkey assertion. |
-| `refresh token reuse detected, device session revoked` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
+| `refresh token reuse detected, device session ended` | warn | `user`, `device`, `reason`, `ip` | An older refresh token was presented and the device's session ended. |
 | `sso refresh refused, session ended` | info | `user`, `device`, `err` | The provider ended the session. |
 | `sso: account created`, `sso: identity linked to an existing account` | info | `user`, `ip` | First login with single sign-on. |
 | `user registered`, `user deleted` | info | `user`, `ip` for registration | Account created or removed. |

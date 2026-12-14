@@ -85,6 +85,11 @@
         "clientId": { "type": "string" },
         "scopes": { "type": "string" },
         "authorizeExtraParams": { "type": "string", "pattern": "^[^\\s?#]*$" },
+        "maxAge": { "type": "string", "pattern": "^(([0-9]+(s|m|h))+)?$" },
+        "acrValues": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[!#-\\[\\]-~]+$" }
+        },
         "pkce": { "type": "boolean" },
         "audienceTrusted": { "type": "string" },
         "masterPasswordPolicy": { "type": "object" },

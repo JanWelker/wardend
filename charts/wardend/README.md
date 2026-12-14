@@ -765,11 +765,12 @@ Kubernetes: `>=1.29.0-0`
 | serviceAccount.annotations | object | `{}` | ServiceAccount annotations. |
 | serviceAccount.create | bool | `true` | Create a dedicated ServiceAccount. |
 | serviceAccount.name | string | `""` | Name of the ServiceAccount; empty uses the release's full name. |
+| sso.acrValues | list | `[]` | Authentication context classes the login must reach (`WARDEND_SSO_ACR_VALUES`), for example `[phr]`. Sent as `acr_values`; the ID token's `acr` must be one of them. |
 | sso.allowUnknownEmailVerification | bool | `false` | Accept identities whose provider sends no `email_verified` claim (`WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION`). `email_verified: false` is always refused. |
 | sso.audienceTrusted | string | `""` | Regular expression for audiences an ID token may carry besides the client ID; it must match a whole audience (`WARDEND_SSO_AUDIENCE_TRUSTED`). |
 | sso.authOnlyNotSession | bool | `false` | Use the provider only to authenticate, not to end the session (`WARDEND_SSO_AUTH_ONLY_NOT_SESSION`). |
 | sso.authority | string | `""` | Issuer URL of the provider (`WARDEND_SSO_AUTHORITY`), for example `https://idp.example.com/application/o/wardend/`. Must match the `iss` of the provider's tokens exactly, including a trailing slash. Required when enabled. |
-| sso.authorizeExtraParams | string | `""` | URL-encoded query string appended to the authorize request (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `acr_values=mfa`. |
+| sso.authorizeExtraParams | string | `""` | URL-encoded query string appended to the authorize request (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `prompt=login`. Sent, not checked: use `maxAge` and `acrValues` for `max_age` and `acr_values`. |
 | sso.clientCacheExpiration | string | `"10m"` | How long the provider's discovery document and keys are cached, a Go duration (`WARDEND_SSO_CLIENT_CACHE_EXPIRATION`). |
 | sso.clientId | string | `""` | OAuth2 client ID (`WARDEND_SSO_CLIENT_ID`). Required when enabled. |
 | sso.egress.cidrs | list | `[]` | Address ranges of the provider (`cidr`, optional `except`, `ports` default `[443]`), for both types. The `kubernetes` type allows nothing to the provider unless this or `networkPolicy.egress.cidrs` covers it. |
@@ -778,6 +779,7 @@ Kubernetes: `>=1.29.0-0`
 | sso.endpointHosts | list | `[]` | Hosts besides the issuer's on which the provider's discovery document may place its endpoints, each `host` (port 443) or `host:port` (`WARDEND_SSO_ENDPOINT_HOSTS`). Entra ID: `[graph.microsoft.com]`; Google: `[oauth2.googleapis.com, openidconnect.googleapis.com, www.googleapis.com]`. The default `cilium` egress (empty `egress.fqdns`) allows them too. |
 | sso.idTokenHmac | bool | `false` | Accept ID tokens signed with HMAC using the client secret, when the provider announces them (`WARDEND_SSO_ID_TOKEN_HMAC`). Anyone who knows the secret can forge such a token; prefer an asymmetric signing key. |
 | sso.masterPasswordPolicy | object | `{}` | Master password policy for SSO users (`WARDEND_SSO_MASTER_PASSWORD_POLICY`), an object that the chart renders as JSON. |
+| sso.maxAge | string | `""` | Longest time since the user authenticated at the provider, as a duration in whole seconds (`WARDEND_SSO_MAX_AGE`), for example `12h`; `0s` asks for a fresh authentication. Sent as `max_age` and checked against the ID token's `auth_time`. Empty: not sent. |
 | sso.only | bool | `false` | Close the password login: every user signs in through the provider (`WARDEND_SSO_ONLY`). |
 | sso.pkce | bool | `true` | Use PKCE (`WARDEND_SSO_PKCE`). |
 | sso.scopes | string | `"email profile"` | Space separated scopes (`WARDEND_SSO_SCOPES`); `openid` is always added. |

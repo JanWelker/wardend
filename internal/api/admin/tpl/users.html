@@ -29,7 +29,8 @@
 {{if .Enabled}}<form method="post" action="{{$.Base}}/users/{{$id}}/disable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Disable</button></form>
 {{else}}<form method="post" action="{{$.Base}}/users/{{$id}}/enable" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Enable</button></form>{{end}}
 {{if .TwoFactor}}<form method="post" action="{{$.Base}}/users/{{$id}}/remove-2fa" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Remove 2FA</button></form>{{end}}
-{{if .SSO}}<form method="post" action="{{$.Base}}/users/{{$id}}/unlink-sso" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Unlink SSO</button></form>{{end}}
+{{if .SSO}}<form method="post" action="{{$.Base}}/users/{{$id}}/unlink-sso" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Unlink SSO</button></form>
+{{else if $.SSOEnabled}}<form method="post" action="{{$.Base}}/users/{{$id}}/link-sso" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="text" name="subject" required maxlength="255" placeholder="provider subject (sub)" aria-label="Provider subject (sub) to link"><button type="submit">Link SSO</button></form>{{end}}
 {{if not .HasPassword}}<form method="post" action="{{$.Base}}/users/{{$id}}/resend-invite" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Resend invite</button></form>{{end}}
 <a class="button danger" href="{{$.Base}}/users/{{$id}}/delete">Delete</a>
 </td>

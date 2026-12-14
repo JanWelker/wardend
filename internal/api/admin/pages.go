@@ -13,6 +13,7 @@ import (
 
 	"github.com/JanWelker/wardend/internal/api/accounts"
 	"github.com/JanWelker/wardend/internal/api/orgs"
+	"github.com/JanWelker/wardend/internal/api/sso"
 	"github.com/JanWelker/wardend/internal/app"
 	"github.com/JanWelker/wardend/internal/auth"
 	"github.com/JanWelker/wardend/internal/crypto"
@@ -92,9 +93,9 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 	out := make([]userView, 0, len(rows))
 	for i := range rows {
 		u := &rows[i]
-		sso := ""
+		ssoID := ""
 		if l := links[u.ID]; l != nil {
-			sso = l.Issuer + " " + l.Subject
+			ssoID = l.Issuer + " " + l.Subject
 		}
 		tf, err := h.d.Hooks.TwoFactor().Enabled(ctx, u.ID)
 		if err != nil {
@@ -105,7 +106,7 @@ func (h *handler) userViews(r *http.Request) ([]userView, error) {
 			ID: u.ID, Email: u.Email, Name: u.Name, Created: fmtTime(&u.CreatedAt), LastActive: fmtTime(u.LastActive),
 			TwoFactor: tf, Verified: h.d.EmailVerified(&model.User{VerifiedAt: u.VerifiedAt}),
 			Enabled: u.Enabled, HasPassword: u.HasPassword, Orgs: u.Orgs, Ciphers: u.Ciphers,
-			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes, SSO: sso,
+			Size: humanSize(u.AttachmentBytes), AttachmentBytes: u.AttachmentBytes, SSO: ssoID,
 			KDF: kdfLabel(k), KDFBelowMinimum: accounts.KDFBelowMinimum(h.d.Config, k),
 		})
 	}
@@ -147,6 +148,7 @@ type usersPage struct {
 	common
 	Users       []userView
 	Invitations []string
+	SSOEnabled  bool
 }
 
 func (h *handler) usersPage(w http.ResponseWriter, r *http.Request, s *session) error {
@@ -158,7 +160,8 @@ func (h *handler) usersPage(w http.ResponseWriter, r *http.Request, s *session) 
 	if err != nil {
 		return httpx.Internal(err)
 	}
-	return h.render(w, http.StatusOK, "users.html", usersPage{common: h.common(s, "Users", "users"), Users: views, Invitations: inv})
+	return h.render(w, http.StatusOK, "users.html", usersPage{common: h.common(s, "Users", "users"), Users: views, Invitations: inv,
+		SSOEnabled: h.d.Config.SSO.Enabled})
 }
 
 // userFromPath loads the user addressed by {id}.
@@ -241,6 +244,70 @@ func (h *handler) unlinkSSO(w http.ResponseWriter, r *http.Request, s *session) 
 		return err
 	}
 	return h.result(w, s, http.StatusOK, "SSO unlinked", "The SSO identity of "+u.Email+" was unlinked.", usersBack)
+}
+
+// linkSSO binds an account to an identity of the configured provider, by
+// the subject the operator enters (the provider's "sub" for that user). It
+// is how accounts that existed before SSO move to it without
+// WARDEND_SSO_SIGNUPS_MATCH_EMAIL: their next SSO login is the linked
+// identity's and opens the existing vault.
+//
+// No session ends: a link adds a way in and takes none away, so nothing
+// obtained before it was obtained through it (unlink, the reverse, ends
+// every session because those obtained through the link must not outlive
+// it). Under WARDEND_SSO_ONLY the password sessions already end at their
+// next refresh. An account and a subject are linked at most once each: an
+// account that has a link is unlinked first, a subject linked to another
+// account is refused.
+func (h *handler) linkSSO(w http.ResponseWriter, r *http.Request, s *session) error {
+	const title = "Linking failed"
+	if !h.d.Config.SSO.Enabled {
+		return h.result(w, s, http.StatusBadRequest, title, "SSO is not enabled (WARDEND_SSO_ENABLED).", usersBack)
+	}
+	u, err := h.userFromPath(r)
+	if err != nil {
+		return err
+	}
+	// A pasted value often carries a line break or spaces around it; inside,
+	// the subject is taken as it is.
+	subject := strings.TrimSpace(r.PostFormValue("subject"))
+	if !sso.ValidSubject(subject) {
+		return h.result(w, s, http.StatusBadRequest, title,
+			"That is not a valid subject: it must be 1 to 255 bytes without control characters.", usersBack)
+	}
+	issuer := h.d.Config.SSO.Authority
+	ctx := r.Context()
+	errLinked := errors.New("user linked")
+	errTaken := errors.New("subject taken")
+	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if _, err := tx.GetSSOIdentityByUser(ctx, u.ID); err == nil {
+			return errLinked
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if _, err := tx.GetSSOIdentity(ctx, issuer, subject); err == nil {
+			return errTaken
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err := tx.LinkSSOIdentity(ctx, &model.SSOIdentity{UserID: u.ID, Issuer: issuer, Subject: subject, CreatedAt: h.d.Now()}); err != nil {
+			return err
+		}
+		return tx.ForgetFormerSSOIdentity(ctx, u.ID)
+	})
+	switch {
+	case errors.Is(err, errLinked):
+		return h.result(w, s, http.StatusConflict, title, u.Email+" is already linked to an SSO identity; unlink it first.", usersBack)
+	case errors.Is(err, errTaken), errors.Is(err, store.ErrConflict):
+		return h.result(w, s, http.StatusConflict, title, "That subject is already linked to another account.", usersBack)
+	case errors.Is(err, store.ErrNotFound):
+		return httpx.NotFound("User not found.") // deleted meanwhile
+	case err != nil:
+		return httpx.Internal(err)
+	}
+	h.audit(r, "link-sso", u.ID)
+	return h.result(w, s, http.StatusOK, "SSO linked",
+		u.Email+" is linked to the subject "+subject+" of "+issuer+". Their next SSO login opens this account.", usersBack)
 }
 
 func (h *handler) deauthUser(r *http.Request, u *model.User) error {

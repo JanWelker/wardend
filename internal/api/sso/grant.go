@@ -271,10 +271,10 @@ type resolution struct {
 //     no invitation row);
 //   - a real account with WARDEND_SSO_SIGNUPS_MATCH_EMAIL off: refused. The
 //     account keeps working with its password (not under SSO-only, where
-//     it cannot log in at all until linked). There is no admin action
-//     that links an identity: to move existing accounts to SSO the
-//     operator turns WARDEND_SSO_SIGNUPS_MATCH_EMAIL on for the migration;
-//     otherwise the user is told to contact the administrator;
+//     it cannot log in at all until linked). To move existing accounts to
+//     SSO the operator links them in the admin panel (by subject) or turns
+//     WARDEND_SSO_SIGNUPS_MATCH_EMAIL on for the migration; otherwise the
+//     user is told to contact the administrator;
 //   - else the provider must say email_verified=true (or say nothing, with
 //     WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION); then it is linked;
 //   - no account: created when SSO signups allow the address (or an admin

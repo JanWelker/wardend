@@ -647,6 +647,7 @@ jobs:
       E2E_DB: ${{ matrix.db }}
       E2E_EMAIL: e2e@example.invalid
       E2E_URL: https://localhost:8443
+      E2E_OIDC_ISSUER: http://127.0.0.1:18090/application/o/wardend/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -723,6 +724,9 @@ jobs:
       # no capabilities, no privilege escalation. /data is a fresh volume.
       # WARDEND_DOMAIN carries the public https origin, so links and origins
       # match what the clients see; signups are on for the test account.
+      - name: Build the e2e helper
+        if: steps.paths.outputs.match == 'true'
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/e2e-bin/wardend-e2e" ./cmd/wardend-e2e
       - name: Start wardend and the TLS proxy
         if: steps.paths.outputs.match == 'true'
         run: |
@@ -737,12 +741,24 @@ jobs:
             chmod 0644 "$RUNNER_TEMP/db-uri"
             db_args=(-v "$RUNNER_TEMP/db-uri:/run/secrets/db-uri:ro" -e WARDEND_DATABASE_URL_FILE=/run/secrets/db-uri)
           fi
+          # SSO against the fake provider of cmd/wardend-e2e, which runs in
+          # wardend's network namespace (started below): wardend reaches it
+          # on its own loopback, the browser stand-in through the published
+          # port, both under the one issuer http://127.0.0.1:18090/... The
+          # account registered with a password links by email.
           docker run -d --name wardend --network wardend-e2e \
             --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --tmpfs /tmp:rw,noexec,nosuid,size=16m \
             -v wardend-e2e-data:/data \
+            -p 127.0.0.1:18090:18090 \
             -e "WARDEND_DOMAIN=${E2E_URL}" \
             -e WARDEND_SIGNUPS_ALLOWED=true \
+            -e WARDEND_SSO_ENABLED=true \
+            -e "WARDEND_SSO_AUTHORITY=${E2E_OIDC_ISSUER}" \
+            -e WARDEND_SSO_CLIENT_ID=wardend \
+            -e WARDEND_SSO_CLIENT_SECRET=fake-client-secret-0123456789abcdef \
+            -e "WARDEND_SSO_SCOPES=email profile offline_access" \
+            -e WARDEND_SSO_SIGNUPS_MATCH_EMAIL=true \
             "${db_args[@]}" \
             wardend:e2e
           if [ "$E2E_DB" = postgres ]; then
@@ -764,6 +780,17 @@ jobs:
             docker logs wardend >&2
             exit 1
           fi
+          # The static binary runs in the wardend image (scratch), as the
+          # same unprivileged user, locked down the same way.
+          docker run -d --name oidc --network container:wardend \
+            --read-only --cap-drop=ALL --security-opt no-new-privileges --no-healthcheck \
+            -v "$RUNNER_TEMP/e2e-bin/wardend-e2e:/wardend-e2e:ro" --entrypoint /wardend-e2e \
+            wardend:e2e fake-oidc --listen 0.0.0.0:18090 --issuer "$E2E_OIDC_ISSUER" --email "$E2E_EMAIL"
+          for _ in $(seq 1 30); do
+            if curl -fsS "${E2E_OIDC_ISSUER}.well-known/openid-configuration" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS "${E2E_OIDC_ISSUER}.well-known/openid-configuration" >/dev/null
           docker run -d --name proxy --network wardend-e2e \
             --cap-drop=ALL --security-opt no-new-privileges \
             -v "$RUNNER_TEMP/pki:/pki:ro" \
@@ -826,6 +853,33 @@ jobs:
           bw sync
           test "$(bw get password "$id")" = s3cret
           bw logout
+      # bw opens the web vault's SSO page with xdg-open and waits on a
+      # localhost port for the code; the stand-in (cmd/wardend-e2e
+      # sso-browser) does what the page and a browser do. The SSO login
+      # links the account by email and opens the vault of the step above.
+      - name: Log in with bw --sso
+        if: steps.paths.outputs.match == 'true'
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/pki/ca.pem"
+          export BITWARDENCLI_APPDATA_DIR="$RUNNER_TEMP/bw-sso"
+          mkdir -p "$BITWARDENCLI_APPDATA_DIR" "$RUNNER_TEMP/fakebin"
+          cat > "$RUNNER_TEMP/fakebin/xdg-open" <<EOF
+          #!/bin/sh
+          setsid "$RUNNER_TEMP/e2e-bin/wardend-e2e" sso-browser --cacert "$RUNNER_TEMP/pki/ca.pem" "\$1" >>"$RUNNER_TEMP/browser.log" 2>&1 &
+          EOF
+          chmod +x "$RUNNER_TEMP/fakebin/xdg-open"
+          bw config server "$E2E_URL"
+          if ! PATH="$RUNNER_TEMP/fakebin:$PATH" timeout 90 bw login --sso </dev/null >"$RUNNER_TEMP/sso-login.log" 2>&1; then
+            echo "bw login --sso failed" >&2
+            cat "$RUNNER_TEMP/sso-login.log" "$RUNNER_TEMP/browser.log" >&2 || true
+            exit 1
+          fi
+          BW_SESSION="$(BW_NOINTERACTION=true bw unlock --passwordenv BW_PASSWORD --raw)"
+          export BW_SESSION
+          bw sync
+          bw list items | jq -e 'map(select(.name == "e2e item" and .login.username == "alice")) | length == 1'
+          bw logout
       - name: Data is in PostgreSQL
         if: matrix.db == 'postgres' && steps.paths.outputs.match == 'true'
         run: |
@@ -849,6 +903,9 @@ jobs:
           echo "::endgroup::"
           echo "::group::postgres"
           docker logs postgres || true
+          echo "::endgroup::"
+          echo "::group::oidc"
+          docker logs oidc || true
           echo "::endgroup::"
 
   # The Helm chart: lint, schema, render every ci/*-values.yaml and validate

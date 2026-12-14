@@ -2,10 +2,13 @@ package sso_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1008,3 +1011,111 @@ func TestFakeOrganization(t *testing.T) {
 		t.Fatal("no org public key")
 	}
 }
+
+// WARDEND_SSO_MAX_AGE and WARDEND_SSO_ACR_VALUES are sent in the
+// authorization request and enforced on the ID token: a provider that leaves
+// the claim out, or answers with a stale authentication or another context
+// class, fails the login with the generic error.
+func TestAuthContextEnforced(t *testing.T) {
+	maxAge := func(d time.Duration) func(*config.Config) {
+		return func(c *config.Config) { c.SSO.MaxAge, c.SSO.MaxAgeSet = d, true }
+	}
+	acr := func(v ...string) func(*config.Config) { return func(c *config.Config) { c.SSO.ACRValues = v } }
+	authAge := func(d time.Duration) func(*fakeoidc.Provider) { return func(p *fakeoidc.Provider) { p.SetAuthTime(d) } }
+	sendACR := func(v string) func(*fakeoidc.Provider) { return func(p *fakeoidc.Provider) { p.SetACR(v) } }
+	cases := []struct {
+		name string
+		opts []func(*config.Config)
+		prov []func(*fakeoidc.Provider)
+		ok   bool
+	}{
+		{"max age: auth_time missing", []func(*config.Config){maxAge(time.Hour)}, nil, false},
+		{"max age: stale", []func(*config.Config){maxAge(time.Hour)}, []func(*fakeoidc.Provider){authAge(2 * time.Hour)}, false},
+		{"max age: beyond the clock leeway", []func(*config.Config){maxAge(time.Hour)}, []func(*fakeoidc.Provider){authAge(time.Hour + 2*time.Minute)}, false},
+		{"max age: within the clock leeway", []func(*config.Config){maxAge(time.Hour)}, []func(*fakeoidc.Provider){authAge(time.Hour + 30*time.Second)}, true},
+		{"max age: in the future", []func(*config.Config){maxAge(time.Hour)}, []func(*fakeoidc.Provider){authAge(-5 * time.Minute)}, false},
+		{"max age: wrong type", []func(*config.Config){maxAge(time.Hour)},
+			[]func(*fakeoidc.Provider){func(p *fakeoidc.Provider) {
+				p.Mutate(func(_, c map[string]any) { c["auth_time"] = "yesterday" })
+			}}, false},
+		{"max age: recent", []func(*config.Config){maxAge(time.Hour)}, []func(*fakeoidc.Provider){authAge(10 * time.Minute)}, true},
+		{"max age zero: fresh login", []func(*config.Config){maxAge(0)}, []func(*fakeoidc.Provider){authAge(20 * time.Second)}, true},
+		{"max age zero: earlier login", []func(*config.Config){maxAge(0)}, []func(*fakeoidc.Provider){authAge(5 * time.Minute)}, false},
+		{"acr: missing", []func(*config.Config){acr("mfa", "phr")}, nil, false},
+		{"acr: wrong", []func(*config.Config){acr("mfa", "phr")}, []func(*fakeoidc.Provider){sendACR("pwd")}, false},
+		{"acr: wrong type", []func(*config.Config){acr("mfa")},
+			[]func(*fakeoidc.Provider){func(p *fakeoidc.Provider) {
+				p.Mutate(func(_, c map[string]any) { c["acr"] = []string{"mfa"} })
+			}}, false},
+		{"acr: right", []func(*config.Config){acr("mfa", "phr")}, []func(*fakeoidc.Provider){sendACR("phr")}, true},
+		{"both right", []func(*config.Config){maxAge(time.Hour), acr("mfa")}, []func(*fakeoidc.Provider){authAge(time.Minute), sendACR("mfa")}, true},
+		{"both: acr wrong", []func(*config.Config){maxAge(time.Hour), acr("mfa")}, []func(*fakeoidc.Provider){authAge(time.Minute), sendACR("pwd")}, false},
+		{"neither set: claims not required", nil, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSSO(t, tc.opts...)
+			s.Clock.Set(time.Now())
+			s.Provider.SetUser(user("sub-1", "alice@example.com"))
+			for _, f := range tc.prov {
+				f(s.Provider)
+			}
+			c := s.NewClient("alice@example.com")
+			if !tc.ok {
+				providerFails(t, c)
+			} else {
+				c.MustSSOLogin()
+			}
+			// The parameters go out whether or not the provider honours them.
+			q := s.Provider.LastAuthorize()
+			wantMax := ""
+			if s.Config.SSO.MaxAgeSet {
+				wantMax = strconv.Itoa(int(s.Config.SSO.MaxAge / time.Second))
+			}
+			wantACR := strings.Join(s.Config.SSO.ACRValues, " ")
+			if q.Get("max_age") != wantMax || q.Get("acr_values") != wantACR || q.Has("max_age") != s.Config.SSO.MaxAgeSet {
+				t.Fatalf("authorization request: max_age %q acr_values %q", q.Get("max_age"), q.Get("acr_values"))
+			}
+		})
+	}
+}
+
+// Extra parameters still pass through when the explicit settings are unset.
+func TestAuthorizeExtraParamsPassThrough(t *testing.T) {
+	s := newSSO(t, func(c *config.Config) {
+		c.SSO.AuthorizeExtraParams = url.Values{"max_age": {"60"}, "prompt": {"login"}}
+	})
+	s.Provider.SetUser(user("sub-1", "alice@example.com"))
+	s.NewClient("alice@example.com").MustSSOLogin()
+	if q := s.Provider.LastAuthorize(); q.Get("max_age") != "60" || q.Get("prompt") != "login" {
+		t.Fatalf("authorization request: %v", q)
+	}
+}
+
+// A max_age or acr_values in the extra parameters is still sent, and the
+// startup log says that nothing checks it.
+func TestExtraParamsAuthContextWarning(t *testing.T) {
+	var buf logBuf
+	testutil.NewServerWith(t, testutil.Options{Log: slog.New(slog.NewTextHandler(&buf, nil))}, func(c *config.Config) {
+		c.SSO = config.SSO{Enabled: true, SignupsAllowed: true, Authority: "http://127.0.0.1:9/app/",
+			ClientID: fakeoidc.ClientID, ClientSecret: fakeoidc.ClientSecret, Scopes: []string{"offline_access"}, PKCE: true,
+			CacheExpiration:      config.Default().SSO.CacheExpiration,
+			AuthorizeExtraParams: url.Values{"max_age": {"60"}, "acr_values": {"mfa"}}}
+	})
+	out := buf.String()
+	for _, want := range []string{"sends max_age but the ID token is not checked against it; use WARDEND_SSO_MAX_AGE",
+		"sends acr_values but the ID token is not checked against it; use WARDEND_SSO_ACR_VALUES"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no warning %q in\n%s", want, out)
+		}
+	}
+}
+
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
+
+func (l *logBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }

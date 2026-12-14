@@ -99,8 +99,18 @@ sso:
   # -- Space separated scopes (`WARDEND_SSO_SCOPES`); `openid` is always added.
   scopes: email profile
   # -- URL-encoded query string appended to the authorize request
-  # (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `acr_values=mfa`.
+  # (`WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`), for example `prompt=login`. Sent,
+  # not checked: use `maxAge` and `acrValues` for `max_age` and `acr_values`.
   authorizeExtraParams: ""
+  # -- Longest time since the user authenticated at the provider, as a
+  # duration in whole seconds (`WARDEND_SSO_MAX_AGE`), for example `12h`;
+  # `0s` asks for a fresh authentication. Sent as `max_age` and checked
+  # against the ID token's `auth_time`. Empty: not sent.
+  maxAge: ""
+  # -- Authentication context classes the login must reach
+  # (`WARDEND_SSO_ACR_VALUES`), for example `[phr]`. Sent as `acr_values`; the
+  # ID token's `acr` must be one of them.
+  acrValues: []
   # -- Use PKCE (`WARDEND_SSO_PKCE`).
   pkce: true
   # -- Regular expression for audiences an ID token may carry besides the

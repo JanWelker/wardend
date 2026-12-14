@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/JanWelker/wardend/internal/config"
 )
 
 func TestValidClientState(t *testing.T) {
@@ -149,4 +152,49 @@ func FuzzIDTokenClaims(f *testing.F) {
 		}
 		_, _ = claimsFromMap(mc)
 	})
+}
+
+// The log line of a refused authentication context names the claim and the
+// setting, so an operator can tell a provider that ignores the request
+// from a user who authenticated the wrong way.
+func TestAuthContextMessages(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	p := &provider{cfg: &config.SSO{MaxAge: time.Hour, MaxAgeSet: true, ACRValues: []string{"mfa"}}}
+	tests := []struct {
+		c    idClaims
+		want string
+	}{
+		{idClaims{ACR: "mfa"}, "auth_time missing: WARDEND_SSO_MAX_AGE is set"},
+		{idClaims{ACR: "mfa", AuthTime: now.Add(-2 * time.Hour)}, "older than WARDEND_SSO_MAX_AGE (1h0m0s)"},
+		{idClaims{ACR: "mfa", AuthTime: now.Add(10 * time.Minute)}, "in the future"},
+		{idClaims{AuthTime: now}, "acr missing: WARDEND_SSO_ACR_VALUES is set"},
+		{idClaims{AuthTime: now, ACR: "pwd\n"}, `acr "pwd?" is not one of WARDEND_SSO_ACR_VALUES`},
+		{idClaims{AuthTime: now.Add(-time.Hour), ACR: "mfa"}, ""},
+	}
+	for _, tt := range tests {
+		err := p.authContextOK(&tt.c, now)
+		if tt.want == "" {
+			if err != nil {
+				t.Errorf("%+v: %v", tt.c, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%+v: %v, want %q", tt.c, err, tt.want)
+		}
+	}
+}
+
+func TestAuthTimeClaim(t *testing.T) {
+	for in, ok := range map[string]bool{`1800000000`: true, `1800000000.5`: true, `"1800000000"`: false, `0`: false,
+		`-5`: false, `1e300`: false, `true`: false} {
+		mc := jwt.MapClaims{}
+		if err := json.Unmarshal([]byte(`{"auth_time":`+in+`}`), &mc); err != nil {
+			t.Fatal(err)
+		}
+		c, err := claimsFromMap(mc)
+		if (err == nil) != ok || ok && c.AuthTime.Unix() != 1_800_000_000 {
+			t.Errorf("auth_time %s: %v %v", in, c, err)
+		}
+	}
 }

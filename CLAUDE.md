@@ -208,7 +208,10 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   (SQLite `BEGIN IMMEDIATE`; PostgreSQL an advisory lock taken by the driver wrapper in
   `internal/db/postgres.go`). The read-then-write rules above depend on it; do not open
   transactions or prepared statements around `Store`, and do not take row locks or change the
-  isolation level instead.
+  isolation level instead. On PostgreSQL the store queues writers in the process first
+  (`db.WriterGate`, before a pool connection is taken): a write through `d.Store` inside a `Tx`
+  callback waits for its own transaction until `lock_timeout`; use the `tx` store. Many rows in one
+  transaction (import, key rotation) go through the multi-row methods of `cipher_batch.go`.
 - **Migrations.** All tables already exist in `0001_init.sql`. New files only, never edit merged
   ones. Every migration exists twice with the same `NNNN_name.sql`: `migrations/` (SQLite) and
   `migrations_pg/` (PostgreSQL: `TEXT COLLATE "C"`, `TEXT COLLATE nocase` for case-insensitive
@@ -239,7 +242,9 @@ Security rules are not optional; a change that breaks one is wrong even if tests
   configured ("mail enabled") and still read the mails. Every security-stamp rotation calls
   `d.Notifier.Logout`. Shutdown order (`server.Shutdown`): HTTP, jobs/hub, mail queue, database.
 - **Files.** `d.Files.Put(ctx, storage.Attachments, cipherID+"/"+attID, body, limit)`; names are
-  validated server-generated ids. Files cannot be rolled back: nothing outside the database (files,
+  validated server-generated ids. An upload that is recorded (claimed) in the database after the
+  file arrives uses `d.Files.Stage`, then `Commit` after the recording transaction committed,
+  `Discard` otherwise (`CommitIfAbsent` after an unknown outcome). Files cannot be rolled back: nothing outside the database (files,
   mail, push) happens inside a transaction or before a decision that can still fail. A delete of
   rows with file directories marks them with `rm := d.PrepareRemoval(area, ids...)` inside the
   transaction, then `rm.Done()` after the commit and `rm.Cancel()` on any error (an unknown commit

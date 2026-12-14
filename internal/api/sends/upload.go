@@ -111,6 +111,11 @@ func (h *handler) createFileV2(w http.ResponseWriter, r *http.Request) error {
 // that committed (a commit whose outcome is unknown).
 var afterUploadTxSeam atomic.Pointer[func(err error) error]
 
+// beforeFileClaim is a test seam (export_test.go): it runs when the file of
+// a v2 upload is staged and the upload is about to be recorded, with the
+// staged size.
+var beforeFileClaim atomic.Pointer[func(size int64)]
+
 func afterUploadTx(err error) error {
 	if f := afterUploadTxSeam.Load(); f != nil {
 		return (*f)(err)
@@ -160,16 +165,27 @@ func (h *handler) renewUpload(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, uploadResponse(s, meta.ID))
 }
 
-// streamPart stores the multipart part under the send's file path.
-func (h *handler) streamPart(ctx context.Context, part io.Reader, sendID, fileID string, limit int64) (int64, error) {
-	n, err := h.d.Files.Put(ctx, storage.Sends, filePath(sendID, fileID), part, limit)
+// streamPart stages the multipart part for the send's file path. The file
+// takes its name only when the caller commits it, after the send records
+// the upload.
+func (h *handler) streamPart(ctx context.Context, part io.Reader, sendID, fileID string, limit int64) (*storage.Staged, error) {
+	st, err := h.d.Files.Stage(ctx, storage.Sends, filePath(sendID, fileID), part, limit)
 	if errors.Is(err, storage.ErrTooLarge) {
-		return 0, httpx.BadRequest("Send file size does not match.")
+		return nil, httpx.BadRequest("Send file size does not match.")
 	}
 	if err != nil {
-		return 0, httpx.Internal(err)
+		return nil, httpx.Internal(err)
 	}
-	return n, nil
+	return st, nil
+}
+
+// removeIfSendGone removes the file of a send whose row no longer exists:
+// called after the file was moved into place, for a deletion that committed
+// in between and so found no file to remove.
+func (h *handler) removeIfSendGone(ctx context.Context, sendID, fileID string) {
+	if _, err := h.d.Store.GetSend(ctx, sendID); errors.Is(err, store.ErrNotFound) {
+		_ = h.d.Files.Delete(storage.Sends, filePath(sendID, fileID))
+	}
 }
 
 // nextPart returns the next multipart part named name, skipping others.
@@ -246,9 +262,14 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	n, err := h.streamPart(ctx, part, s.ID, meta.ID, limit)
-	if err == nil && (n < 1 || n < s.FileSize-fileSizeLeeway || n > maxSize) {
-		err = httpx.BadRequest("Send file size does not match.")
+	st, err := h.streamPart(ctx, part, s.ID, meta.ID, limit)
+	var n int64
+	if err == nil {
+		n = st.Size()
+		if n < 1 || n < s.FileSize-fileSizeLeeway || n > maxSize {
+			st.Discard()
+			err = httpx.BadRequest("Send file size does not match.")
+		}
 	}
 	if err != nil {
 		var he *httpx.Error
@@ -259,12 +280,18 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	if f := beforeFileClaim.Load(); f != nil {
+		(*f)(n)
+	}
 	data, err := fileData(mustRaw(parseData(s.Data)), meta.ID, n, true)
 	if err != nil {
+		st.Discard()
 		return err
 	}
 	// Re-check the quota with the real size and record it in one
 	// transaction: the usage still counts this send at its announced size.
+	// Completing the send is the commit point: only the upload whose UPDATE
+	// still finds the send pending moves its file into place.
 	err = h.d.Store.Tx(ctx, func(tx *store.Store) error {
 		if q := h.d.Config.UserSendLimit; q > 0 {
 			used, err := tx.SendFileBytes(ctx, s.UserID)
@@ -279,23 +306,38 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) error {
 	})
 	err = afterUploadTx(err)
 	if errors.Is(err, errQuotaExceeded) {
+		st.Discard()
 		h.undoSend(ctx, s)
 		return errQuotaExceeded
 	}
 	if errors.Is(err, store.ErrConflict) {
 		// Another upload completed the send first; the stored file is its
 		// file, so it stays.
+		st.Discard()
 		return httpx.BadRequest("File has already been uploaded.")
 	}
 	if err != nil {
-		// The file goes only when the send certainly does not record it as
-		// uploaded: after a commit with an unknown outcome it may.
-		cur, gerr := h.d.Store.GetSend(ctx, s.ID)
-		if errors.Is(gerr, store.ErrNotFound) || (gerr == nil && cur.FilePending) {
-			_ = h.d.Files.Delete(storage.Sends, filePath(s.ID, meta.ID))
+		// After a commit with an unknown outcome the send may record this
+		// upload: the file is placed unless one is there already (the file
+		// of the upload that did complete it, which replaces this one when
+		// it moves in).
+		if cur, gerr := h.d.Store.GetSend(ctx, s.ID); gerr == nil && !cur.FilePending && cur.FileSize == n {
+			if perr := st.CommitIfAbsent(); perr != nil && !errors.Is(perr, storage.ErrExists) {
+				h.d.Log.Warn("placing send file failed", "err", httpx.LogErr(perr))
+			}
+			h.removeIfSendGone(ctx, s.ID, meta.ID)
 		}
+		st.Discard()
 		return httpx.Internal(err)
 	}
+	if err := st.Commit(); err != nil {
+		st.Discard()
+		// The send records a file that is not there: drop it, as after a
+		// failed upload.
+		h.undoSend(ctx, s)
+		return httpx.Internal(err)
+	}
+	h.removeIfSendGone(ctx, s.ID, meta.ID)
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
 	return httpx.NoContent(w)
 }
@@ -345,17 +387,17 @@ func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	fileID := newFileID()
-	n, err := h.streamPart(ctx, dp, s.ID, fileID, limit)
+	st, err := h.streamPart(ctx, dp, s.ID, fileID, limit)
 	if err != nil {
 		return err
 	}
-	cleanup := func() { _ = h.d.Files.DeleteDir(storage.Sends, s.ID) }
+	n := st.Size()
 	if n < 1 {
-		cleanup()
+		st.Discard()
 		return httpx.BadRequest("No file data.")
 	}
 	if s.Data, err = fileData(req.File, fileID, n, true); err != nil {
-		cleanup()
+		st.Discard()
 		return err
 	}
 	s.FileSize, s.FilePending = n, false
@@ -373,13 +415,24 @@ func (h *handler) createFileLegacy(w http.ResponseWriter, r *http.Request) error
 		return tx.CreateSend(ctx, s)
 	})
 	if err = afterUploadTx(err); err != nil {
-		// Only a file whose send certainly does not exist is removed: after
-		// a commit with an unknown outcome the send may be there.
-		if _, gerr := h.d.Store.GetSend(ctx, s.ID); errors.Is(gerr, store.ErrNotFound) {
-			cleanup()
+		// The file is placed only when the send certainly exists: after a
+		// commit with an unknown outcome it may. Its ids are fresh, so no
+		// other upload competes for the name.
+		if _, gerr := h.d.Store.GetSend(ctx, s.ID); gerr == nil {
+			if perr := st.Commit(); perr != nil {
+				h.d.Log.Warn("placing send file failed", "err", httpx.LogErr(perr))
+			}
+			h.removeIfSendGone(ctx, s.ID, fileID)
 		}
+		st.Discard()
 		return asHTTP(err)
 	}
+	if err := st.Commit(); err != nil {
+		st.Discard()
+		h.undoSend(ctx, s)
+		return httpx.Internal(err)
+	}
+	h.removeIfSendGone(ctx, s.ID, fileID)
 	h.touch(ctx, s, app.SyncSendCreate, deviceID(ctx))
 	return httpx.JSON(w, ownerView(s))
 }

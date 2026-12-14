@@ -23,7 +23,8 @@ These are the entries a first start creates, with what losing each one costs.
 | `attachments/` | Encrypted attachment files, by item. | The files. The items stay, their attachments cannot be downloaded. |
 | `sends/` | Encrypted file Send files. | The same for file Sends. |
 | `icon_cache/` | Site icons fetched by the server. | Nothing: they are fetched again. |
-| `tmp/` | Uploads in progress. | Nothing. |
+| `tmp/` | Uploads in progress: a received file waits here until its upload is recorded in the database, then moves to `attachments/` or `sends/`. Files nobody changed for 25 hours are left-overs of a crash and are removed by an hourly job. | Nothing. |
+| `wardend.lock` | Lock held by the running server, to notice a second instance on the same data directory. | Nothing. |
 | `removals/` | Markers for files whose database rows were deleted and that are being removed. | Files of deleted items may stay on disk until you remove them. |
 | `backups/` | Database copies made by the admin panel button (SQLite only). | The copies. It lies inside the data directory, so it is lost with the volume: copy it elsewhere. |
 

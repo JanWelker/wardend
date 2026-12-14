@@ -42,3 +42,13 @@ func SetAfterUploadTx(f func(error) error) {
 func SweepRemovals(ctx context.Context, d *app.Deps, grace time.Duration) error {
 	return (&handler{d: d}).sweepRemovals(ctx, grace)
 }
+
+// SetBeforeFileClaim installs f (nil removes it) to run when the file of a
+// v2 upload is staged, before the upload is recorded.
+func SetBeforeFileClaim(f func(size int64)) {
+	if f == nil {
+		beforeFileClaim.Store(nil)
+		return
+	}
+	beforeFileClaim.Store(&f)
+}

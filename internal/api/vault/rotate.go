@@ -352,8 +352,11 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
+	if err := rotationFoldersValid(folders, ciphers, givenCiphers); err != nil {
+		return err
+	}
 	for _, c := range ciphers {
-		if err := preCheck(ctx, s, u, c, givenCiphers[c.ID], saveOpts{}); err != nil {
+		if err := preCheck(ctx, s, u, c, givenCiphers[c.ID], saveOpts{foldersChecked: true}); err != nil {
 			return err
 		}
 	}
@@ -390,11 +393,19 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 				trusted = append(trusted, d)
 			}
 		}
+		// Once for the whole rotation, in its transaction: every item below
+		// is written under the stamp the request authenticated with.
+		if err := requireStamp(ctx, tx, u); err != nil {
+			return err
+		}
+		if err := rotationFoldersValid(folders, ciphers, givenCiphers); err != nil {
+			return err
+		}
 		for _, f := range folders {
 			f.Name, f.UpdatedAt = givenFolders[f.ID], now
-			if err := tx.UpdateFolder(ctx, f); err != nil {
-				return err
-			}
+		}
+		if err := tx.UpdateFolders(ctx, u.ID, folders); err != nil {
+			return err
 		}
 		for _, e := range eas {
 			if err := tx.VaultRotateEmergencyKey(ctx, u.ID, e.ID, *givenEA[e.ID], now); err != nil {
@@ -423,10 +434,16 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 				return err
 			}
 		}
+		ws := make([]cipherWrite, 0, len(ciphers))
 		for _, c := range ciphers {
-			if _, err := h.saveCipher(ctx, tx, ua, u, c, givenCiphers[c.ID], saveOpts{}); err != nil {
+			req := givenCiphers[c.ID]
+			if _, err := h.prepareCipher(ctx, tx, ua, u, c, req, saveOpts{stampChecked: true, foldersChecked: true}); err != nil {
 				return err
 			}
+			ws = append(ws, cipherWrite{c: c, req: req})
+		}
+		if err := h.writeCiphers(ctx, tx, u.ID, ws, false); err != nil {
+			return err
 		}
 		u.PasswordHint = hint
 		u.APIKey, u.Salt, u.PasswordIterations, u.PasswordHash = nil, pw.Salt, pw.PasswordIterations, pw.PasswordHash
@@ -454,6 +471,22 @@ func (h *handler) rotateUserAccountKeys(w http.ResponseWriter, r *http.Request) 
 	h.d.Notifier.Logout(ctx, u.ID, deviceID(r))
 	h.d.NotifySecurityChange(ctx, u.Email, app.SecurityKeysRotated)
 	return httpx.NoContent(w)
+}
+
+// rotationFoldersValid checks the folder of every rotated cipher against the
+// user's folders as listed (outside the transaction, then again in it),
+// instead of one query per cipher: "Invalid folder" as preCheck answers.
+func rotationFoldersValid(folders []*model.Folder, ciphers []*model.Cipher, given map[string]*cipherRequest) error {
+	mine := make(map[string]bool, len(folders))
+	for _, f := range folders {
+		mine[f.ID] = true
+	}
+	for _, c := range ciphers {
+		if req := given[c.ID]; req.FolderID != nil && !mine[*req.FolderID] {
+			return httpx.BadRequest("Invalid folder")
+		}
+	}
+	return nil
 }
 
 // prfPasskeys returns the user's passkeys that unlock the vault (complete

@@ -446,6 +446,12 @@ var (
 	// to report a failure for a transaction that committed (a commit whose
 	// outcome is unknown).
 	afterUploadTx atomic.Pointer[func(err error) error]
+	// beforeUploadClaim runs when the file of an announced attachment is
+	// staged and its upload is about to be claimed, with the staged size.
+	beforeUploadClaim atomic.Pointer[func(size int64)]
+	// afterClaimTx replaces the result of the transaction that claims the
+	// upload of an announced attachment.
+	afterClaimTx atomic.Pointer[func(err error) error]
 )
 
 // requireStamp fails with 401 when the user's security stamp changed since

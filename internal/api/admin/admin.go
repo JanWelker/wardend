@@ -215,6 +215,7 @@ func (h *handler) routeTable() []routeDef {
 		{method: "POST", path: "/admin/users/{id}/enable", fn: h.enable},
 		{method: "POST", path: "/admin/users/{id}/remove-2fa", fn: h.remove2FA},
 		{method: "POST", path: "/admin/users/{id}/unlink-sso", fn: h.unlinkSSO},
+		{method: "POST", path: "/admin/users/{id}/link-sso", fn: h.linkSSO},
 		{method: "POST", path: "/admin/users/{id}/resend-invite", fn: h.resendInvite},
 		{method: "GET", path: "/admin/users/{id}/delete", fn: h.confirmDeleteUser},
 		{method: "POST", path: "/admin/users/{id}/delete", fn: h.deleteUser},

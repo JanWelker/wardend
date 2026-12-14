@@ -6,10 +6,13 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -37,6 +40,8 @@ type idClaims struct {
 	EmailVerified     *bool // nil: absent; an unreadable value is false
 	PreferredUsername string
 	Name              string
+	AuthTime          time.Time // zero: absent
+	ACR               string
 }
 
 // claimsFromMap reads the claims wardend uses from a verified payload.
@@ -56,7 +61,7 @@ func claimsFromMap(mc jwt.MapClaims) (*idClaims, error) {
 		return nil
 	}
 	for k, dst := range map[string]*string{"iss": &c.Issuer, "sub": &c.Subject, "nonce": &c.Nonce, "at_hash": &c.ATHash,
-		"azp": &c.AZP, "email": &c.Email, "preferred_username": &c.PreferredUsername, "name": &c.Name} {
+		"azp": &c.AZP, "email": &c.Email, "preferred_username": &c.PreferredUsername, "name": &c.Name, "acr": &c.ACR} {
 		if err := str(k, dst); err != nil {
 			return nil, err
 		}
@@ -75,6 +80,25 @@ func claimsFromMap(mc jwt.MapClaims) (*idClaims, error) {
 	}
 	if v, ok := mc["email_verified"]; ok {
 		c.EmailVerified = claimBool(v)
+	}
+	if v, ok := mc["auth_time"]; ok && v != nil {
+		var secs float64
+		switch n := v.(type) {
+		case float64:
+			secs = n
+		case json.Number:
+			f, err := n.Float64()
+			if err != nil {
+				return nil, errors.New("claim auth_time is not a number")
+			}
+			secs = f
+		default:
+			return nil, errors.New("claim auth_time is not a number")
+		}
+		if !(secs > 0 && secs < 1e11) { // also NaN
+			return nil, errors.New("claim auth_time out of range")
+		}
+		c.AuthTime = time.Unix(int64(secs), 0)
 	}
 	return c, nil
 }
@@ -160,7 +184,7 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonce, a
 	if c.Nonce == "" || subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1 {
 		return nil, fmt.Errorf("%w: nonce mismatch", errIDToken)
 	}
-	if c.Subject == "" || len(c.Subject) > 255 || strings.IndexFunc(c.Subject, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+	if !ValidSubject(c.Subject) {
 		return nil, fmt.Errorf("%w: sub missing or too long", errIDToken)
 	}
 	if c.ATHash != "" {
@@ -169,7 +193,46 @@ func (p *provider) verifyIDToken(ctx context.Context, m *metadata, raw, nonce, a
 			return nil, fmt.Errorf("%w: at_hash does not match the access token", errIDToken)
 		}
 	}
+	if err := p.authContextOK(c, now); err != nil {
+		return nil, fmt.Errorf("%w: %w", errIDToken, err)
+	}
 	return c, nil
+}
+
+// authContextOK enforces WARDEND_SSO_MAX_AGE and WARDEND_SSO_ACR_VALUES.
+// A provider may ignore both request parameters (OIDC Core 3.1.2.1 makes
+// acr_values voluntary), so what it requested is only what it gets when the
+// ID token says so: auth_time must be present and recent enough, acr
+// present and one of the requested values. Absent claims are refused, not
+// trusted.
+func (p *provider) authContextOK(c *idClaims, now time.Time) error {
+	if p.cfg.MaxAgeSet {
+		switch {
+		case c.AuthTime.IsZero():
+			return errors.New("auth_time missing: WARDEND_SSO_MAX_AGE is set and the provider did not say when the user authenticated")
+		case c.AuthTime.After(now.Add(clockLeeway)):
+			return fmt.Errorf("auth_time %s is in the future", c.AuthTime.UTC().Format(time.RFC3339))
+		case now.Sub(c.AuthTime) > p.cfg.MaxAge+clockLeeway:
+			return fmt.Errorf("auth_time %s is older than WARDEND_SSO_MAX_AGE (%s)", c.AuthTime.UTC().Format(time.RFC3339), p.cfg.MaxAge)
+		}
+	}
+	if len(p.cfg.ACRValues) > 0 {
+		if c.ACR == "" {
+			return errors.New("acr missing: WARDEND_SSO_ACR_VALUES is set and the provider did not say how the user authenticated")
+		}
+		if !slices.Contains(p.cfg.ACRValues, c.ACR) {
+			return fmt.Errorf("acr %q is not one of WARDEND_SSO_ACR_VALUES", httpSafe(c.ACR))
+		}
+	}
+	return nil
+}
+
+// ValidSubject reports whether s can be a provider's subject identifier:
+// present, at most 255 bytes (OIDC Core 2), no control characters. The ID
+// token check and the admin panel's link action use the same rule.
+func ValidSubject(s string) bool {
+	return s != "" && len(s) <= 255 && utf8.ValidString(s) &&
+		strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0
 }
 
 // atHash is OIDC Core 3.1.3.6: the left half of the access token's hash

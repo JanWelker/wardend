@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func ssoEnv(kv ...string) LookupFunc {
@@ -58,6 +59,13 @@ func TestSSORejects(t *testing.T) {
 		{"endpoint host with path", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "www.googleapis.com/oauth2"), "WARDEND_SSO_ENDPOINT_HOSTS"},
 		{"endpoint host wildcard", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "*.googleapis.com"), "WARDEND_SSO_ENDPOINT_HOSTS"},
 		{"endpoint host bad port", ssoEnv("WARDEND_SSO_ENDPOINT_HOSTS", "idp.example.com:0"), "WARDEND_SSO_ENDPOINT_HOSTS"},
+		{"max age not a duration", ssoEnv("WARDEND_SSO_MAX_AGE", "3600"), "WARDEND_SSO_MAX_AGE"},
+		{"max age negative", ssoEnv("WARDEND_SSO_MAX_AGE", "-1h"), "must be between"},
+		{"max age fraction of a second", ssoEnv("WARDEND_SSO_MAX_AGE", "1500ms"), "whole number of seconds"},
+		{"max age too long", ssoEnv("WARDEND_SSO_MAX_AGE", "9000h"), "must be between"},
+		{"max age twice", ssoEnv("WARDEND_SSO_MAX_AGE", "1h", "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "max_age=60"), "max_age is set by WARDEND_SSO_MAX_AGE"},
+		{"acr values twice", ssoEnv("WARDEND_SSO_ACR_VALUES", "mfa", "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "acr_values=mfa"), "acr_values is set by WARDEND_SSO_ACR_VALUES"},
+		{"acr value with a quote", ssoEnv("WARDEND_SSO_ACR_VALUES", `m"fa`), "WARDEND_SSO_ACR_VALUES"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -83,6 +91,32 @@ func TestSSOAccepts(t *testing.T) {
 	if !c.SSOOnly() || !c.SSO.AudienceTrusted.MatchString("api-12") || c.SSO.AudienceTrusted.MatchString("xapi-12") ||
 		c.SSO.AuthorizeExtraParams.Get("prompt") != "login" || c.SSO.MasterPasswordPolicy["minLength"] == nil {
 		t.Fatalf("%+v", c.SSO)
+	}
+}
+
+func TestSSOAuthContextSettings(t *testing.T) {
+	c, err := Load(ssoEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SSO.MaxAgeSet || c.SSO.ACRValues != nil {
+		t.Fatalf("unset: %+v", c.SSO)
+	}
+	c, err = Load(ssoEnv("WARDEND_SSO_MAX_AGE", "0s", "WARDEND_SSO_ACR_VALUES", "urn:example:mfa, phr phr,"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.SSO.MaxAgeSet || c.SSO.MaxAge != 0 || strings.Join(c.SSO.ACRValues, " ") != "urn:example:mfa phr" {
+		t.Fatalf("set: %+v", c.SSO)
+	}
+	// Without the explicit settings the extra parameters may still carry
+	// them (passed through unchecked, as before).
+	c, err = Load(ssoEnv("WARDEND_SSO_MAX_AGE", "12h", "WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "acr_values=mfa"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SSO.MaxAge != 12*time.Hour || c.SSO.AuthorizeExtraParams.Get("acr_values") != "mfa" {
+		t.Fatalf("mixed: %+v", c.SSO)
 	}
 }
 

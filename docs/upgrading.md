@@ -113,6 +113,15 @@ upgrading (values in [configuration.md](configuration.md#single-sign-on-openid-c
 logins answer that the provider is unavailable and the log names the endpoint and its host.
 Existing sessions are kept while discovery fails (their refresh answers "try again later").
 
+### SSO `max_age` and `acr_values`
+
+An installation that passes `max_age` or `acr_values` in `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`
+keeps working as before (the parameters are sent, the ID token is not checked against them) and
+now gets a warning at startup. To have them enforced, move them to `WARDEND_SSO_MAX_AGE` (as a
+duration: `max_age=3600` becomes `1h`) and `WARDEND_SSO_ACR_VALUES`, and remove them from the
+extra parameters: the server refuses to start with the same parameter in both. Check first that
+the provider returns `auth_time` and `acr` in its ID tokens, or every SSO login fails.
+
 ## Notable behaviour changes
 
 - **Second instance detected.** The server keeps `wardend.lock` in the data directory and, on

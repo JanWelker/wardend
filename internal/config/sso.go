@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +38,15 @@ type SSO struct {
 	Scopes []string
 	// AuthorizeExtraParams are added to the authorization request.
 	AuthorizeExtraParams url.Values
-	PKCE                 bool
+	// MaxAge, when MaxAgeSet, is sent as max_age and bounds the age of the
+	// provider authentication: the ID token must carry an auth_time no older
+	// than MaxAge (plus the clock leeway). Zero asks for a fresh login.
+	MaxAge    time.Duration
+	MaxAgeSet bool
+	// ACRValues, when not empty, are sent as acr_values, and the ID token's
+	// acr claim must be one of them.
+	ACRValues []string
+	PKCE      bool
 	// AudienceTrusted matches extra ID token audiences besides the client id
 	// (anchored: the whole audience must match). nil trusts only the client id.
 	AudienceTrusted *regexp.Regexp
@@ -77,6 +86,9 @@ func (c *Config) SSOSignupAllowedFor(email string) bool {
 	}
 	return c.SSO.SignupsAllowed
 }
+
+// maxSSOMaxAge bounds WARDEND_SSO_MAX_AGE; a longer one checks nothing.
+const maxSSOMaxAge = 366 * 24 * time.Hour
 
 // reservedAuthorizeParams may not be set through WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS:
 // they carry the protocol's security (state, nonce, PKCE) or its routing.
@@ -135,6 +147,31 @@ func loadSSO(r *Reader, c *Config) {
 			}
 		}
 		s.AuthorizeExtraParams = p
+	}
+	if r.String("WARDEND_SSO_MAX_AGE", "") != "" {
+		s.MaxAge = r.Duration("WARDEND_SSO_MAX_AGE", 0, 0, maxSSOMaxAge)
+		s.MaxAgeSet = true
+		if s.MaxAge%time.Second != 0 {
+			r.Fail("WARDEND_SSO_MAX_AGE", "must be a whole number of seconds (max_age is sent in seconds)")
+		}
+	}
+	for _, v := range strings.FieldsFunc(r.String("WARDEND_SSO_ACR_VALUES", ""), func(c rune) bool { return c == ' ' || c == ',' }) {
+		if !validScope(v) {
+			r.Fail("WARDEND_SSO_ACR_VALUES", "invalid value %q", v)
+			continue
+		}
+		if !slices.Contains(s.ACRValues, v) {
+			s.ACRValues = append(s.ACRValues, v)
+		}
+	}
+	// One source per parameter: a max_age or acr_values in the extra
+	// parameters next to the explicit setting would send one value and
+	// check another.
+	if s.MaxAgeSet && s.AuthorizeExtraParams.Has("max_age") {
+		r.Fail("WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "max_age is set by WARDEND_SSO_MAX_AGE; remove it from the extra parameters")
+	}
+	if len(s.ACRValues) > 0 && s.AuthorizeExtraParams.Has("acr_values") {
+		r.Fail("WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS", "acr_values is set by WARDEND_SSO_ACR_VALUES; remove it from the extra parameters")
 	}
 	if v := r.String("WARDEND_SSO_AUDIENCE_TRUSTED", ""); v != "" {
 		re, err := regexp.Compile(`^(?:` + v + `)$`)

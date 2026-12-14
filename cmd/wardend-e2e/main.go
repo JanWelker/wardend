@@ -48,7 +48,7 @@ func main() {
 		}
 	}
 	if run == nil {
-		fmt.Fprintln(os.Stderr, "usage: wardend-e2e register --server URL --email EMAIL --password-env VAR [--verification-token TOKEN]\n       wardend-e2e fake-oidc --listen ADDR --email EMAIL\n       wardend-e2e sso-browser [--cacert FILE] HUB_URL")
+		fmt.Fprintln(os.Stderr, "usage: wardend-e2e register --server URL --email EMAIL --password-env VAR [--verification-token TOKEN]\n       wardend-e2e fake-oidc --listen ADDR [--issuer URL] --email EMAIL\n       wardend-e2e sso-browser [--cacert FILE] HUB_URL")
 		os.Exit(2)
 	}
 	if err := run(os.Args[2:], os.Stdout); err != nil {

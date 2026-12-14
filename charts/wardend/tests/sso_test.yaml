@@ -24,7 +24,15 @@ tests:
       sso.pkce: false
       sso.clientCacheExpiration: 5m
       sso.masterPasswordPolicy: {minLength: 12}
+      sso.maxAge: 12h
+      sso.acrValues: [phr, "urn:example:mfa"]
     asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_MAX_AGE, value: 12h}
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ACR_VALUES, value: "phr urn:example:mfa"}
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: {name: WARDEND_SSO_ENABLED, value: "true"}
@@ -116,3 +124,27 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: {name: WARDEND_SSO_ENDPOINT_HOSTS, value: "oauth2.googleapis.com,www.googleapis.com"}
+  - it: renders neither max age nor acr values by default
+    set:
+      sso.enabled: true
+      sso.authority: https://idp.example.com/application/o/wardend/
+      sso.clientId: wardend
+    asserts:
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_MAX_AGE}
+          any: true
+      - notContains:
+          path: "spec.template.spec.containers[0].env"
+          content: {name: WARDEND_SSO_ACR_VALUES}
+          any: true
+  - it: the schema rejects a max age that is not a duration
+    set:
+      sso.maxAge: "3600"
+    asserts:
+      - failedTemplate: {}
+  - it: the schema rejects an acr value with a space
+    set:
+      sso.acrValues: ["a b"]
+    asserts:
+      - failedTemplate: {}

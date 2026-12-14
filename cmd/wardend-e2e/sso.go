@@ -25,10 +25,13 @@ import (
 const ssoOrgIdentifier = "00000000-01DC-01DC-01DC-000000000000"
 
 // fakeOIDC serves the fake identity provider until interrupted. The issuer
-// is http://ADDR/application/o/wardend/.
+// is http://ADDR/application/o/wardend/ unless --issuer names another one
+// (in CI the provider listens inside a container on every address, and
+// the server and the browser reach it as 127.0.0.1).
 func fakeOIDC(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("fake-oidc", flag.ContinueOnError)
-	listen := fs.String("listen", "127.0.0.1:18090", "address to listen on (loopback)")
+	listen := fs.String("listen", "127.0.0.1:18090", "address to listen on")
+	issuer := fs.String("issuer", "", "issuer URL (default http://LISTEN/application/o/wardend/)")
 	email := fs.String("email", "", "email of the user the provider logs in (email_verified is true)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -36,8 +39,11 @@ func fakeOIDC(args []string, out io.Writer) error {
 	if *email == "" {
 		return errors.New("--email is required")
 	}
+	if *issuer == "" {
+		*issuer = "http://" + *listen + "/application/o/wardend/"
+	}
 	p := fakeoidc.New()
-	p.SetIssuer("http://" + *listen + "/application/o/wardend/")
+	p.SetIssuer(*issuer)
 	p.SetUser(fakeoidc.User{Subject: "e2e-subject", Email: *email, EmailVerified: fakeoidc.True, Name: "E2E User"})
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", *listen)
 	if err != nil {

@@ -151,7 +151,14 @@ func Register(r *httpx.Router, d *app.Deps) error {
 			d.Log.Warn("sso: WARDEND_SSO_SCOPES has no offline_access: without a provider refresh token a session ends when the provider's access token expires (or set WARDEND_SSO_AUTH_ONLY_NOT_SESSION=true)")
 		}
 		if c.Only && !c.SignupsMatchEmail {
-			d.Log.Warn("sso: WARDEND_SSO_ONLY with WARDEND_SSO_SIGNUPS_MATCH_EMAIL=false: accounts not yet linked to an SSO identity cannot log in at all (their password is refused and their first SSO login is refused); turn match by email on until they have linked")
+			d.Log.Warn("sso: WARDEND_SSO_ONLY with WARDEND_SSO_SIGNUPS_MATCH_EMAIL=false: accounts not yet linked to an SSO identity cannot log in at all (their password is refused and their first SSO login is refused); link them in the admin panel or turn match by email on until they have linked")
+		}
+		// Passed through as before, but nothing checks that the provider
+		// honoured them; the explicit settings do.
+		for k, name := range map[string]string{"max_age": "WARDEND_SSO_MAX_AGE", "acr_values": "WARDEND_SSO_ACR_VALUES"} {
+			if c.AuthorizeExtraParams.Has(k) {
+				d.Log.Warn("sso: WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS sends "+k+" but the ID token is not checked against it; use "+name+" instead", "param", k)
+			}
 		}
 	}
 	// Always, also with SSO off: logins completed before SSO was switched
@@ -309,6 +316,12 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request) error {
 	pq.Set("scope", strings.Join(append([]string{"openid"}, h.d.Config.SSO.Scopes...), " "))
 	pq.Set("state", provState)
 	pq.Set("nonce", nonce)
+	if c := &h.d.Config.SSO; c.MaxAgeSet {
+		pq.Set("max_age", strconv.FormatInt(int64(c.MaxAge/time.Second), 10))
+	}
+	if c := &h.d.Config.SSO; len(c.ACRValues) > 0 {
+		pq.Set("acr_values", strings.Join(c.ACRValues, " "))
+	}
 	if h.d.Config.SSO.PKCE {
 		pq.Set("code_challenge", pkceS256(verifier))
 		pq.Set("code_challenge_method", "S256")

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JanWelker/wardend/internal/db/dbtest"
 )
@@ -62,9 +63,18 @@ func TestInstanceGuardPostgres(t *testing.T) {
 		t.Fatalf("second instance: %q (log %q)", second.status(), log2.String())
 	}
 	first.close()
-	second.check(context.Background())
-	if second.status() != "" {
-		t.Fatalf("after the first stopped: %q (log %q)", second.status(), log2.String())
+	// PostgreSQL releases a session's locks when its backend exits, which is
+	// shortly after the client closed the connection, not at once.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		second.check(context.Background())
+		if second.status() == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the first stopped: %q (log %q)", second.status(), log2.String())
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	// Another schema of the same database is another installation.
 	third := guard(t, t.TempDir(), dbtest.SchemaURL(t), &bytes.Buffer{})

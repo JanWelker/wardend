@@ -24,7 +24,7 @@ Implemented:
   `/api/sync`, equivalent domains.
 - Sends: text and file Sends with password, expiry, access count and email-address restriction.
 - Organizations: collections, members, invitations, groups, policies, custom roles, audit
-  events, password reset, public API import (the directory connector's sync of members and groups). Optional (see `docs/configuration.md`). A member
+  events, password reset, "My Items" collections for members under the data ownership policy, public API import (the directory connector's sync of members and groups). Optional (see `docs/configuration.md`). A member
   joins only by accepting their invitation; without mail the inviter hands the invitation link
   over (admin panel or API), where vaultwarden would add existing accounts at once.
 - Two-factor: authenticator app (TOTP), email codes, WebAuthn security keys, Duo Universal
@@ -63,8 +63,6 @@ Not implemented:
   with PostgreSQL the server runs as a single process.
 - Editing configuration at runtime from the admin panel. Configuration is environment
   variables only.
-- The organization "My Items" default collections (a personal collection that Bitwarden can create
-  for every member of an organization).
 
 ## Compatibility
 

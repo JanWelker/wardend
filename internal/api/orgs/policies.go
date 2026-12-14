@@ -300,6 +300,11 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		policyBody
 		Policy *policyBody `json:"policy"`
+		// Sent with the data ownership policy: the encrypted name for the
+		// My Items collection of every member it applies to.
+		Metadata *struct {
+			DefaultUserCollectionName string `json:"defaultUserCollectionName"`
+		} `json:"metadata"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
 		return err
@@ -309,6 +314,13 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		body = *req.Policy
 	}
 	if err := validatePolicyData(t, body.Data); err != nil {
+		return err
+	}
+	colName := ""
+	if req.Metadata != nil {
+		colName = req.Metadata.DefaultUserCollectionName
+	}
+	if err := checkDefaultCollectionName(colName); err != nil {
 		return err
 	}
 	orgID := org(r).OrgID
@@ -350,6 +362,23 @@ func (h *handler) putPolicy(w http.ResponseWriter, r *http.Request) error {
 			return httpx.Internal(err)
 		}
 		newlyEnabled = body.Enabled && !wasEnabled
+		if newlyEnabled && t == int(app.PolicyPersonalOwnership) && colName != "" {
+			// Members confirmed before the policy was turned on get their
+			// My Items collection with it; later ones at their confirmation.
+			ms, err := tx.ListOrgMemberships(ctx, orgID)
+			if err != nil {
+				return httpx.Internal(err)
+			}
+			var uids []string
+			for _, m := range ms {
+				if m.Status == model.MembershipConfirmed {
+					uids = append(uids, m.UserID)
+				}
+			}
+			if _, err := tx.CreateDefaultCollections(ctx, orgID, colName, uids); err != nil {
+				return httpx.Internal(err)
+			}
+		}
 		return nil
 	})
 	if err != nil {

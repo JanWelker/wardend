@@ -112,6 +112,43 @@ func (h *handler) resetPasswordDetails(w http.ResponseWriter, r *http.Request) e
 	})
 }
 
+// recoveryAuthData and recoveryUnlockData are the two halves of the payload
+// current clients send: what authenticates the new password and what unlocks
+// the vault with it, each with the KDF and salt it was made with.
+type recoveryAuthData struct {
+	Salt                             string           `json:"salt"`
+	Kdf                              accounts.KDFJSON `json:"kdf"`
+	MasterPasswordAuthenticationHash string           `json:"masterPasswordAuthenticationHash"`
+}
+
+type recoveryUnlockData struct {
+	Salt                    string           `json:"salt"`
+	Kdf                     accounts.KDFJSON `json:"kdf"`
+	MasterKeyWrappedUserKey string           `json:"masterKeyWrappedUserKey"`
+}
+
+// recoveryPayload returns the new master password hash and wrapped user key
+// of the payload. Both halves must be present and carry the member's own KDF
+// and salt: a recovery sets a new password, it never changes the KDF.
+func recoveryPayload(u *model.User, a *recoveryAuthData, un *recoveryUnlockData) (hash, key string, err error) {
+	if a == nil || un == nil {
+		return "", "", httpx.Errorf(http.StatusUnprocessableEntity, "Unprocessable request")
+	}
+	ak, ok1 := a.Kdf.KDF()
+	uk, ok2 := un.Kdf.KDF()
+	if !ok1 || !ok2 || !ak.Equal(uk) {
+		return "", "", httpx.BadRequest("KDF settings must be equal for authentication and unlock")
+	}
+	if !ak.Equal(accounts.UserKDF(u)) {
+		return "", "", httpx.BadRequest("KDF settings do not match the user account")
+	}
+	salt := u.MasterPasswordSalt()
+	if a.Salt != salt || un.Salt != salt {
+		return "", "", httpx.BadRequest("Invalid master password salt")
+	}
+	return a.MasterPasswordAuthenticationHash, un.MasterKeyWrappedUserKey, nil
+}
+
 func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var req struct {
@@ -119,12 +156,15 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) err
 		Key                   string `json:"key"`
 		ResetMasterPassword   *bool  `json:"resetMasterPassword"`
 		ResetTwoFactor        bool   `json:"resetTwoFactor"`
+		// The payload of current clients, instead of the two fields above.
+		AuthenticationData *recoveryAuthData   `json:"authenticationData"`
+		UnlockData         *recoveryUnlockData `json:"unlockData"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
 		return err
 	}
 	// Clients that predate the flags send only the new password: reset it.
-	resetPw := req.NewMasterPasswordHash != "" || req.Key != ""
+	resetPw := req.NewMasterPasswordHash != "" || req.Key != "" || req.AuthenticationData != nil || req.UnlockData != nil
 	if req.ResetMasterPassword != nil {
 		resetPw = *req.ResetMasterPassword
 	}
@@ -140,6 +180,14 @@ func (h *handler) adminResetPassword(w http.ResponseWriter, r *http.Request) err
 	}
 	if m.Status != model.MembershipConfirmed {
 		return httpx.BadRequest("Organization user must be confirmed for password reset functionality")
+	}
+	if resetPw && (req.AuthenticationData != nil || req.UnlockData != nil) {
+		if req.NewMasterPasswordHash != "" || req.Key != "" {
+			return httpx.BadRequest("Send either the new password hash and key or the authentication and unlock data.")
+		}
+		if req.NewMasterPasswordHash, req.Key, err = recoveryPayload(u, req.AuthenticationData, req.UnlockData); err != nil {
+			return err
+		}
 	}
 	if resetPw && (req.NewMasterPasswordHash == "" || len(req.NewMasterPasswordHash) > 1000 ||
 		!accounts.ValidEncString(req.Key, accounts.MaxKeyLen)) {

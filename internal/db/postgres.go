@@ -41,7 +41,8 @@ import (
 //     transaction takes a transaction-scoped advisory lock first, and a
 //     writing statement outside a transaction runs in a short transaction
 //     that takes the same lock. Readers are never blocked, as with SQLite's
-//     WAL mode.
+//     WAL mode. The store queues its writers in the process first
+//     (WriterGate), so waiting writers do not hold pool connections.
 //
 // The lock is keyed by the schema (current_schema()), so instances or tests
 // that use different schemas of one database do not wait for each other.
@@ -209,7 +210,11 @@ func OpenPostgres(ctx context.Context, rawURL string, o PostgresOptions) (*sql.D
 		log.Warn("the database connection is not verified TLS: the database password and vault data can be read or changed on the network. Use sslmode=verify-full",
 			"hosts", strings.Join(hosts, ","))
 	}
-	d := sql.OpenDB(&pgConnector{inner: stdlib.GetConnector(*cfg)})
+	wait, ok := pgDuration(cfg.RuntimeParams["lock_timeout"])
+	if !ok {
+		wait = defaultLockTimeout
+	}
+	d := sql.OpenDB(&pgConnector{inner: stdlib.GetConnector(*cfg), gate: newWriterGate(wait)})
 	if o.MaxOpenConns > 0 {
 		d.SetMaxOpenConns(o.MaxOpenConns)
 	}
@@ -311,17 +316,21 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pe) && pe.Code == "23505"
 }
 
-// pgDriver marks a *sql.DB opened by OpenPostgres (see DialectOf). It cannot
-// open connections by name.
-type pgDriver struct{}
+// pgDriver marks a *sql.DB opened by OpenPostgres (see DialectOf) and
+// carries its writer gate (WriterGateOf). It cannot open connections by
+// name.
+type pgDriver struct{ gate *WriterGate }
 
 func (pgDriver) Open(string) (driver.Conn, error) {
 	return nil, errors.New("db: open PostgreSQL with db.OpenPostgres")
 }
 
-type pgConnector struct{ inner driver.Connector }
+type pgConnector struct {
+	inner driver.Connector
+	gate  *WriterGate
+}
 
-func (c *pgConnector) Driver() driver.Driver { return pgDriver{} }
+func (c *pgConnector) Driver() driver.Driver { return pgDriver{gate: c.gate} }
 
 func (c *pgConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	cn, err := c.inner.Connect(ctx)

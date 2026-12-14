@@ -69,6 +69,7 @@ func (h *handler) importFolders(ctx context.Context, tx *store.Store, userID str
 	}
 	ids := make([]string, len(folders))
 	now := h.d.Now()
+	var created []*model.Folder
 	for i, f := range folders {
 		if f.ID != nil && have[*f.ID] {
 			ids[i] = *f.ID
@@ -78,10 +79,11 @@ func (h *handler) importFolders(ctx context.Context, tx *store.Store, userID str
 			return nil, err
 		}
 		nf := &model.Folder{ID: crypto.NewUUID(), CreatedAt: now, UpdatedAt: now, UserID: userID, Name: f.Name}
-		if err := tx.CreateFolder(ctx, nf); err != nil {
-			return nil, err
-		}
+		created = append(created, nf)
 		ids[i] = nf.ID
+	}
+	if err := tx.CreateFolders(ctx, created); err != nil {
+		return nil, err
 	}
 	out := map[int]string{}
 	for _, r := range rels {
@@ -123,6 +125,10 @@ func (h *handler) importPersonal(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// The stamp was checked above and the folders are the user's
+		// (importFolders), both in this transaction: each cipher does not
+		// read them again, and all are written in multi-row statements.
+		ws := make([]cipherWrite, 0, len(req.Ciphers))
 		for i := range req.Ciphers {
 			cr := &req.Ciphers[i]
 			cr.OrganizationID, cr.FolderID, cr.LastKnownRevisionDate = nil, nil, nil
@@ -130,9 +136,13 @@ func (h *handler) importPersonal(w http.ResponseWriter, r *http.Request) error {
 				cr.FolderID = &f
 			}
 			c := newCipher(h.d.Now(), cr.Type)
-			if _, err := h.saveCipher(ctx, tx, ua, u, c, cr, saveOpts{isNew: true}); err != nil {
+			if _, err := h.prepareCipher(ctx, tx, ua, u, c, cr, saveOpts{isNew: true, stampChecked: true, foldersChecked: true}); err != nil {
 				return err
 			}
+			ws = append(ws, cipherWrite{c: c, req: cr})
+		}
+		if err := h.writeCiphers(ctx, tx, u.ID, ws, true); err != nil {
+			return err
 		}
 		return tx.TouchUser(ctx, u.ID, h.d.Now())
 	})
@@ -262,6 +272,8 @@ func (h *handler) importOrganization(w http.ResponseWriter, r *http.Request) err
 		if err != nil {
 			return err
 		}
+		ws := make([]cipherWrite, 0, len(req.Ciphers))
+		var links []store.CipherCollection
 		for i := range req.Ciphers {
 			cr := &req.Ciphers[i]
 			org := orgID
@@ -274,14 +286,20 @@ func (h *handler) importOrganization(w http.ResponseWriter, r *http.Request) err
 				shared = append(shared, colIDs[idx])
 			}
 			c := newCipher(h.d.Now(), cr.Type)
-			if _, err := h.saveCipher(ctx, tx, ua, u, c, cr, saveOpts{isNew: true, sharedTo: shared, importExport: importExport}); err != nil {
+			if _, err := h.prepareCipher(ctx, tx, ua, u, c, cr,
+				saveOpts{isNew: true, sharedTo: shared, importExport: importExport, foldersChecked: true}); err != nil {
 				return err
 			}
+			ws = append(ws, cipherWrite{c: c, req: cr})
 			for _, id := range shared {
-				if err := tx.AddCipherToCollection(ctx, c.ID, id); err != nil {
-					return err
-				}
+				links = append(links, store.CipherCollection{CipherID: c.ID, CollectionID: id})
 			}
+		}
+		if err := h.writeCiphers(ctx, tx, u.ID, ws, true); err != nil {
+			return err
+		}
+		if err := tx.AddCiphersToCollections(ctx, links); err != nil {
+			return err
 		}
 		if members, err = tx.OrgMemberUserIDs(ctx, orgID); err != nil {
 			return err

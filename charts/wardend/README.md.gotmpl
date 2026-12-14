@@ -5,7 +5,9 @@
 wardend keeps its SQLite database, attachments, Send files and key material
 (the JWT signing key `rsa_key.pem` and `code.key`, unless `serverKeys` moves
 them into a Secret) in one data directory. The chart therefore runs exactly one
-pod: a `Deployment` with the `Recreate` strategy and a `ReadWriteOnce` volume. Two pods on one database are never
+pod: a `Deployment` with the `Recreate` strategy and a `ReadWriteOnce` volume. Keep `Recreate`: a rolling update
+would start the new pod while the old one runs, and the server would log that another instance uses its
+data (see "A second instance" in docs/configuration.md). Two pods on one database are never
 safe, so there is no `replicas` value and no HorizontalPodAutoscaler.
 
 ## Requirements and upgrades

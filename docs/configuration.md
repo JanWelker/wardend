@@ -185,15 +185,26 @@ Differences an operator notices on PostgreSQL:
   advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most `lock_timeout`.
   Transactions always run at READ COMMITTED, whatever the database, role or `PGOPTIONS` default
   is: under REPEATABLE READ or SERIALIZABLE the lock would not make a transaction see the writes
-  committed before it got the lock. Reads do not wait for the lock, but a request waiting for it
-  holds a pool connection meanwhile, so with all `MAX_OPEN_CONNS` connections waiting, reads queue
-  too (SQLite behaves the same way).
-- Long transactions (a large import or key rotation) issue one statement per item while they hold
-  the lock, so each round trip to the server adds to the time other writes wait: keep the database
-  close to wardend (on the order of a millisecond or less).
-- Still a single instance: rate limits and the websocket hub live in
-  process memory, so a second replica would split them. PostgreSQL does not change that, and
-  nothing stops a second instance from connecting.
+  committed before it got the lock. Reads do not wait for the lock. Writes of the server queue for
+  it inside the process first, without a pool connection (again at most `lock_timeout`), so
+  writers waiting behind a long transaction leave the other `MAX_OPEN_CONNS` connections to reads;
+  only the writer next in line holds one.
+- An import or a key rotation writes its items in multi-row statements (up to 200 items each), so
+  the transaction makes a few dozen round trips for a thousand items instead of several thousand.
+  Each round trip still adds to the time other writes wait: keep the database close to wardend.
+- Still a single instance: rate limits, the websocket hub and admin sessions live in process
+  memory, so a second replica would split them. PostgreSQL does not change that. A second instance
+  is not refused, but it is detected (below).
+
+**A second instance** on the same data directory or the same PostgreSQL database and schema is not
+supported. Each server holds a lock on `wardend.lock` in its data directory and, on PostgreSQL, a
+session-level advisory lock of its schema on one extra connection (outside
+`WARDEND_DATABASE_MAX_OPEN_CONNS`). A server that cannot take them logs an error naming what is
+shared and shows a warning under "Other instances" on the admin panel's diagnostics page; the
+check repeats every minute, so the warning ends when the other instance stops. It does not refuse
+to start: a replaced server can overlap its successor for a moment (the database ends a vanished
+connection's session only after about a minute), and a server that will not start is worse than a
+warning. Stop the other instance when you see it.
 - Text the database cannot hold (a NUL character, invalid UTF-8) is refused with 400 in any
   JSON or form body, on SQLite too. In a header, path or query value it is refused with 400 on
   PostgreSQL only; SQLite stores it or finds nothing.
@@ -437,15 +448,17 @@ At the provider, create a confidential OAuth2/OpenID client:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WARDEND_SSO_ENABLED` | `false` | Offer SSO login. Needs the three variables below; the server does not start without them. |
-| `WARDEND_SSO_ONLY` | `false` | Refuse every other way in: password login, passkey login and login with device (they use the password grant), the personal API key (refused even when valid; the CLI logs in with `bw login --sso` instead), registration, and the refresh of sessions that started with a password or passkey. Existing passkeys stay listed, new ones cannot be created. Accounts not yet linked to an SSO identity can log in only through SSO, which needs `WARDEND_SSO_SIGNUPS_MATCH_EMAIL=true` for them (see there). Refresh tokens end at their next use when the provider revokes the session or the identity is unlinked (an admin unlink ends every session at once), but an access token already issued, including one from an API key login before this was switched on, stays valid until it expires (`WARDEND_ACCESS_TOKEN_LIFETIME`). Needs `WARDEND_SSO_ENABLED`. |
+| `WARDEND_SSO_ONLY` | `false` | Refuse every other way in: password login, passkey login and login with device (they use the password grant), the personal API key (refused even when valid; the CLI logs in with `bw login --sso` instead), registration, and the refresh of sessions that started with a password or passkey. Existing passkeys stay listed, new ones cannot be created. Accounts not yet linked to an SSO identity can log in only through SSO, which needs them linked in the admin panel (**Link SSO**) or `WARDEND_SSO_SIGNUPS_MATCH_EMAIL=true` (see there). Refresh tokens end at their next use when the provider revokes the session or the identity is unlinked (an admin unlink ends every session at once), but an access token already issued, including one from an API key login before this was switched on, stays valid until it expires (`WARDEND_ACCESS_TOKEN_LIFETIME`). Needs `WARDEND_SSO_ENABLED`. |
 | `WARDEND_SSO_AUTHORITY` | none | The provider's issuer URL, exactly as the provider announces it in its discovery document, including a trailing slash if it has one (authentik: `https://idp.example.com/application/o/<slug>/`). `https`; `http` only for localhost. Discovery is fetched from `<issuer without trailing slash>/.well-known/openid-configuration` and its `issuer` must match byte for byte. |
 | `WARDEND_SSO_CLIENT_ID` | none | The client id at the provider. |
 | `WARDEND_SSO_CLIENT_SECRET` (and `_FILE`) | none | The client secret. Never logged, never sent to clients. |
 | `WARDEND_SSO_SCOPES` | `email profile` | Space separated scopes requested besides `openid` (always sent). Add `offline_access` for providers that need it to issue a refresh token, and any custom scope. |
-| `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS` | empty | Extra parameters for the authorization request, URL-encoded (`prompt=login&acr_values=mfa`). Parameters wardend sets itself (`client_id`, `redirect_uri`, `response_type`, `response_mode`, `scope`, `state`, `nonce`, `code_challenge`, `code_challenge_method`, `request`, `request_uri`) are refused. |
+| `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS` | empty | Extra parameters for the authorization request, URL-encoded (`prompt=login&ui_locales=de`). Parameters wardend sets itself (`client_id`, `redirect_uri`, `response_type`, `response_mode`, `scope`, `state`, `nonce`, `code_challenge`, `code_challenge_method`, `request`, `request_uri`) are refused. They are sent, not checked: a `max_age` or `acr_values` here is passed through but the ID token is not checked against it (a warning at startup says so); use `WARDEND_SSO_MAX_AGE` and `WARDEND_SSO_ACR_VALUES` instead. Setting the same parameter in both places stops the server at startup. |
+| `WARDEND_SSO_MAX_AGE` | unset | The longest time since the user last authenticated at the provider, as a duration in whole seconds (`15m`, `12h`, up to `8784h`; `0s` asks for a fresh authentication at every login). Sent as `max_age`, and the ID token must carry `auth_time` no older than this, with the one minute of clock skew allowed for the token's other times. A provider that leaves `auth_time` out fails every login (logged as `sso login failed: id token` with the reason; the client sees the generic SSO error). It bounds the login, not the session: the provider session check at refresh (`WARDEND_SSO_AUTH_ONLY_NOT_SESSION`) does not look at it, so a session lasts as long as the provider and wardend refresh tokens allow. |
+| `WARDEND_SSO_ACR_VALUES` | empty | Authentication context classes the login must reach, separated by spaces or commas (`phr phrh`, `urn:example:mfa`; the values are the provider's). Sent as `acr_values`, and the ID token's `acr` must be one of them. A provider that leaves `acr` out, or answers with another class (OpenID Connect lets it ignore the request), fails the login, logged as above. |
 | `WARDEND_SSO_PKCE` | `true` | Use PKCE (S256) towards the provider. Turn off only for a provider that rejects it. Clients always use PKCE towards wardend. |
 | `WARDEND_SSO_SIGNUPS_ALLOWED` | `true` | Whether a first SSO login of an unknown email creates an account. Independent of `WARDEND_SIGNUPS_ALLOWED`; `WARDEND_SIGNUPS_DOMAINS_ALLOWED`, when set, decides instead. Invited addresses (organization or admin invitations) may always sign up; an emergency-access invitation does not count here (any user can send one to any address). |
-| `WARDEND_SSO_SIGNUPS_MATCH_EMAIL` | `false` | Whether a first SSO login may link to an existing account with the same email. Off: such a login is refused and the account keeps working with its password, except under `WARDEND_SSO_ONLY`, where the password is refused too and the account cannot log in at all until it is linked (logged as a warning at startup). The admin panel can unlink an identity but has no action that links one, so to move existing accounts to SSO turn this on until they have logged in through SSO once. On: the provider must say `email_verified: true`. An account already linked to another identity is never relinked. vaultwarden's default is `true`. |
+| `WARDEND_SSO_SIGNUPS_MATCH_EMAIL` | `false` | Whether a first SSO login may link to an existing account with the same email. Off: such a login is refused and the account keeps working with its password, except under `WARDEND_SSO_ONLY`, where the password is refused too and the account cannot log in at all until it is linked (logged as a warning at startup). To move existing accounts to SSO without it, link each account in the admin panel: **Link SSO** on the users page takes the provider's subject (`sub`) of the user's identity; or turn this on until they have logged in through SSO once. On: the provider must say `email_verified: true`. An account already linked to another identity is never relinked. vaultwarden's default is `true`. |
 | `WARDEND_SSO_ALLOW_UNKNOWN_EMAIL_VERIFICATION` | `false` | Accept identities whose provider sends no `email_verified` claim (for creating and for linking accounts). `email_verified: false` is always refused. |
 | `WARDEND_SSO_AUDIENCE_TRUSTED` | empty | Regular expression for additional audiences an ID token may carry besides the client id. It must match the whole audience (wardend anchors it, vaultwarden does not). |
 | `WARDEND_SSO_MASTER_PASSWORD_POLICY` | empty | Master password policy for SSO users without an organization policy, as JSON: `{"minComplexity":3,"minLength":12,"requireLower":true,"requireUpper":true,"requireNumbers":true,"requireSpecial":true,"enforceOnLogin":false}` (any subset; unknown keys are refused). The clients enforce it when the password is set. |

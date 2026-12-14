@@ -63,9 +63,10 @@ type Server struct {
 	Deps    *app.Deps
 	Handler http.Handler
 	// Router holds every registered route (Router.Routes) for tests.
-	Router *httpx.Router
-	db     *sql.DB
-	files  *storage.Files
+	Router   *httpx.Router
+	db       *sql.DB
+	files    *storage.Files
+	instance *instanceGuard
 
 	jobsCancel context.CancelFunc
 	jobsDone   chan struct{}
@@ -124,7 +125,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		return nil, err
 	}
 	s := &Server{db: sqlDB}
-	fail := func(err error) (*Server, error) {
+	fail := func(err error) (*Server, error) { //nolint:contextcheck // Close releases resources without a request context
 		s.Close()
 		return nil, err
 	}
@@ -147,6 +148,12 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 	if err != nil {
 		return fail(err)
 	}
+	if s.instance, err = newInstanceGuard(log, cfg.DataDir, cfg.DatabaseURL); err != nil {
+		return fail(err)
+	}
+	ictx, icancel := context.WithTimeout(ctx, 10*time.Second)
+	s.instance.check(ictx)
+	icancel()
 	mailer := opt.Mailer
 	if mailer == nil {
 		mailer = &app.RecordingMailer{Discard: true}
@@ -170,6 +177,7 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 		Hooks:      app.NewHooks(),
 		Jobs:       &app.Jobs{},
 	}
+	d.OtherInstance = s.instance.status
 	s.Deps = d
 
 	r := httpx.NewRouter(log)
@@ -186,6 +194,21 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*Server, error) 
 			return fail(fmt.Errorf("module %s: %w", m.name, err))
 		}
 	}
+
+	d.Jobs.Every("instance-check", time.Minute, func(ctx context.Context) error {
+		s.instance.check(ctx)
+		return nil
+	})
+
+	// Staging files of uploads that never finished (a crash between
+	// receiving a file and committing or discarding it).
+	d.Jobs.Every("storage-sweep-staging", time.Hour, func(ctx context.Context) error {
+		n, err := d.Files.SweepStaging(ctx, storage.StagingGrace)
+		if n > 0 {
+			log.Info("removed left-over staging files", "count", n)
+		}
+		return err
+	})
 
 	// Every module has read its settings now; a WARDEND_* variable nothing
 	// read is most likely misspelled (config.UnreadVars says why this warns
@@ -597,6 +620,9 @@ func (s *Server) Shutdown(t ShutdownTimeouts) error {
 
 // Close releases the database and file store.
 func (s *Server) Close() error {
+	if s.instance != nil {
+		s.instance.close()
+	}
 	if s.files != nil {
 		s.files.Close()
 	}

@@ -357,13 +357,15 @@ func (h *handler) renewAttachment(w http.ResponseWriter, r *http.Request) error 
 	})
 }
 
-// multipartUpload streams the "data" part of a multipart body into the
-// attachment file name and returns the size, the part's file name and the
-// "key" field. At most limit bytes are accepted.
-func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name string, limit int64) (written int64, partName, keyField string, lastKnown *string, err error) {
+// multipartUpload stages the "data" part of a multipart body for the
+// attachment file name and returns the staged file, the part's file name
+// and the "key" field. At most limit bytes are accepted. The file takes its
+// name only when the caller commits it, after the upload is recorded in the
+// database; on every error the staged file is already discarded.
+func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name string, limit int64) (staged *storage.Staged, partName, keyField string, lastKnown *string, err error) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "multipart/form-data" {
-		return 0, "", "", nil, httpx.BadRequest("Invalid content.")
+		return nil, "", "", nil, httpx.BadRequest("Invalid content.")
 	}
 	if limit < 0 {
 		limit = 0
@@ -371,63 +373,61 @@ func (h *handler) multipartUpload(w http.ResponseWriter, r *http.Request, name s
 	r.Body = http.MaxBytesReader(w, r.Body, limit+maxMultipartOverhead)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return 0, "", "", nil, httpx.BadRequest("Invalid content.").WithErr(err)
+		return nil, "", "", nil, httpx.BadRequest("Invalid content.").WithErr(err)
 	}
-	var size int64 = -1
+	var st *storage.Staged
+	fail := func(err error) (*storage.Staged, string, string, *string, error) {
+		st.Discard()
+		return nil, "", "", nil, err
+	}
 	var fileName, key string
 	for {
 		p, err := mr.NextPart()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			h.removeUpload(name, size)
-			return 0, "", "", nil, uploadError(err)
+			return fail(uploadError(err))
 		}
 		switch p.FormName() {
 		case "data":
-			if size >= 0 {
+			if st != nil {
 				p.Close()
-				h.removeUpload(name, size)
-				return 0, "", "", nil, httpx.BadRequest("Only one file may be uploaded.")
+				return fail(httpx.BadRequest("Only one file may be uploaded."))
 			}
 			fileName = rawPartFileName(p)
-			n, err := h.d.Files.Put(r.Context(), storage.Attachments, name, p, limit)
+			st, err = h.d.Files.Stage(r.Context(), storage.Attachments, name, p, limit)
 			p.Close()
 			if err != nil {
-				return 0, "", "", nil, uploadError(err)
+				return fail(uploadError(err))
 			}
-			size = n
 		case "key":
 			b, err := io.ReadAll(io.LimitReader(p, maxKeyFieldLen+1))
 			p.Close()
 			if err != nil || len(b) > maxKeyFieldLen {
-				h.removeUpload(name, size)
-				return 0, "", "", nil, httpx.BadRequest("Invalid attachment key.")
+				return fail(httpx.BadRequest("Invalid attachment key."))
 			}
 			key = string(b)
 		case "lastKnownRevisionDate":
 			b, err := io.ReadAll(io.LimitReader(p, 64+1))
 			p.Close()
 			if err != nil || len(b) > 64 {
-				h.removeUpload(name, size)
-				return 0, "", "", nil, httpx.BadRequest("Invalid lastKnownRevisionDate format.")
+				return fail(httpx.BadRequest("Invalid lastKnownRevisionDate format."))
 			}
 			v := string(b)
 			lastKnown = &v
 		default:
 			if _, err := io.Copy(io.Discard, io.LimitReader(p, maxMultipartOverhead)); err != nil {
 				p.Close()
-				h.removeUpload(name, size)
-				return 0, "", "", nil, uploadError(err)
+				return fail(uploadError(err))
 			}
 			p.Close()
 		}
 	}
-	if size < 0 {
-		return 0, "", "", nil, httpx.BadRequest("No file was uploaded.")
+	if st == nil {
+		return nil, "", "", nil, httpx.BadRequest("No file was uploaded.")
 	}
-	return size, fileName, key, lastKnown, nil
+	return st, fileName, key, lastKnown, nil
 }
 
 // rawPartFileName returns the filename parameter of the part as sent.
@@ -509,11 +509,20 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		// checked against. Clients announce the exact encrypted size.
 		limit = min(limit, att.FileSize)
 	}
-	size, _, _, _, err := h.multipartUpload(w, r, name, limit)
+	st, _, _, _, err := h.multipartUpload(w, r, name, limit)
 	if err != nil {
 		return err
 	}
+	// The file is staged, not at its name: of several uploads of this
+	// attachment (another instance on the same database) only the one whose
+	// claim below succeeds moves its file into place, so the stored bytes are
+	// always those of the recorded upload.
+	size := st.Size()
+	if f := beforeUploadClaim.Load(); f != nil {
+		(*f)(size)
+	}
 	if size < att.FileSize-uploadLeeway || size > att.FileSize+uploadLeeway {
+		st.Discard()
 		h.dropFailedUpload(ctx, att, name, size)
 		return httpx.BadRequest("Attachment size mismatch")
 	}
@@ -522,6 +531,7 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 	// Setting uploaded_at is the commit point: only the upload whose UPDATE
 	// matches a still-pending attachment has uploaded it.
 	won := false
+	at := h.d.Now()
 	err = h.accessTx(ctx, ua.UserID, &ua, func(tx *store.Store) error {
 		if _, _, err := h.recheckCipher(ctx, tx, ua, c.ID, sc, cipherAccess.writable, errNotWritable()); err != nil {
 			return err
@@ -536,29 +546,69 @@ func (h *handler) uploadAttachmentData(w http.ResponseWriter, r *http.Request) e
 		if err := h.checkQuotaTx(ctx, tx, c.ID, size-cur.FileSize); err != nil {
 			return err
 		}
-		won, err = tx.MarkAttachmentUploaded(ctx, att.ID, c.ID, size, h.d.Now())
+		won, err = tx.MarkAttachmentUploaded(ctx, att.ID, c.ID, size, at)
 		return err
 	})
+	if f := afterClaimTx.Load(); f != nil {
+		err = (*f)(err)
+	}
 	if err != nil {
 		var he *httpx.Error
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			// Deleted while the file was streaming.
-			h.removeUpload(name, size)
+			st.Discard()
 			return httpx.NotFound("Attachment doesn't exist")
 		case errors.As(err, &he):
 			// Over quota: drop the attachment like a size mismatch.
+			st.Discard()
 			h.dropFailedUpload(ctx, att, name, size)
 			return he
 		}
+		// The commit may have happened (an unknown outcome). When the row
+		// records an upload of this size, it may be this one: the file is
+		// placed unless a file is there already, which a claimed upload
+		// of another request replaces when it moves its own file in.
+		if cur, gerr := h.d.Store.GetAttachment(ctx, att.ID, c.ID); gerr == nil && cur.UploadedAt != nil && cur.FileSize == size {
+			if perr := st.CommitIfAbsent(); perr != nil && !errors.Is(perr, storage.ErrExists) {
+				h.d.Log.Warn("placing upload failed", "err", httpx.LogErr(perr))
+			}
+			st.Discard()
+			h.removeIfAttachmentGone(ctx, att, name)
+			return httpx.Internal(err)
+		}
+		st.Discard()
 		h.dropFailedUpload(ctx, att, name, size)
 		return httpx.Internal(err)
 	}
 	if !won {
 		// Another upload got there first; its file and row stay.
+		st.Discard()
 		return httpx.BadRequest("The attachment was already uploaded.")
 	}
+	if err := st.Commit(); err != nil {
+		st.Discard()
+		// The row says uploaded but the file is not there: make the
+		// attachment pending again, so the client can upload it again or
+		// the pending-attachment job removes it.
+		if _, rerr := h.d.Store.ReopenAttachmentUpload(ctx, att.ID, c.ID, at, size); rerr != nil {
+			h.d.Log.Warn("reopening attachment upload failed", "err", httpx.LogErr(rerr))
+		}
+		return httpx.Internal(err)
+	}
+	// A deletion that committed after the claim may have looked for the
+	// file before it was in place.
+	h.removeIfAttachmentGone(ctx, att, name)
 	return httpx.NoContent(w)
+}
+
+// removeIfAttachmentGone removes the file of att when its row no longer
+// exists: called after a file was moved into place, for a deletion that
+// committed in between and so found no file to remove.
+func (h *handler) removeIfAttachmentGone(ctx context.Context, att *model.Attachment, name string) {
+	if _, err := h.d.Store.GetAttachment(ctx, att.ID, att.CipherID); errors.Is(err, store.ErrNotFound) {
+		h.removeUpload(name, 0)
+	}
 }
 
 // dropFailedUpload removes the file and the pending row of an upload that
@@ -601,17 +651,19 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, ua **user
 	if left <= 0 {
 		return httpx.BadRequest("Attachment storage limit reached! Delete some attachments to free up space")
 	}
-	// The new attachment id is fresh, so this write cannot replace a file.
+	// The new attachment id is fresh, so no other upload competes for its
+	// name; the file still takes its name only once the row exists.
 	att := &model.Attachment{ID: newAttachmentID(), CipherID: c.ID}
 	name := attachmentPath(c.ID, att.ID)
-	size, fileName, key, lastKnown, err := h.multipartUpload(w, r, name, min(h.d.Config.MaxAttachmentSize, left))
+	st, fileName, key, lastKnown, err := h.multipartUpload(w, r, name, min(h.d.Config.MaxAttachmentSize, left))
 	if err != nil {
 		return err
 	}
+	size := st.Size()
 	// Only a plain upload is checked: upstream does not check the share route.
 	if replace == nil {
 		if err := checkStaleRevision(c, lastKnown, true); err != nil {
-			h.removeUpload(name, size)
+			st.Discard()
 			return err
 		}
 	}
@@ -619,15 +671,15 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, ua **user
 	// (a plaintext name would mean a client leaked it). Rows that exist
 	// already are not re-validated.
 	if !accounts.ValidEncString(fileName, maxAttachmentName) {
-		h.removeUpload(name, size)
+		st.Discard()
 		return httpx.BadRequest("No filename provided")
 	}
 	if key == "" {
-		h.removeUpload(name, size)
+		st.Discard()
 		return httpx.BadRequest("No attachment key provided")
 	}
 	if !accounts.ValidEncString(key, maxKeyFieldLen) {
-		h.removeUpload(name, size)
+		st.Discard()
 		return httpx.BadRequest("The attachment key is not a valid encrypted string.")
 	}
 	now := h.d.Now()
@@ -653,13 +705,27 @@ func (h *handler) legacyUpload(w http.ResponseWriter, r *http.Request, ua **user
 		err = (*f)(err)
 	}
 	if err != nil {
-		// Only a file whose row certainly does not exist is removed: when the
-		// commit failed with an unknown outcome the row may be there.
-		if _, gerr := h.d.Store.GetAttachment(ctx, att.ID, c.ID); errors.Is(gerr, store.ErrNotFound) {
-			h.removeUpload(name, size)
+		// The file is placed only when the row certainly exists: when the
+		// commit failed with an unknown outcome it may.
+		if _, gerr := h.d.Store.GetAttachment(ctx, att.ID, c.ID); gerr == nil {
+			if perr := st.Commit(); perr != nil {
+				h.d.Log.Warn("placing upload failed", "err", httpx.LogErr(perr))
+			}
+			h.removeIfAttachmentGone(ctx, att, name)
 		}
+		st.Discard()
 		return txError(err)
 	}
+	if err := st.Commit(); err != nil {
+		st.Discard()
+		// The row exists without its file: remove the row again. Its id
+		// is fresh, so no file of another upload is at its name.
+		if derr := h.d.Store.DeleteAttachment(ctx, att.ID, c.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			h.d.Log.Warn("removing attachment without file failed", "err", httpx.LogErr(derr))
+		}
+		return httpx.Internal(err)
+	}
+	h.removeIfAttachmentGone(ctx, att, name)
 	return nil
 }
 
@@ -718,6 +784,9 @@ func (h *handler) shareAttachment(w http.ResponseWriter, r *http.Request) error 
 	defer unlock()
 	writableDeletable := func(a cipherAccess) bool { return a.writable() && a.deletable() }
 	if err := h.legacyUpload(w, r, &ua, scopeUser, writableDeletable, c, old); err != nil {
+		// The old row goes in the transaction that created the new one;
+		// when that committed, its file goes too.
+		h.removeIfAttachmentGone(ctx, old, attachmentPath(c.ID, old.ID))
 		return err
 	}
 	h.removeUpload(attachmentPath(c.ID, old.ID), 0)

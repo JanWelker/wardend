@@ -113,8 +113,27 @@ upgrading (values in [configuration.md](configuration.md#single-sign-on-openid-c
 logins answer that the provider is unavailable and the log names the endpoint and its host.
 Existing sessions are kept while discovery fails (their refresh answers "try again later").
 
+### SSO `max_age` and `acr_values`
+
+An installation that passes `max_age` or `acr_values` in `WARDEND_SSO_AUTHORIZE_EXTRA_PARAMS`
+keeps working as before (the parameters are sent, the ID token is not checked against them) and
+now gets a warning at startup. To have them enforced, move them to `WARDEND_SSO_MAX_AGE` (as a
+duration: `max_age=3600` becomes `1h`) and `WARDEND_SSO_ACR_VALUES`, and remove them from the
+extra parameters: the server refuses to start with the same parameter in both. Check first that
+the provider returns `auth_time` and `acr` in its ID tokens, or every SSO login fails.
+
 ## Notable behaviour changes
 
+- **Second instance detected.** The server keeps `wardend.lock` in the data directory and, on
+  PostgreSQL, one extra database connection that holds an advisory lock. Running two servers on
+  the same data directory or database was never supported; it is now logged as an error and shown
+  on the admin diagnostics page ([configuration.md](configuration.md#database)). Nothing is refused.
+- **Uploads wait in `tmp/`.** An attachment or Send file is moved to its place only after its
+  upload is recorded in the database; left-overs in `tmp/` older than 25 hours are removed by an
+  hourly job.
+- **Unused SQLite database next to PostgreSQL.** The start-up check of an unused `db.sqlite3` no
+  longer creates `db.sqlite3-wal` and `db.sqlite3-shm` when they are not there. Files that are
+  there belong to that database (the `-wal` file can hold its last commits): keep them with it.
 - **Persistent login throttle** (migration 0008). Failed master password logins are now counted
   in the database per address: after 5 failures in a row, password logins for that address wait
   for a window of 1 minute, doubling up to 1 hour, and the owner gets one mail. During a window the

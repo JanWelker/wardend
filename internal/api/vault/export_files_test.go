@@ -51,3 +51,23 @@ func SetAfterUploadTx(f func(error) error) {
 	}
 	setSeam(&afterUploadTx, &f)
 }
+
+// SetBeforeUploadClaim installs f (nil removes it) to run when the file of
+// an announced attachment is staged, before its upload is claimed.
+func SetBeforeUploadClaim(f func(size int64)) {
+	if f == nil {
+		setSeam[func(int64)](&beforeUploadClaim, nil)
+		return
+	}
+	setSeam(&beforeUploadClaim, &f)
+}
+
+// SetAfterClaimTx installs f (nil removes it) to replace the result of the
+// transaction that claims an announced attachment's upload.
+func SetAfterClaimTx(f func(error) error) {
+	if f == nil {
+		setSeam[func(error) error](&afterClaimTx, nil)
+		return
+	}
+	setSeam(&afterClaimTx, &f)
+}

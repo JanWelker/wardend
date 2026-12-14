@@ -99,6 +99,9 @@ type Provider struct {
 	sendISS       bool
 	badISS        bool
 	hmacAlgs      bool
+	authAge       *time.Duration // auth_time = now - authAge; nil: claim left out
+	acr           string         // "": claim left out
+	lastAuthorize url.Values
 	now           func() time.Time
 
 	down          atomic.Bool
@@ -197,6 +200,26 @@ func (p *Provider) SetISSParameter(send, bad bool) {
 
 // SetAnnounceHMAC lists HS256 among the ID token algorithms.
 func (p *Provider) SetAnnounceHMAC(v bool) { p.mu.Lock(); p.hmacAlgs = v; p.mu.Unlock() }
+
+// SetAuthTime puts auth_time into ID tokens, age before the token's iat.
+func (p *Provider) SetAuthTime(age time.Duration) { p.mu.Lock(); p.authAge = &age; p.mu.Unlock() }
+
+// ClearAuthTime leaves auth_time out of ID tokens (the default).
+func (p *Provider) ClearAuthTime() { p.mu.Lock(); p.authAge = nil; p.mu.Unlock() }
+
+// SetACR puts acr into ID tokens ("" leaves it out, the default).
+func (p *Provider) SetACR(acr string) { p.mu.Lock(); p.acr = acr; p.mu.Unlock() }
+
+// LastAuthorize returns the query of the last authorization request.
+func (p *Provider) LastAuthorize() url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := url.Values{}
+	for k, v := range p.lastAuthorize {
+		out[k] = append([]string(nil), v...)
+	}
+	return out
+}
 
 // SetDown makes every endpoint answer 503.
 func (p *Provider) SetDown(v bool) { p.down.Store(v) }
@@ -342,6 +365,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.lastAuthorize = q
 	redirect := q.Get("redirect_uri")
 	ru, err := url.Parse(redirect)
 	if err != nil || q.Get("client_id") != ClientID || q.Get("response_type") != "code" {
@@ -472,6 +496,12 @@ func (p *Provider) idToken(g *grant, accessToken string) (string, error) {
 	}
 	if g.user.Name != "" {
 		claims["preferred_username"] = g.user.Name
+	}
+	if p.authAge != nil {
+		claims["auth_time"] = now.Add(-*p.authAge).Unix()
+	}
+	if p.acr != "" {
+		claims["acr"] = p.acr
 	}
 	if !g.user.EmailOnlyInUserinfo {
 		claims["email"] = g.user.Email

@@ -4,39 +4,75 @@
 #
 # A push to main releases when a commit since the latest tag changed a shipped
 # path; the first release (no tag yet) is cut by hand with workflow_dispatch
-# and dry-run unticked. Order of events: test, build by digest, scan, then
-# sign, attest, tag and release (publish, behind the `release` environment's
-# approval), then push, sign and attest the Helm chart (chart).
+# and dry-run unticked. Order of events: test, build by digest, scan, the
+# approval (approve, the `release` environment), then publish: reserve the
+# version by creating its git tag on the built commit, create the draft
+# release with this run's files, sign and attest, set the image tags, publish
+# the release; then push, sign and attest the Helm chart (chart). Everything
+# that can be refused (the tag, the draft) comes before anything that cannot
+# be taken back (image tags, a public release): a publish stopped there has
+# published nothing.
+#
+# One approval per run, on the approve job. Only the newest run can wait
+# there: when a run reaches approve, an older run still waiting for approval
+# is cancelled (approve's concurrency group cancels in progress). A run past
+# approval is not cancelled by a newer one: publish has its own group, which
+# does not cancel in progress, so two runs never publish at the same time.
+# GitHub keeps one job waiting per group, so if two more runs are approved
+# while one publishes, the newer replaces the older in the queue (the
+# newer's commit contains the older's; `queue: max` would keep both, but the
+# pinned actionlint does not know it yet). If the newer run never reaches
+# approve (nothing shipped, a failed build) the older one stays approvable.
+# Approving a stale run leaves nothing half-done: if main has moved on, the
+# token may be refused at the tag (if it is accepted, the approved commit is
+# released), and if another run took the version, its tag is there already;
+# either way publish stops before publishing anything, and a new run from the
+# tip of main (Run workflow on main, dry-run unticked) releases. Recovery
+# runs have their own group and are approved on the recover job.
+#
+# A version tag cannot be deleted or moved (tag ruleset). Once publish has
+# created it, the version is reserved for this run's commit: later runs plan
+# the next version, and if this run never finishes, the version stays
+# reserved and is never released (a gap in the version numbers).
 #
 # Finishing a release that stopped half-way:
 # - "Re-run failed jobs" on the failed run is safe: it reuses the build of
-#   that run (same image digest, same archives). It replays the workflow file
-#   of that run, so it cannot pick up a fix to this file. The publish and
-#   chart steps skip a signature or image tag that already exists, finish a
-#   draft release whose assets are the files of this run, byte for byte, and
-#   sign and attest a chart already in the registry only if it holds the same
-#   files as the chart of this run; anything else in their way stops them.
-#   The image and file attestation steps do not check and attest again (a
-#   second attestation of the same digest is harmless); the chart's is
-#   skipped when one by this workflow on main exists.
+#   that run (same image digest, same archives) while its artifacts are kept
+#   (7 days), and needs no new approval (approve passed and is not re-run).
+#   It replays the workflow file of that run, so it cannot pick up a fix to
+#   this file. Publish accepts the version tag only on this run's commit;
+#   the publish and chart steps skip a signature or image tag that already
+#   exists, finish a draft release whose assets are the files of this run,
+#   byte for byte, and sign and attest a chart already in the registry only
+#   if it holds the same files as the chart of this run; anything else in
+#   their way stops them. The image and file attestation steps do not check
+#   and attest again (a second attestation of the same digest is harmless);
+#   the chart's is skipped when one by this workflow on main exists.
 # - "Re-run all jobs" is not a way to finish a release: it plans again. Once
-#   the release tag exists the plan finds nothing to release and fails;
-#   before that it builds a new image, and publish refuses to move a version
-#   tag that already points at another digest.
-# - Dispatching this workflow on main with `recover` set to an existing
-#   release version runs the current file's chart steps for that release:
-#   nothing is built or tagged, the image digest is read from the published,
-#   signature-verified image of that version (the tag must be on main), and
-#   the chart is checked to pin that digest before it is signed and
-#   attested. It passes
-#   the same approval, does nothing that already exists, and with dry-run
-#   ticked (the default) stops after packaging the chart.
+#   the version tag exists the plan finds nothing to release and fails;
+#   before that it builds a new image (no image tag is set before the git
+#   tag exists).
+# - Dispatching this workflow on main with `recover` set to a version that
+#   has a tag, an image tag and a release (published, or a draft) runs the
+#   current file's recovery for it: nothing is built or tagged, the image
+#   digest is read from the published, signature-verified image of that
+#   version (the tag must be on main), a draft release is published only if
+#   it holds exactly the files a release has, each attested by this workflow
+#   from the tag's commit and matching its SHA256SUMS, and notes naming that
+#   digest; then the chart is checked to pin that digest before it is signed
+#   and attested. It passes its own approval (on recover), does nothing that
+#   already exists, and with dry-run ticked (the default) checks a draft
+#   without publishing it and stops after packaging the chart.
+#   A version with a tag but no image tag or no release at all (publish
+#   stopped before setting the image tags, and the run's artifacts are gone)
+#   cannot be recovered: its files are not kept anywhere else. It stays
+#   reserved; release the next version.
 #
 # Outside main, and with workflow_dispatch unless dry-run is unticked on
 # main, nothing is pushed, signed, tagged or released: the image is built and
 # discarded, the chart is packaged, linted and rendered with a placeholder
-# digest when no image was pushed, and the scan, publish and chart jobs are
-# skipped.
+# digest when no image was pushed, and the scan, approve, publish and chart
+# jobs are skipped.
 #
 # No long-lived secrets: the GITHUB_TOKEN and the OIDC token only.
 name: Release
@@ -51,15 +87,18 @@ name: Release
         type: boolean
         default: true
       recover:
-        description: Finish the chart of this existing release version (e.g. 0.1.0) instead of releasing; empty for a normal run
+        description: Finish this existing release version (e.g. 0.1.0), its draft release and chart, instead of releasing; empty for a normal run
         type: string
         default: ""
 
 permissions:
   contents: read
 
+# Release runs are not held back behind each other here: approve and publish
+# carry the job-level groups (see the header). Recovery runs queue behind
+# each other and touch no release run's group.
 concurrency:
-  group: release
+  group: ${{ inputs.recover && 'release-recover' || format('release-run-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -189,8 +228,10 @@ jobs:
               echo "::error::recover: tag ${INPUT_RECOVER} points at ${ref}, which is not on main"
               exit 1
             fi
-            if [ "$(gh release view "$INPUT_RECOVER" --json isDraft --jq .isDraft || true)" != false ]; then
-              echo "::error::recover: there is no published release ${INPUT_RECOVER}"
+            # A draft is checked and published by the recover job; a missing
+            # release cannot be made without the files of its run.
+            if ! gh release view "$INPUT_RECOVER" --json isDraft >/dev/null; then
+              echo "::error::recover: there is no release ${INPUT_RECOVER}, published or draft (see the header of release.yml)"
               exit 1
             fi
             recover=true
@@ -428,8 +469,8 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           flavor: latest=false
-          # The version comes from the plan job, not from a git tag: the tag
-          # is created last.
+          # The version comes from the plan job, not from a git tag: publish
+          # creates the tag.
           tags: |
             type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
@@ -569,18 +610,20 @@ jobs:
               --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${IMAGE}@${DIGEST}"
           done
 
-  # Everything that makes the release visible. The `release` environment is
-  # the place for required reviewers: configure it in the repository settings
-  # to put a manual approval in front of this job (it has one: a required
-  # reviewer, deployments from main only). It waits for chart-package, so a
-  # chart that does not package publishes nothing.
-  publish:
+  # The approval of a release run: the `release` environment has a required
+  # reviewer and accepts deployments from main only (repository settings).
+  # publish and, through it, chart run only after this job succeeded in the
+  # same run. It waits for chart-package, so a chart that does not package
+  # asks for no approval. Its concurrency group cancels in progress: a newer
+  # run reaching this job cancels an older run still waiting here, so only the
+  # newest run can be approved (see the header).
+  approve:
     needs: [plan, binaries, image, binary-match, scan, chart-package]
     # Every needed job is checked by name. Without a status function GitHub
     # applies success() to the whole chain behind this job, and that chain
     # contains recover (through chart-package), which is skipped in every
-    # ordinary release: publish would be skipped too, with the run ending
-    # green and nothing released.
+    # ordinary release: approve and publish would be skipped too, with the
+    # run ending green and nothing released.
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.binaries.result == 'success'
       && needs.image.result == 'success' && needs.binary-match.result == 'success'
@@ -588,8 +631,49 @@ jobs:
       && needs.chart-package.result == 'success'
       && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     environment: release
+    # The shared group only for a run that will ask for approval: a skipped
+    # job (a dry run, a failed build) must not cancel a run waiting here,
+    # whether or not GitHub puts skipped jobs into their group.
+    concurrency:
+      group: >-
+        ${{ needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+        && needs.binary-match.result == 'success' && needs.scan.result == 'success'
+        && needs.chart-package.result == 'success'
+        && 'release-approve' || format('release-approve-{0}', github.run_id) }}
+      cancel-in-progress: true
+    permissions: {}
+    steps:
+      - name: Approved
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          echo "approved: ${VERSION} from ${GITHUB_SHA}, image ${IMAGE}@${DIGEST}"
+
+  # Everything that makes the release visible, after approve. Its concurrency
+  # group does not cancel in progress: two runs never publish at the same
+  # time (see the header for the one waiting job a group keeps). The order
+  # makes a stop half-way cheap: the version tag and the draft release, which
+  # can be refused, come before signing and before any image tag; the release
+  # is made public last.
+  publish:
+    needs: [plan, binaries, image, binary-match, scan, chart-package, approve]
+    # Checked by name, as in approve.
+    if: >-
+      !cancelled() && needs.approve.result == 'success'
+      && needs.plan.result == 'success' && needs.binaries.result == 'success'
+      && needs.image.result == 'success' && needs.binary-match.result == 'success'
+      && needs.scan.result == 'success'
+      && needs.chart-package.result == 'success'
+      && needs.plan.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Shared only when this run publishes (see approve).
+    concurrency:
+      group: ${{ needs.approve.result == 'success' && 'release-publish' || format('release-publish-{0}', github.run_id) }}
+      cancel-in-progress: false
     permissions:
       contents: write # create the tag and the release
       packages: write # tag the image
@@ -604,102 +688,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # No setup-buildx here or in recover: `docker buildx imagetools` only
-      # talks to the registry and needs no builder, so these jobs, which can
-      # sign, start no BuildKit container.
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Sign the image
-        run: |
-          if cosign verify --certificate-identity "$CERT_IDENTITY" \
-            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null 2>&1; then
-            echo "skip: ${IMAGE}@${DIGEST} is signed"
-          else
-            # The public transparency log answers 5xx now and then; a short
-            # failure must not cost a whole release run. Anything else (a
-            # missing login, a denied push) fails the same way every time and
-            # stops at once. The same loop signs the chart in the chart job.
-            for attempt in 1 2 3 4 5; do
-              if out="$(cosign sign --yes "${IMAGE}@${DIGEST}" 2>&1)"; then echo "$out"; exit 0; fi
-              echo "$out"
-              if grep -qiE '\b(401|403)\b|unauthori[sz]ed|denied|forbidden' <<<"$out" \
-                || ! grep -qiE "$TRANSIENT" <<<"$out"; then
-                echo "::error::cosign sign failed with an error that a retry does not fix"
-                exit 1
-              fi
-              if [ "$attempt" = 5 ]; then echo "::error::cosign sign failed 5 times"; exit 1; fi
-              echo "::warning::cosign sign failed transiently (attempt ${attempt} of 5)"
-              sleep $((attempt * 20))
-            done
-          fi
 
-      # SLSA provenance of the image, stored in the registry next to it. An
-      # action cannot loop, so a failed attempt (the transparency log again)
-      # is followed by one more after a pause.
-      - id: attest-image
-        continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ needs.image.outputs.digest }}
-          push-to-registry: true
-      - if: steps.attest-image.outcome == 'failure'
-        run: sleep 90
-      - if: steps.attest-image.outcome == 'failure'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ needs.image.outputs.digest }}
-          push-to-registry: true
-
-      # A re-run of an older failed run after a newer release must not hand
-      # `latest`, the floating image tags or GitHub's latest release back to
-      # the older version.
-      - id: order
-        name: Is this the newest version
-        run: |
-          newest="$({ git tag --list; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-          if [ "$newest" = "$VERSION" ]; then echo "newest=true"; else echo "newest=false"; fi | tee -a "$GITHUB_OUTPUT"
-
-      # The tags were computed by the image job (metadata-action).
-      - name: Tag the image
-        env:
-          TAGS_JSON: ${{ needs.image.outputs.tags-json }}
-          NEWEST: ${{ steps.order.outputs.newest }}
-        run: |
-          # A published version tag is never moved: a re-run of all jobs
-          # builds a new digest, and that one is not this release.
-          if out="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' 2>&1)"; then
-            current="$(jq -r .digest <<<"$out")"
-            if [ "$current" != "$DIGEST" ]; then
-              echo "::error::${IMAGE}:${VERSION} already points at ${current}, not at this run's ${DIGEST}"
-              exit 1
-            fi
-          elif ! grep -q 'not found' <<<"$out"; then
-            echo "$out"
-            exit 1
-          fi
-          mapfile -t tags < <(jq -r '.tags[]' <<<"$TAGS_JSON")
-          if [ "$NEWEST" != true ]; then
-            echo "${VERSION} is not the newest version: only its own tag is set"
-            tags=("${IMAGE}:${VERSION}")
-          fi
-          args=()
-          for t in "${tags[@]}"; do args+=(-t "$t"); done
-          docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
-          for t in "${tags[@]}"; do
-            current="$(docker buildx imagetools inspect "$t" --format '{{json .Manifest}}' | jq -r .digest)"
-            test "$current" = "$DIGEST"
-            echo "tagged: ${t} -> ${DIGEST}"
-          done
-
-      # The archives and the SBOM (binaries job), and the changelog (plan).
+      # The archives and the SBOM (binaries job), and the changelog (plan):
+      # everything the draft release needs, fetched before the version is
+      # reserved, so a missing artifact reserves nothing.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: binary-*
@@ -715,24 +707,6 @@ jobs:
         run: |
           sha256sum -- *.tar.gz *.spdx.json > SHA256SUMS
           cat SHA256SUMS
-
-      - id: attest-files
-        continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.spdx.json
-            dist/SHA256SUMS
-      - if: steps.attest-files.outcome == 'failure'
-        run: sleep 90
-      - if: steps.attest-files.outcome == 'failure'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.spdx.json
-            dist/SHA256SUMS
 
       - name: Write the release notes
         run: |
@@ -758,18 +732,48 @@ jobs:
           } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
-      # Last: the tag is created when the release is published, on the
-      # commit that was built. The release is created as a draft, checked,
-      # and published only after the check. A release of this version that
+      # First write: the version's git tag on the commit that was built. It
+      # reserves the version (the tag ruleset forbids moving or deleting it),
+      # so a later run plans the next one. A tag of this version on this
+      # commit is an earlier attempt of this run; on any other commit it is
+      # another run's, and this run stops.
+      - name: Reserve the version
+        run: |
+          tag_object() {
+            gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${VERSION}" \
+              --jq ".[] | select(.ref == \"refs/tags/${VERSION}\") | .object | \"\(.type) \(.sha)\""
+          }
+          t="$(tag_object)" || { echo "::error::cannot read the tag ${VERSION}"; exit 1; }
+          if [ -z "$t" ]; then
+            if out="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f "ref=refs/tags/${VERSION}" -f "sha=${GITHUB_SHA}" 2>&1)"; then
+              echo "created: tag ${VERSION} on ${GITHUB_SHA}"
+              t="commit ${GITHUB_SHA}"
+            else
+              echo "$out"
+              t="$(tag_object || true)"
+              if [ -z "$t" ]; then
+                echo "::error::The tag ${VERSION} on ${GITHUB_SHA} was refused, so nothing was published. Most likely main has moved on since this run was built and the token is not allowed to tag this older commit. Start a new run from the tip of main (Actions, Release, Run workflow on main with dry-run unticked); re-running this run does not help."
+                exit 1
+              fi
+            fi
+          fi
+          if [ "$t" != "commit ${GITHUB_SHA}" ]; then
+            echo "::error::The tag ${VERSION} exists and is '${t}', not this run's commit ${GITHUB_SHA}: another run took this version. Nothing was published. Start a new run from the tip of main (Actions, Release, Run workflow on main with dry-run unticked); it plans the next version."
+            exit 1
+          fi
+          echo "reserved: ${VERSION} is ${GITHUB_SHA}"
+
+      # The draft release of that tag with this run's files, before anything
+      # is signed or tagged in the registry. A release of this version that
       # already exists (an earlier attempt of this run stopped half-way) is
       # finished only if it can be nothing but this run's: created by a
-      # GitHub Actions token, aimed at this commit (its tag, if one exists,
-      # points there), and every asset it holds is one of the files built
-      # here, byte for byte. Anything else stops the job before an upload or a publish;
-      # such a release is for a person to look at, not for this job to adopt.
-      - name: Create the release
-        env:
-          NEWEST: ${{ steps.order.outputs.newest }}
+      # GitHub Actions token, aimed at this commit (its tag points there), and
+      # every asset it holds is one of the files built here, byte for byte.
+      # Anything else stops the job before an upload; such a release is for a
+      # person to look at, not for this job to adopt. The checks are kept in a
+      # file for "Publish the release", which runs them again.
+      - name: Create the draft release
         run: |
           set -o pipefail
           # "commit <sha>" for an existing tag of this version, empty for
@@ -833,8 +837,12 @@ jobs:
               fi
             fi
           }
+          declare -f tag_object check_tag check_release > "$RUNNER_TEMP/release-checks.sh"
 
-          check_tag
+          if [ "$(tag_object)" != "commit ${GITHUB_SHA}" ]; then
+            echo "::error::tag ${VERSION} is not the commit ${GITHUB_SHA}"
+            exit 1
+          fi
           if out="$(gh release view "$VERSION" --json isDraft 2>&1)"; then
             echo "release ${VERSION} exists (an earlier attempt): checking it"
             check_release partial
@@ -846,17 +854,142 @@ jobs:
               gh release upload "$VERSION" "${missing[@]}" --clobber
             fi
           elif grep -q 'release not found' <<<"$out"; then
+            # --verify-tag: for the tag reserved above, never a new one.
             gh release create "$VERSION" dist/* --draft --title "$VERSION" \
-              --notes-file notes.md --target "$GITHUB_SHA"
+              --notes-file notes.md --verify-tag
           else
             echo "$out"
             exit 1
           fi
+          check_release complete
 
+      # No setup-buildx here or in recover: `docker buildx imagetools` only
+      # talks to the registry and needs no builder, so these jobs, which can
+      # sign, start no BuildKit container.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Sign the image
+        run: |
+          if cosign verify --certificate-identity "$CERT_IDENTITY" \
+            --certificate-oidc-issuer "$CERT_OIDC_ISSUER" "${IMAGE}@${DIGEST}" >/dev/null 2>&1; then
+            echo "skip: ${IMAGE}@${DIGEST} is signed"
+          else
+            # The public transparency log answers 5xx now and then; a short
+            # failure must not cost a whole release run. Anything else (a
+            # missing login, a denied push) fails the same way every time and
+            # stops at once. The same loop signs the chart in the chart job.
+            for attempt in 1 2 3 4 5; do
+              if out="$(cosign sign --yes "${IMAGE}@${DIGEST}" 2>&1)"; then echo "$out"; exit 0; fi
+              echo "$out"
+              if grep -qiE '\b(401|403)\b|unauthori[sz]ed|denied|forbidden' <<<"$out" \
+                || ! grep -qiE "$TRANSIENT" <<<"$out"; then
+                echo "::error::cosign sign failed with an error that a retry does not fix"
+                exit 1
+              fi
+              if [ "$attempt" = 5 ]; then echo "::error::cosign sign failed 5 times"; exit 1; fi
+              echo "::warning::cosign sign failed transiently (attempt ${attempt} of 5)"
+              sleep $((attempt * 20))
+            done
+          fi
+
+      # SLSA provenance of the image, stored in the registry next to it. An
+      # action cannot loop, so a failed attempt (the transparency log again)
+      # is followed by one more after a pause.
+      - id: attest-image
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+      - if: steps.attest-image.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attest-image.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+
+      - id: attest-files
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
+            dist/SHA256SUMS
+      - if: steps.attest-files.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attest-files.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.spdx.json
+            dist/SHA256SUMS
+
+      # A re-run of an older failed run after a newer release must not hand
+      # `latest`, the floating image tags or GitHub's latest release back to
+      # the older version.
+      - id: order
+        name: Is this the newest version
+        run: |
+          newest="$({ git tag --list; echo "$VERSION"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$newest" = "$VERSION" ]; then echo "newest=true"; else echo "newest=false"; fi | tee -a "$GITHUB_OUTPUT"
+
+      # The tags were computed by the image job (metadata-action). Set only
+      # now that the version's git tag and draft release exist.
+      - name: Tag the image
+        env:
+          TAGS_JSON: ${{ needs.image.outputs.tags-json }}
+          NEWEST: ${{ steps.order.outputs.newest }}
+        run: |
+          # A published version tag is never moved: a re-run of all jobs
+          # builds a new digest, and that one is not this release.
+          if out="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' 2>&1)"; then
+            current="$(jq -r .digest <<<"$out")"
+            if [ "$current" != "$DIGEST" ]; then
+              echo "::error::${IMAGE}:${VERSION} already points at ${current}, not at this run's ${DIGEST}"
+              exit 1
+            fi
+          elif ! grep -q 'not found' <<<"$out"; then
+            echo "$out"
+            exit 1
+          fi
+          mapfile -t tags < <(jq -r '.tags[]' <<<"$TAGS_JSON")
+          if [ "$NEWEST" != true ]; then
+            echo "${VERSION} is not the newest version: only its own tag is set"
+            tags=("${IMAGE}:${VERSION}")
+          fi
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "$t"); done
+          docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"
+          for t in "${tags[@]}"; do
+            current="$(docker buildx imagetools inspect "$t" --format '{{json .Manifest}}' | jq -r .digest)"
+            test "$current" = "$DIGEST"
+            echo "tagged: ${t} -> ${DIGEST}"
+          done
+
+      # Last: the draft is checked again, as in "Create the draft release",
+      # and published.
+      - name: Publish the release
+        env:
+          NEWEST: ${{ steps.order.outputs.newest }}
+        run: |
+          set -o pipefail
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/release-checks.sh"
           check_release complete
           if [ "$(jq -r .isDraft release.json)" = true ]; then
-            # One update: title, notes and target are this run's, whatever
-            # the draft held, and publishing creates the tag on this commit.
+            # One update: title and notes are this run's, whatever the draft
+            # held; the tag exists on this commit.
             gh release edit "$VERSION" --title "$VERSION" --notes-file notes.md \
               --target "$GITHUB_SHA" --prerelease=false --draft=false --latest="$NEWEST"
           else
@@ -893,10 +1026,13 @@ jobs:
           (cd verify && sha256sum -c --strict ../dist/SHA256SUMS)
           echo "verified: ${VERSION}"
 
-  # Recovery only (workflow_dispatch with `recover`): the release exists, so
-  # nothing is built. Behind the same approval as publish, this reads the
-  # digest of the published image of that version and refuses to go on unless
-  # that image is signed by this workflow and carries its attestation.
+  # Recovery only (workflow_dispatch with `recover`): the tag, the image and
+  # the release exist, so nothing is built. Behind its own approval on the
+  # same environment (recovery runs do not use approve's group, so they
+  # neither cancel a waiting release run nor are cancelled by one), this
+  # reads the digest of the published image of that version and refuses to
+  # go on unless that image is signed by this workflow and carries its
+  # attestation; then it finishes a draft release of that version.
   recover:
     needs: plan
     if: needs.plan.outputs.recover == 'true'
@@ -904,7 +1040,7 @@ jobs:
     timeout-minutes: 15
     environment: release
     permissions:
-      contents: read
+      contents: write # publish a draft release
       packages: read # read the image
       attestations: read # gh attestation verify
     outputs:
@@ -939,6 +1075,67 @@ jobs:
             --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
           echo "verified: ${IMAGE}:${VERSION} is ${digest}"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # A publish that stopped after the image tags leaves a draft release.
+      # This run has none of the files of that build, so the draft is
+      # published only if it holds exactly the files a release has, fully
+      # uploaded, each attested by this workflow on main from the tag's
+      # commit, consistent with its SHA256SUMS, and notes that name the image
+      # digest verified above. With dry-run ticked it is only checked.
+      - name: Finish a draft release
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          DRY_RUN: ${{ needs.plan.outputs.dry-run }}
+        run: |
+          set -o pipefail
+          gh release view "$VERSION" --json isDraft,author,tagName,body,assets > release.json
+          if [ "$(jq -r .isDraft release.json)" = false ]; then
+            echo "skip: release ${VERSION} is published"
+            exit 0
+          fi
+          if [ "$(jq -r .author.login release.json)" != 'github-actions[bot]' ] \
+            || [ "$(jq -r .tagName release.json)" != "$VERSION" ]; then
+            echo "::error::draft ${VERSION} was not created by GitHub Actions for the tag ${VERSION}"
+            exit 1
+          fi
+          if ! grep -qF "\`${IMAGE}:${VERSION}\` (\`${DIGEST}\`)" <<<"$(jq -r .body release.json)"; then
+            echo "::error::the notes of draft ${VERSION} do not name the image ${IMAGE}@${DIGEST}"
+            exit 1
+          fi
+          want="$(printf '%s\n' SHA256SUMS "wardend_${VERSION}_linux_amd64.tar.gz" \
+            "wardend_${VERSION}_linux_arm64.tar.gz" "wardend_${VERSION}_sbom.spdx.json" | sort)"
+          if [ "$(jq -r '.assets[] | select(.state == "uploaded") | .name' release.json | sort)" != "$want" ] \
+            || [ "$(jq '.assets | length' release.json)" != 4 ]; then
+            echo "::error::draft ${VERSION} does not hold exactly the files of a release, fully uploaded"
+            jq -r '.assets[] | "\(.name) \(.state)"' release.json
+            exit 1
+          fi
+          mkdir -p assets
+          while IFS=$'\t' read -r name url; do
+            gh api -H 'Accept: application/octet-stream' \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${url##*/}" > "assets/${name}"
+            gh attestation verify "assets/${name}" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
+              --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
+          done < <(jq -r '.assets[] | [.name, .apiUrl] | @tsv' release.json)
+          test "$(awk '{print $2}' assets/SHA256SUMS | sort)" = "$(grep -vx SHA256SUMS <<<"$want")"
+          (cd assets && sha256sum -c --strict SHA256SUMS)
+          echo "checked: draft ${VERSION} holds the attested files of ${SOURCE_COMMIT}"
+          if [ "$DRY_RUN" = true ]; then
+            echo "dry run: draft ${VERSION} is not published"
+            exit 0
+          fi
+          # As in publish: only the newest version becomes GitHub's latest.
+          newest="$({ gh api --paginate "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags" \
+            --jq '.[].ref | ltrimstr("refs/tags/")'; echo "$VERSION"; } \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          gh release edit "$VERSION" --draft=false --prerelease=false \
+            --latest="$([ "$newest" = "$VERSION" ] && echo true || echo false)"
+          if [ "$(gh release view "$VERSION" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::release ${VERSION} is not published"
+            exit 1
+          fi
+          echo "published: release ${VERSION}"
 
   # The Helm chart of this release, packaged without any write permission:
   # version and appVersion are the release version, and the values pin the
@@ -1003,7 +1200,7 @@ jobs:
 
   # Pushes, signs and attests the packaged chart, as a cosign-signed OCI
   # artifact next to the image with its build provenance attestation stored
-  # beside it. It runs only after publish (or the recover check) succeeded,
+  # beside it. It runs only after publish (or the recover job) succeeded,
   # so the image, its signature and the release exist first; a failure here
   # leaves the image release intact. A chart version that is already in the
   # registry is never pushed again: that copy is signed and attested only if
@@ -1011,6 +1208,9 @@ jobs:
   # the chart must pin this release's image before it is signed. Each of
   # push, signature and attestation is skipped when it already exists, so a
   # re-run or a recovery finishes a chart that stopped after any of them.
+  # Charts of release runs go one at a time in their own group (not in
+  # publish's, where a newer publish waiting would cancel a waiting chart);
+  # a recovery's chart has a group of its own.
   chart:
     needs: [plan, publish, recover, chart-package]
     if: >-
@@ -1019,6 +1219,12 @@ jobs:
       && (needs.publish.result == 'success' || needs.recover.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: >-
+        ${{ needs.publish.result == 'success' && 'release-chart'
+        || needs.recover.result == 'success' && 'release-chart-recover'
+        || format('release-chart-{0}', github.run_id) }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write # push the chart and its attestation

@@ -84,7 +84,7 @@ mail templates excluded). Adjust through a normal PR; the file is protected from
 5. Protect the default branch (required review, required CI) and turn on **Require review from
    Code Owners**: `.github/CODEOWNERS` assigns `.github/`, `.upstream/`, `scripts/upstream/`,
    `CLAUDE.md`, `Makefile`, `cliff.toml`, `Dockerfile`, `go.mod` and `renovate.json` to the owner.
-6. The `release` environment (used by `release.yml`'s publish job) must have a required reviewer
+6. The `release` environment (used by `release.yml`'s approve and recover jobs) must have a required reviewer
    and accept deployments from `main` only. A workflow file cannot set this; do it once:
 
    ```sh

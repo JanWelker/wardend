@@ -26,6 +26,11 @@ import (
 // Files stores attachment, send and icon files. *storage.Files implements it.
 type Files interface {
 	Put(ctx context.Context, area storage.Area, name string, r io.Reader, maxSize int64) (int64, error)
+	// Stage writes a file that takes its name only at Commit: for uploads
+	// that are claimed in the database after the file is received.
+	Stage(ctx context.Context, area storage.Area, name string, r io.Reader, maxSize int64) (*storage.Staged, error)
+	// SweepStaging removes staging files left behind (see storage.StagingGrace).
+	SweepStaging(ctx context.Context, grace time.Duration) (int, error)
 	Open(area storage.Area, name string) (*os.File, int64, error)
 	Size(area storage.Area, name string) (int64, error)
 	Delete(area storage.Area, name string) error
@@ -237,11 +242,14 @@ type Deps struct {
 	Notifier   Notifier
 	// Push registers mobile devices with the push relay; nil means off
 	// (use PushDevices).
-	Push   DevicePush
-	Files  Files
-	Limits *Limiters
-	Hooks  *Hooks
-	Jobs   *Jobs
+	Push  DevicePush
+	Files Files
+	// OtherInstance reports another wardend instance on the same data
+	// directory or database ("" when none was found; nil when not checked).
+	OtherInstance func() string
+	Limits        *Limiters
+	Hooks         *Hooks
+	Jobs          *Jobs
 }
 
 // Now returns the current time from the injectable clock.

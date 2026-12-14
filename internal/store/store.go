@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JanWelker/wardend/internal/db"
@@ -48,10 +49,80 @@ type Store struct {
 	q       querier
 	inTx    bool
 	dialect db.Dialect
+	gate    *db.WriterGate
 }
 
 // New returns a Store over d, a database opened by db.Open or db.OpenPostgres.
-func New(d *sql.DB) *Store { return &Store{db: d, q: d, dialect: db.DialectOf(d)} }
+func New(d *sql.DB) *Store {
+	g := db.WriterGateOf(d)
+	return &Store{db: d, q: &stmts{inner: d, db: d, gate: g}, dialect: db.DialectOf(d), gate: g}
+}
+
+// stmts runs the Store's statements. Outside a transaction on PostgreSQL a
+// write takes the writer gate (db.WriterGate) before it asks the pool for a
+// connection; reads never do. It also reports every statement to the
+// observer of the database (ObserveStatements).
+type stmts struct {
+	inner querier
+	db    *sql.DB
+	gate  *db.WriterGate // nil inside a transaction (Tx holds it) and on SQLite
+}
+
+func (q *stmts) enter(ctx context.Context, query string, write bool) (func(), error) {
+	if o, ok := observers.Load(q.db); ok {
+		if fn, ok := o.(*func(string)); ok {
+			(*fn)(query)
+		}
+	}
+	if q.gate == nil || !write {
+		return func() {}, nil
+	}
+	return q.gate.Acquire(ctx)
+}
+
+func (q *stmts) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	release, err := q.enter(ctx, query, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return q.inner.ExecContext(ctx, query, args...)
+}
+
+// QueryContext of a write releases the gate when it returns: the driver ran
+// the statement in its own transaction and buffered the rows (db.pgConn).
+func (q *stmts) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	release, err := q.enter(ctx, query, db.IsWrite(query))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return q.inner.QueryContext(ctx, query, args...) //nolint:sqlclosecheck // the caller closes the rows
+}
+
+// QueryRowContext runs the query at once (database/sql), so the gate of a
+// write is released when it returns, like QueryContext. A *sql.Row cannot
+// carry the gate's error: when the gate times out the statement goes on to
+// the advisory lock, which has its own lock_timeout (a context that ended
+// fails it there).
+func (q *stmts) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	release, err := q.enter(ctx, query, db.IsWrite(query))
+	if err == nil {
+		defer release()
+	}
+	return q.inner.QueryRowContext(ctx, query, args...)
+}
+
+// observers holds the statement observer of each database (ObserveStatements).
+var observers sync.Map // *sql.DB -> *func(query string)
+
+// ObserveStatements calls fn with the text of every statement a Store over
+// this database runs from now on, inside transactions too, until stop is
+// called. One observer per database; for tests that count round trips.
+func (s *Store) ObserveStatements(fn func(query string)) (stop func()) {
+	observers.Store(s.db, &fn)
+	return func() { observers.Delete(s.db) }
+}
 
 // Dialect returns the database the store runs on.
 func (s *Store) Dialect() db.Dialect { return s.dialect }
@@ -69,12 +140,20 @@ func (s *Store) Tx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.inTx {
 		return fn(s)
 	}
+	if s.gate != nil {
+		// Before the pool hands out a connection: see db.WriterGate.
+		release, err := s.gate.Acquire(ctx)
+		if err != nil {
+			return fmt.Errorf("begin tx: %w", err)
+		}
+		defer release() // runs after the Rollback below
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit; the error of a rollback after a failure is not actionable
-	if err := fn(&Store{db: s.db, q: tx, inTx: true, dialect: s.dialect}); err != nil {
+	if err := fn(&Store{db: s.db, q: &stmts{inner: tx, db: s.db}, inTx: true, dialect: s.dialect}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newFiles(t *testing.T) (files *Files, dir string) {
@@ -122,5 +123,120 @@ func TestPutCancelled(t *testing.T) {
 	cancel()
 	if _, err := f.Put(ctx, Temp, "x", strings.NewReader("data"), 10); err == nil {
 		t.Fatal("cancelled put succeeded")
+	}
+}
+
+// A staged file is invisible at its name until Commit; Discard removes it
+// and leaves the name alone.
+func TestStageCommitDiscard(t *testing.T) {
+	f, dir := newFiles(t)
+	ctx := context.Background()
+	const name = "6f1c1f9e-6b4b-4e2c-9d5c-8a4a1e0b7c11/0b7c11aa-1111-4e2c-9d5c-8a4a1e0b7c11"
+	st, err := f.Stage(ctx, Attachments, name, strings.NewReader("first"), 10)
+	if err != nil || st.Size() != 5 {
+		t.Fatalf("Stage = %v", err)
+	}
+	if _, err := f.Size(Attachments, name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("staged file visible at its name: %v", err)
+	}
+	if err := st.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Commit(); err == nil {
+		t.Fatal("second Commit succeeded")
+	}
+	st.Discard() // after Commit: no-op
+	if s, err := f.Size(Attachments, name); err != nil || s != 5 {
+		t.Fatalf("after Commit: %d, %v", s, err)
+	}
+
+	other, err := f.Stage(ctx, Attachments, name, strings.NewReader("second!"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Discard()
+	if s, err := f.Size(Attachments, name); err != nil || s != 5 {
+		t.Fatalf("Discard touched the name: %d, %v", s, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "tmp")); len(ents) != 0 {
+		t.Fatalf("staging files left: %d", len(ents))
+	}
+
+	// CommitIfAbsent never replaces a file.
+	third, err := f.Stage(ctx, Attachments, name, strings.NewReader("third"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := third.CommitIfAbsent(); !errors.Is(err, ErrExists) {
+		t.Fatalf("CommitIfAbsent over a file: %v", err)
+	}
+	third.Discard()
+	fh, _, err := f.Open(Attachments, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(fh)
+	fh.Close()
+	if string(b) != "first" {
+		t.Fatalf("content %q", b)
+	}
+	if err := f.Delete(Attachments, name); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := f.Stage(ctx, Attachments, name, strings.NewReader("fourth"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fourth.CommitIfAbsent(); err != nil {
+		t.Fatalf("CommitIfAbsent on a free name: %v", err)
+	}
+	if s, err := f.Size(Attachments, name); err != nil || s != 6 {
+		t.Fatalf("after CommitIfAbsent: %d, %v", s, err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "tmp")); len(ents) != 0 {
+		t.Fatalf("staging files left: %d", len(ents))
+	}
+}
+
+// The sweep removes staging files nobody changed for the grace period and
+// never one this process is still writing or committing, whatever its age.
+func TestSweepStaging(t *testing.T) {
+	f, dir := newFiles(t)
+	ctx := context.Background()
+	old := time.Now().Add(-2 * StagingGrace)
+	leftover := filepath.Join(dir, "tmp", stagingPrefix+"leftover")
+	legacy := filepath.Join(dir, "tmp", "abcdef0123456789") // an older version's name
+	fresh := filepath.Join(dir, "tmp", stagingPrefix+"fresh")
+	for _, p := range []string{leftover, legacy, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{leftover, legacy} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inUse, err := f.Stage(ctx, Sends, "abc", strings.NewReader("data"), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, inUse.tmp), old, old); err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.SweepStaging(ctx, StagingGrace)
+	if err != nil || n != 2 {
+		t.Fatalf("SweepStaging = %d, %v; want 2", n, err)
+	}
+	for _, p := range []string{leftover, legacy} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s not swept", filepath.Base(p))
+		}
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("fresh staging file swept")
+	}
+	if err := inUse.Commit(); err != nil {
+		t.Fatalf("staging file in use was swept: %v", err)
 	}
 }

@@ -185,15 +185,26 @@ Differences an operator notices on PostgreSQL:
   advisory lock of the schema (`pg_advisory_xact_lock`), waiting at most `lock_timeout`.
   Transactions always run at READ COMMITTED, whatever the database, role or `PGOPTIONS` default
   is: under REPEATABLE READ or SERIALIZABLE the lock would not make a transaction see the writes
-  committed before it got the lock. Reads do not wait for the lock, but a request waiting for it
-  holds a pool connection meanwhile, so with all `MAX_OPEN_CONNS` connections waiting, reads queue
-  too (SQLite behaves the same way).
-- Long transactions (a large import or key rotation) issue one statement per item while they hold
-  the lock, so each round trip to the server adds to the time other writes wait: keep the database
-  close to wardend (on the order of a millisecond or less).
-- Still a single instance: rate limits and the websocket hub live in
-  process memory, so a second replica would split them. PostgreSQL does not change that, and
-  nothing stops a second instance from connecting.
+  committed before it got the lock. Reads do not wait for the lock. Writes of the server queue for
+  it inside the process first, without a pool connection (again at most `lock_timeout`), so
+  writers waiting behind a long transaction leave the other `MAX_OPEN_CONNS` connections to reads;
+  only the writer next in line holds one.
+- An import or a key rotation writes its items in multi-row statements (up to 200 items each), so
+  the transaction makes a few dozen round trips for a thousand items instead of several thousand.
+  Each round trip still adds to the time other writes wait: keep the database close to wardend.
+- Still a single instance: rate limits, the websocket hub and admin sessions live in process
+  memory, so a second replica would split them. PostgreSQL does not change that. A second instance
+  is not refused, but it is detected (below).
+
+**A second instance** on the same data directory or the same PostgreSQL database and schema is not
+supported. Each server holds a lock on `wardend.lock` in its data directory and, on PostgreSQL, a
+session-level advisory lock of its schema on one extra connection (outside
+`WARDEND_DATABASE_MAX_OPEN_CONNS`). A server that cannot take them logs an error naming what is
+shared and shows a warning under "Other instances" on the admin panel's diagnostics page; the
+check repeats every minute, so the warning ends when the other instance stops. It does not refuse
+to start: a replaced server can overlap its successor for a moment (the database ends a vanished
+connection's session only after about a minute), and a server that will not start is worse than a
+warning. Stop the other instance when you see it.
 - Text the database cannot hold (a NUL character, invalid UTF-8) is refused with 400 in any
   JSON or form body, on SQLite too. In a header, path or query value it is refused with 400 on
   PostgreSQL only; SQLite stores it or finds nothing.

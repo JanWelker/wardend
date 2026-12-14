@@ -63,6 +63,12 @@ type saveOpts struct {
 	// scope is the access the caller was authorized with; it decides
 	// whether the caller is a hide-passwords editor (keepHidden).
 	scope scope
+	// stampChecked: the caller ran requireStamp in this transaction, so
+	// each cipher of a batch does not run it again.
+	stampChecked bool
+	// foldersChecked: the caller verified that the folder id is one of the
+	// user's folders in this transaction (import, key rotation).
+	foldersChecked bool
 }
 
 var errStale = httpx.BadRequest("The client copy of this cipher is out of date. Resync the client and try again.")
@@ -103,7 +109,7 @@ func preCheck(ctx context.Context, s *store.Store, u *model.User, c *model.Ciphe
 			}
 		}
 	}
-	if req.FolderID != nil {
+	if req.FolderID != nil && !o.foldersChecked {
 		if _, err := s.GetFolder(ctx, *req.FolderID, u.ID); err != nil {
 			return httpx.BadRequest("Invalid folder")
 		}
@@ -116,6 +122,21 @@ func preCheck(ctx context.Context, s *store.Store, u *model.User, c *model.Ciphe
 // It returns whether the cipher moved from a personal vault into an
 // organization.
 func (h *handler) saveCipher(ctx context.Context, tx *store.Store, ua *userAccess, u *model.User, c *model.Cipher,
+	req *cipherRequest, o saveOpts) (bool, error) {
+	transfer, err := h.prepareCipher(ctx, tx, ua, u, c, req, o)
+	if err != nil {
+		return false, err
+	}
+	if err := h.writeCiphers(ctx, tx, u.ID, []cipherWrite{{c: c, req: req}}, o.isNew); err != nil {
+		return false, err
+	}
+	return transfer, nil
+}
+
+// prepareCipher is the part of saveCipher before any write: it validates
+// req against c and applies it to c. Import and key rotation prepare every
+// cipher and then write them together with writeCiphers.
+func (h *handler) prepareCipher(ctx context.Context, tx *store.Store, ua *userAccess, u *model.User, c *model.Cipher,
 	req *cipherRequest, o saveOpts) (bool, error) {
 	if o.enforcePolicy && req.OrganizationID == nil {
 		if err := h.personalOwnershipBlocked(ctx, u.ID); err != nil {
@@ -175,53 +196,97 @@ func (h *handler) saveCipher(ctx context.Context, tx *store.Store, ua *userAcces
 		}
 	}
 	c.UpdatedAt = h.d.Now()
-	if c.OrgID == nil {
+	if c.OrgID == nil && !o.stampChecked {
 		if err := requireStamp(ctx, tx, u); err != nil {
 			return false, err
 		}
 	}
-	if o.isNew {
-		if err := tx.CreateCipher(ctx, c); err != nil {
-			return false, err
+	return transfer, nil
+}
+
+// cipherWrite is one prepared cipher and the request it was prepared from.
+type cipherWrite struct {
+	c   *model.Cipher
+	req *cipherRequest
+}
+
+// writeCiphers writes prepared ciphers (all new, or all existing) with the
+// folder, favorite and archive state of user userID, and the re-keyed
+// attachments of the requests. Rows of many ciphers are written by
+// multi-row statements, so an import or a key rotation makes a few round
+// trips per batch while it holds the writer lock, not a few per item.
+func (h *handler) writeCiphers(ctx context.Context, tx *store.Store, userID string, ws []cipherWrite, isNew bool) error {
+	cs := make([]*model.Cipher, len(ws))
+	ids := make([]string, len(ws))
+	for i, w := range ws {
+		cs[i], ids[i] = w.c, w.c.ID
+	}
+	if isNew {
+		if err := tx.CreateCiphers(ctx, cs); err != nil {
+			return err
 		}
-	} else if err := tx.UpdateCipher(ctx, c); err != nil {
-		return false, err
+	} else if err := tx.UpdateCiphers(ctx, cs); err != nil {
+		return err
 	}
 	// Re-keyed attachments (key rotation, sharing). Unknown ids are skipped
 	// like upstream: another client may have removed the attachment.
-	for id, a := range req.Attachments2 {
-		att, err := tx.GetAttachment(ctx, id, c.ID)
-		if err != nil {
-			continue
-		}
-		key := a.Key
-		att.FileName, att.AKey = a.FileName, &key
-		if err := tx.UpdateAttachment(ctx, att); err != nil {
-			return false, err
-		}
-	}
-	folder := ""
-	if req.FolderID != nil {
-		folder = *req.FolderID
-	}
-	if err := tx.SetCipherFolder(ctx, c.ID, u.ID, folder); err != nil {
-		return false, err
-	}
-	if req.Favorite != nil {
-		if err := tx.SetFavorite(ctx, c.ID, u.ID, *req.Favorite); err != nil {
-			return false, err
-		}
-	}
-	if req.ArchivedDate != nil {
-		if t, err := time.Parse(time.RFC3339Nano, *req.ArchivedDate); err == nil {
-			if err := tx.SetArchived(ctx, c.ID, u.ID, &t); err != nil {
-				return false, err
+	for _, w := range ws {
+		for id, a := range w.req.Attachments2 {
+			att, err := tx.GetAttachment(ctx, id, w.c.ID)
+			if err != nil {
+				continue
+			}
+			key := a.Key
+			att.FileName, att.AKey = a.FileName, &key
+			if err := tx.UpdateAttachment(ctx, att); err != nil {
+				return err
 			}
 		}
-	} else if err := tx.SetArchived(ctx, c.ID, u.ID, nil); err != nil {
-		return false, err
 	}
-	return transfer, nil
+	// A new cipher has no folder, favorite or archive rows to clear.
+	var (
+		links      []store.CipherFolder
+		fav, unfav []string
+		archive    []store.CipherArchive
+		unarchive  []string
+	)
+	for _, w := range ws {
+		if w.req.FolderID != nil && *w.req.FolderID != "" {
+			links = append(links, store.CipherFolder{CipherID: w.c.ID, FolderID: *w.req.FolderID})
+		}
+		if w.req.Favorite != nil {
+			if *w.req.Favorite {
+				fav = append(fav, w.c.ID)
+			} else if !isNew {
+				unfav = append(unfav, w.c.ID)
+			}
+		}
+		if w.req.ArchivedDate != nil {
+			if t, err := time.Parse(time.RFC3339Nano, *w.req.ArchivedDate); err == nil {
+				archive = append(archive, store.CipherArchive{CipherID: w.c.ID, At: t})
+			}
+		} else if !isNew {
+			unarchive = append(unarchive, w.c.ID)
+		}
+	}
+	if !isNew {
+		if err := tx.ClearCipherFolders(ctx, userID, ids); err != nil {
+			return err
+		}
+	}
+	if err := tx.AddCipherFolders(ctx, userID, links); err != nil {
+		return err
+	}
+	if err := tx.SetFavorites(ctx, userID, fav, true); err != nil {
+		return err
+	}
+	if err := tx.SetFavorites(ctx, userID, unfav, false); err != nil {
+		return err
+	}
+	if err := tx.SetArchives(ctx, userID, archive); err != nil {
+		return err
+	}
+	return tx.ClearArchives(ctx, userID, unarchive)
 }
 
 func newCipher(now time.Time, typ int) *model.Cipher {

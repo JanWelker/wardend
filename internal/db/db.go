@@ -106,6 +106,15 @@ func SQLiteAccounts(ctx context.Context, path string) (int, error) {
 	}
 	q := url.Values{}
 	q.Set("mode", "ro")
+	if _, err := os.Stat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
+		// No -wal file: no connection has the database open (in WAL mode
+		// it exists while one does) and every commit is in the main file.
+		// immutable reads that file without locking, so no -wal and -shm
+		// files are created next to a database nobody uses any more. With
+		// a -wal file present (a running server, or commits not yet
+		// checkpointed) the normal read-only open reads them too.
+		q.Set("immutable", "1")
+	}
 	q.Add("_pragma", "busy_timeout(10000)")
 	d, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
 	if err != nil {
@@ -266,6 +275,15 @@ func checkSQLiteFile(ctx context.Context, path string) error {
 	}
 	q := url.Values{}
 	q.Set("mode", "ro")
+	if _, err := os.Stat(path + "-wal"); errors.Is(err, os.ErrNotExist) {
+		// No -wal file: no connection has the database open (in WAL mode
+		// it exists while one does) and every commit is in the main file.
+		// immutable reads that file without locking, so no -wal and -shm
+		// files are created next to a database nobody uses any more. With
+		// a -wal file present (a running server, or commits not yet
+		// checkpointed) the normal read-only open reads them too.
+		q.Set("immutable", "1")
+	}
 	q.Add("_pragma", "busy_timeout(10000)")
 	d, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+q.Encode())
 	if err != nil {

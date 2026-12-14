@@ -66,6 +66,19 @@ func (s *Store) MarkAttachmentUploaded(ctx context.Context, id, cipherID string,
 	return false, nil
 }
 
+// ReopenAttachmentUpload makes an uploaded attachment pending again, but
+// only while it still records the upload at (time) and size: for an upload
+// that was claimed but whose file could not be moved into place. It reports
+// whether the row changed.
+func (s *Store) ReopenAttachmentUpload(ctx context.Context, id, cipherID string, at time.Time, size int64) (bool, error) {
+	n, err := s.exec(ctx, `UPDATE attachments SET uploaded_at=NULL WHERE id=? AND cipher_uuid=? AND uploaded_at=? AND file_size=?`,
+		id, cipherID, tv(at), size)
+	if err != nil {
+		return false, fmt.Errorf("reopen attachment upload: %w", err)
+	}
+	return n == 1, nil
+}
+
 // PendingAttachment is an announced attachment whose file never arrived.
 type PendingAttachment struct {
 	ID, CipherID string

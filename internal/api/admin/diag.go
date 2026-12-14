@@ -95,9 +95,22 @@ func (h *handler) diagnostics(w http.ResponseWriter, r *http.Request, s *session
 		{"This request came from a trusted proxy", yesNo(proxied)},
 		{"Client IP seen for this request", httpxClientIP(r)},
 		{"Public URL is https", yesNo(cfg.IsHTTPS())},
+		{"Other instances", otherInstances(d.OtherInstance)},
 	}
 	return h.render(w, http.StatusOK, "diag.html", diagPage{common: h.common(s, "Diagnostics", "diag"), Info: info, Config: h.configSummary(),
 		SQLiteBackup: d.Store.Dialect() == db.SQLite})
+}
+
+// otherInstances describes the result of the server's check for a second
+// instance on the same data directory or database (unsupported).
+func otherInstances(status func() string) string {
+	if status == nil {
+		return "not checked"
+	}
+	if st := status(); st != "" {
+		return "WARNING: " + st + " (more than one instance is not supported)"
+	}
+	return "none found"
 }
 
 func httpxClientIP(r *http.Request) string {

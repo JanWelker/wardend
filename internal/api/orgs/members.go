@@ -1,6 +1,7 @@
 package orgs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -903,7 +904,21 @@ func (h *handler) beforeUserDelete(ctx context.Context, tx *store.Store, u *mode
 
 // ---- confirm ----
 
-func (h *handler) confirmOne(r *http.Request, id, key string) error {
+// checkDefaultCollectionName validates the encrypted name the clients send
+// for a member's My Items collection (empty: none sent). The collection
+// cannot be renamed afterwards, so a value that is no EncString is refused.
+func checkDefaultCollectionName(name string) error {
+	if name != "" && !accounts.ValidEncString(name, store.MaxCollectionNameLen) {
+		return httpx.BadRequest("DefaultUserCollectionName is not a valid encrypted string.")
+	}
+	return nil
+}
+
+// confirmOne confirms member id. colName, when not empty, is the encrypted
+// name of the member's My Items collection: it is created in the same
+// transaction when the organization data ownership policy applies to the
+// member, so a confirmed member never lacks it for a missing second request.
+func (h *handler) confirmOne(r *http.Request, id, key, colName string) error {
 	ctx := r.Context()
 	if !accounts.ValidEncString(key, accounts.MaxKeyLen) {
 		return httpx.BadRequest("Key or UserId is not set, unable to process request")
@@ -931,7 +946,18 @@ func (h *handler) confirmOne(r *http.Request, id, key string) error {
 		return err
 	}
 	memberWriteHook("confirm", m.ID)
-	if err := guarded(h.d.Store.ConfirmMembership(ctx, m.ID, m.OrgID, m.Type, key)); err != nil {
+	if err := h.d.Store.Tx(ctx, func(tx *store.Store) error {
+		if err := guarded(tx.ConfirmMembership(ctx, m.ID, m.OrgID, m.Type, key)); err != nil {
+			return err
+		}
+		if colName == "" {
+			return nil
+		}
+		if _, err := tx.CreateDefaultCollections(ctx, m.OrgID, colName, []string{m.UserID}); err != nil {
+			return httpx.Internal(err)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	h.logEvent(r, app.Event{Type: evOrgUserConfirmed, OrgUserID: m.ID})
@@ -951,12 +977,16 @@ func (h *handler) confirmOne(r *http.Request, id, key string) error {
 
 func (h *handler) confirm(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		Key string `json:"key"`
+		Key                   string `json:"key"`
+		DefaultUserCollection string `json:"defaultUserCollectionName"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
 		return err
 	}
-	if err := h.confirmOne(r, r.PathValue("memberId"), req.Key); err != nil {
+	if err := checkDefaultCollectionName(req.DefaultUserCollection); err != nil {
+		return err
+	}
+	if err := h.confirmOne(r, r.PathValue("memberId"), req.Key, req.DefaultUserCollection); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)
@@ -965,24 +995,33 @@ func (h *handler) confirm(w http.ResponseWriter, r *http.Request) error {
 func (h *handler) bulkConfirm(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Keys []struct {
-			ID  string `json:"id"`
-			Key string `json:"key"`
+			ID                    string `json:"id"`
+			Key                   string `json:"key"`
+			DefaultUserCollection string `json:"defaultUserCollectionName"`
 		} `json:"keys"`
+		DefaultUserCollection string `json:"defaultUserCollectionName"`
 	}
 	if err := h.decode(w, r, &req); err != nil {
+		return err
+	}
+	if err := checkDefaultCollectionName(req.DefaultUserCollection); err != nil {
 		return err
 	}
 	if len(req.Keys) > maxBulkIDs {
 		return httpx.BadRequest("Too many ids.")
 	}
-	keys := map[string]string{}
+	keys, names := map[string]string{}, map[string]string{}
 	ids := []string{}
 	for _, k := range req.Keys {
-		keys[k.ID] = k.Key
+		// A name on the entry wins over the one for the whole request.
+		if err := checkDefaultCollectionName(k.DefaultUserCollection); err != nil {
+			return err
+		}
+		keys[k.ID], names[k.ID] = k.Key, cmp.Or(k.DefaultUserCollection, req.DefaultUserCollection)
 		ids = append(ids, k.ID)
 	}
 	return bulk(w, "OrganizationBulkConfirmResponseModel", ids, func(id string) error {
-		return h.confirmOne(r, id, keys[id])
+		return h.confirmOne(r, id, keys[id], names[id])
 	})
 }
 

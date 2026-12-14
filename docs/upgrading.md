@@ -121,3 +121,10 @@ Existing sessions are kept while discovery fails (their refresh answers "try aga
   correct password is refused too (429 with `Retry-After`). Users who mistype often may notice;
   devices that logged in before have their own count and are not held by a window someone else causes on the address; sessions, login with device and passkey login are not affected. Tune or loosen it with
   `WARDEND_LOGIN_LOCKOUT_*` ([configuration.md](configuration.md#security-limits-and-proxies)).
+- **Pending codes and login requests end once.** Short-lived codes (mailed two-step and login codes,
+  protected-action codes, Send codes, email-change codes) are stored as keyed hashes under
+  `code.key`, and an approved login-with-device request is tied to the security stamp it was
+  approved under (migration 0900; rows from before it never match). Upgrading an installation that
+  holds such rows from an older build, or starting with a different `code.key`
+  ([backup.md](backup.md)), makes them unusable: the user asks for a new code or starts the login
+  with device again. Nothing else is lost, and each is valid for minutes only.

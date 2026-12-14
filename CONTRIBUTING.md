@@ -118,6 +118,16 @@ themselves; they go out with the next release that has a shipped change. A break
 marked in the release notes, which is where operators look for it, so mark one when users must do
 something.
 
+A release run waits for the maintainer's approval on its `approve` job (the `release`
+environment) after the build and the scan; one approval per run. When a newer run reaches that
+job, an older run still waiting there is cancelled, so approve the newest one. After the approval,
+`publish` first creates the version's git tag on the built commit and the draft release, and only
+then signs, sets the image tags and publishes the release. If the tag is refused (main has moved
+on) or the version is taken by another run, nothing is published: start a new run from the tip of
+`main` (Run workflow, dry-run unticked). A version whose tag exists is reserved for good (tags
+cannot be moved or deleted); the next run plans the version after it. The header of
+`.github/workflows/release.yml` describes re-runs and recovery.
+
 ## CI and required checks
 
 Every pull request runs about twenty jobs: lint (`gofmt`, `go vet`, `golangci-lint`), the tests on

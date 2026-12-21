@@ -109,7 +109,7 @@ env:
   # verify --signer-workflow), together with --source-ref refs/heads/main.
   SIGNER_WORKFLOW: JanWelker/wardend/.github/workflows/release.yml
   # renovate: datasource=github-releases depName=sigstore/cosign
-  COSIGN_VERSION: v3.1.6
+  COSIGN_VERSION: v3.1.7
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
   # renovate: datasource=github-releases depName=orhun/git-cliff

@@ -15,8 +15,8 @@
 # web vault stage downloads this release, and the final stage records it in
 # the image labels.
 # renovate: datasource=github-release-attachments depName=dani-garcia/bw_web_builds
-ARG WEB_VAULT_VERSION=v2026.10.1
-ARG WEB_VAULT_SHA256=354de9056c871e48db84975985e7d57c111ac6537bd4e4720488019e8638060f
+ARG WEB_VAULT_VERSION=v2026.11.5
+ARG WEB_VAULT_SHA256=fe02e89015cc97632db06f9f785c189dc421f021f4cbfc9749ef0162ca52c99d
 
 # ---------------------------------------------------------------- web vault
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS webvault

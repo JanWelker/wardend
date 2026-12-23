@@ -66,7 +66,7 @@ Not implemented:
 
 ## Compatibility
 
-- The bundled web vault is v2026.10.1 (see `WEB_VAULT_VERSION` in the `Dockerfile`).
+- The bundled web vault is v2026.11.5 (see `WEB_VAULT_VERSION` in the `Dockerfile`).
 - The project's automated end-to-end test drives the official Bitwarden CLI, version 2026.11.1
   (`.github/bw-cli/package.json`). The browser extension, the desktop and the mobile apps are
   not part of that test.

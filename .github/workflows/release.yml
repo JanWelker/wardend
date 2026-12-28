@@ -179,7 +179,7 @@ jobs:
             local files
             files="$(git log --format= --name-only --no-renames "$1..HEAD" \
               | grep -v -E '_test\.go$|/testdata/|\.md$|^(internal/testutil|internal/db/dbtest|cmd/wardend-e2e)/' \
-              | grep -v -E '^(\.github|\.claude|\.upstream|scripts|docs)/' || true)"
+              | grep -v -E '^(\.github|\.agents|\.claude|\.upstream|scripts|docs)/' || true)"
             grep -q -E '^(cmd/|internal/|vendor/)|\.go$|^(Dockerfile|\.dockerignore|go\.mod|go\.sum|go\.work|go\.work\.sum|LICENSE)$' <<<"$files"
           }
 

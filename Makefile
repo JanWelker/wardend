@@ -4,7 +4,7 @@
 #   build, hadolint, actionlint, zizmor, chart.
 # No target of the same name (they need Docker, a cluster or GitHub): image
 # (`make docker` builds it, without the trivy scan), e2e, e2e-postgres
-# (.claude/skills/bw-e2e/scripts/run.sh is the local form), chart-e2e
+# (.agents/skills/bw-e2e/scripts/run.sh is the local form), chart-e2e
 # (`make chart-e2e` needs docker and kind), dependency-review, CodeQL.
 # `make check` is the Go and workflow part of the gate: fmt vet tidy lint test
 # vuln. hadolint, actionlint, zizmor and chart need their tool on PATH and are

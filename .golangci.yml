@@ -50,7 +50,7 @@ linters:
     - predeclared
     - reassign
     # project rules
-    - forbidigo # rules CLAUDE.md states, see settings
+    - forbidigo # rules AGENTS.md states, see settings
     - gocyclo # a ceiling just above today's maximum, see settings
     - sloglint # the project's logging style, see settings
   settings:
@@ -63,16 +63,16 @@ linters:
     forbidigo:
       forbid:
         - pattern: '^(fmt\.(Print|Printf|Println)|print|println)$'
-          msg: "server code logs through slog, never to stdout (CLAUDE.md 'Rules': no request data or secrets in logs)"
+          msg: "server code logs through slog, never to stdout (AGENTS.md 'Rules': no request data or secrets in logs)"
         - pattern: '^log\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$'
           msg: "use the injected *slog.Logger"
         - pattern: '^http\.(Get|Head|Post|PostForm|DefaultClient)$'
-          msg: "outbound HTTP uses the SSRF-safe client of internal/httpx (CLAUDE.md 'Rules')"
+          msg: "outbound HTTP uses the SSRF-safe client of internal/httpx (AGENTS.md 'Rules')"
     sloglint:
       no-mixed-args: true # key-value pairs or attributes, never both in one call
       kv-only: true # the project writes key-value pairs
       key-naming-case: snake
-      forbidden-keys: # never log secrets or addresses at all (CLAUDE.md "Rules")
+      forbidden-keys: # never log secrets or addresses at all (AGENTS.md "Rules")
         - password
         - token
         - secret

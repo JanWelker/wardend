@@ -3,7 +3,7 @@
 ## Versions
 
 wardend uses plain semantic versions (`0.1.0`), and releases are computed from the commit messages
-(git-cliff reads them; the rules are in [CLAUDE.md](../CLAUDE.md#git-and-releases)). While the
+(git-cliff reads them; the rules are in [AGENTS.md](../AGENTS.md#git-and-releases)). While the
 version is below 1.0:
 
 - A change that breaks something for operators or users raises the **minor** number (0.1.x to

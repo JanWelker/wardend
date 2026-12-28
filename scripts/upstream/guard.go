@@ -16,7 +16,6 @@ var protectedPrefixes = []string{
 	".upstream/",      // prompt, path filters and state are controlled by humans and the tool
 	".upstream-work/", // work package scratch dir
 	"scripts/upstream/",
-	".claude/",
 	".goreleaser", // any release config file starting with this
 	"docs/upstream-sync.md",
 	"claude.md",
@@ -35,9 +34,13 @@ var protectedPrefixes = []string{
 }
 
 // protectedNames are protected wherever they appear in the tree: build, lint,
-// release and repository configuration that runs in CI or changes how git
-// treats files.
+// release, agent instructions and repository configuration that runs in CI
+// or changes how git treats files.
 var protectedNames = map[string]bool{
+	"agents.md":      true,
+	".agents":        true,
+	"claude.md":      true,
+	".claude":        true,
 	"dockerfile":     true,
 	"codeowners":     true,
 	"renovate.json":  true,

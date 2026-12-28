@@ -541,6 +541,8 @@ func TestIsProtected(t *testing.T) {
 		".github/workflows/ci.yml", ".github/CODEOWNERS", ".upstream/prompt.md", ".upstream/paths.json", ".upstream/state.json",
 		"scripts/upstream/main.go", "Dockerfile", "build/Dockerfile.release", "renovate.json", ".goreleaser.yaml", "CLAUDE.md",
 		".claude/settings.json", "docs/upstream-sync.md", "a/../.github/x", ".GITHUB/x", "../x", "/etc/passwd", "x/.git/config", "LICENSE",
+		"AGENTS.md", ".agents/skills/bw-e2e/SKILL.md", "internal/Agents.md", `docs\.AGENTS\skills\new\SKILL.md`,
+		"internal/CLAUDE.md", "docs/.claude/settings.json",
 		".upstream-work/summary.md", "sub/dir/Dockerfile", "foo.Dockerfile",
 	}
 	for _, p := range prot {

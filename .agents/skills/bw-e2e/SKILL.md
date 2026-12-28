@@ -15,7 +15,7 @@ that catches that. CI runs the same flow against the container image (`e2e` job 
 From the repository root, with Go, Node/npm, `jq` and `curl` on PATH:
 
 ```sh
-.claude/skills/bw-e2e/scripts/run.sh
+.agents/skills/bw-e2e/scripts/run.sh
 ```
 
 It builds `wardend`, `wardend-e2e` and a small TLS proxy, starts the server with a temp

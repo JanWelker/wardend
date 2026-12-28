@@ -4,6 +4,7 @@
 .gitignore
 .dockerignore
 .golangci.yml
+.agents
 .claude
 .upstream
 scripts

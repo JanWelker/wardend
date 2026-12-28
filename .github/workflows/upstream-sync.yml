@@ -341,6 +341,7 @@ jobs:
             deny="$deny,$t(/$ws/.git),$t(/$ws/.git/**)"
           done
           deny="$deny,Edit(/$ws/.github/**),Edit(/$ws/.upstream/**),Edit(/$ws/scripts/upstream/**)"
+          deny="$deny,Edit(/$ws/AGENTS.md),Edit(/$ws/.agents/**),Edit(/$ws/CLAUDE.md),Edit(/$ws/.claude/**)"
           deny="$deny,Edit(//opt/**),Edit(//usr/**),Edit(//etc/**),Edit(//tmp/**)"
           {
             echo "model=$MODEL"
@@ -353,10 +354,13 @@ jobs:
         id: prompt
         run: |
           set -eu
+          test -s AGENTS.md
           d="EOF_$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
           {
             echo "text<<$d"
             cat .upstream/prompt.md
+            printf '\n---\nRepository instructions (AGENTS.md):\n\n'
+            cat AGENTS.md
             printf '\n---\nTask message: WRAPPER is %s\nThe work package is in .upstream-work/ in the repository root. Write your summary to .upstream-work/summary.md.\n' "$SANDBOX"
             echo "$d"
           } >> "$GITHUB_OUTPUT"

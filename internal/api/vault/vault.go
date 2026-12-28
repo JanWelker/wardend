@@ -238,7 +238,7 @@ func (h *handler) loadCipher(ctx context.Context, s *store.Store, ua *userAccess
 // and before the write, cannot be missed. Every vault write that decides on
 // organization access goes through it. On PostgreSQL the transaction holds
 // the advisory writer lock from its BEGIN (READ COMMITTED), so no membership
-// change can commit until it ends; no row lock is needed (CLAUDE.md, Writer
+// change can commit until it ends; no row lock is needed (AGENTS.md, Writer
 // lock). *ua stays set after the commit for building the response.
 func (h *handler) accessTx(ctx context.Context, userID string, ua **userAccess, fn func(tx *store.Store) error) error {
 	if f := beforeAccessTx.Load(); f != nil {

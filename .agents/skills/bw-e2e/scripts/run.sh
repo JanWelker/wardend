@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drives a locally built wardend with the official Bitwarden CLI.
-# Usage: .claude/skills/bw-e2e/scripts/run.sh   (from the repository root)
+# Usage: .agents/skills/bw-e2e/scripts/run.sh   (from the repository root)
 # Everything lives in a temp dir that is removed on exit; only processes
 # started here are stopped.
 set -euo pipefail
@@ -23,7 +23,7 @@ step() { printf '\n== %s\n' "$*"; }
 step "build"
 CGO_ENABLED=0 go build -o "$work/wardend" ./cmd/wardend
 CGO_ENABLED=0 go build -o "$work/wardend-e2e" ./cmd/wardend-e2e
-CGO_ENABLED=0 go build -o "$work/tlsproxy" ./.claude/skills/bw-e2e/scripts/tlsproxy
+CGO_ENABLED=0 go build -o "$work/tlsproxy" ./.agents/skills/bw-e2e/scripts/tlsproxy
 
 email="e2e@example.invalid"
 
@@ -60,7 +60,8 @@ curl -fsS --cacert "$work/proxy.pem" "https://127.0.0.1:$tls_port/alive" >/dev/n
   { echo "server did not come up"; tail -20 "$work/server.log"; exit 1; }
 
 step "register an account"
-export BW_PASSWORD="e2e-$(head -c 12 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')-Pw1!"
+BW_PASSWORD="e2e-$(head -c 12 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')-Pw1!"
+export BW_PASSWORD
 "$work/wardend-e2e" register --server "http://127.0.0.1:$port" --email "$email" --password-env BW_PASSWORD
 
 step "install the pinned CLI"

@@ -4,7 +4,10 @@
 /.github/            @JanWelker
 /.upstream/          @JanWelker
 /scripts/upstream/   @JanWelker
-/CLAUDE.md           @JanWelker
+AGENTS.md            @JanWelker
+.agents/             @JanWelker
+CLAUDE.md            @JanWelker
+.claude/             @JanWelker
 /Makefile            @JanWelker
 /cliff.toml          @JanWelker
 /Dockerfile          @JanWelker

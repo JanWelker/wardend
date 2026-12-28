@@ -23,7 +23,7 @@ schedule (daily 03:23 UTC) / workflow_dispatch
   [implement]  contents: read ONLY, model credential only
         |  - root-owned tool + sandbox wrapper installed, Go caches warmed, sandbox self-test
         |  - docker stopped, sudo removed (verified), post-agent actions made root-owned
-        |  - Claude Code (anthropics/claude-code-action) reads CLAUDE.md + prompt + work package,
+        |  - Claude Code (anthropics/claude-code-action) gets the prompt + AGENTS.md and reads the work package,
         |    classifies each commit port / already-covered / not-applicable / needs-human,
         |    edits Go code + tests; its only shell is go/gofmt/read-only git in bubblewrap
         |  - pack: tar of the regular files of the tree (no .git), summary.md copied
@@ -83,7 +83,8 @@ mail templates excluded). Adjust through a normal PR; the file is protected from
 4. Labels `upstream-sync` and `dependencies-changed` are created on first use.
 5. Protect the default branch (required review, required CI) and turn on **Require review from
    Code Owners**: `.github/CODEOWNERS` assigns `.github/`, `.upstream/`, `scripts/upstream/`,
-   `CLAUDE.md`, `Makefile`, `cliff.toml`, `Dockerfile`, `go.mod` and `renovate.json` to the owner.
+   `AGENTS.md`, `.agents/`, `CLAUDE.md`, `.claude/`, `Makefile`, `cliff.toml`, `Dockerfile`,
+   `go.mod` and `renovate.json` to the owner.
 6. The `release` environment (used by `release.yml`'s approve and recover jobs) must have a required reviewer
    and accept deployments from `main` only. A workflow file cannot set this; do it once:
 
@@ -170,7 +171,8 @@ forms; plain `git` and `sudo` are explicitly denied. Deny rules (which beat allo
 Read/Glob/Grep/Edit/Write away from `/proc`, `/sys`, `/dev`, `$RUNNER_TEMP` (which holds
 `GITHUB_ENV`, `GITHUB_PATH` and step scripts), the actions directory, dotfiles in `$HOME`, the
 runner installation, the workspace `.git`, and (for edits) `.github/`, `.upstream/`,
-`scripts/upstream/`, `/opt`, `/usr`, `/etc` and `/tmp`. `WebFetch`, `WebSearch` and the action's
+`scripts/upstream/`, the root agent instructions and skill directories, `/opt`, `/usr`, `/etc`
+and `/tmp`. `WebFetch`, `WebSearch` and the action's
 GitHub tools are denied. The action itself restores `GITHUB_ENV`, `GITHUB_PATH` and git config
 after the session.
 
@@ -192,8 +194,9 @@ with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `core.attributesFil
 **Patch guard** (`scripts/upstream/guard.go`; run in `patch` and again in `open-pr` on the result
 of `git apply`): refuses `.github/`, `.upstream/`, `scripts/upstream/`, `Dockerfile*`, release
 config (`.goreleaser*`, `cliff.toml`), `renovate.json*`, `Makefile`, `.golangci.*`,
-`.dockerignore`, `go.work`, `go.work.sum`, `.gitattributes`, `.gitmodules`, `CLAUDE.md`,
-`LICENSE`, `SECURITY.md`, `.claude/`, `CODEOWNERS`, `vendor/`, and any `.git` path; any file
+`.dockerignore`, `go.work`, `go.work.sum`, `.gitattributes`, `.gitmodules`, agent files
+(`AGENTS.md`, `.agents/`, `CLAUDE.md`, `.claude/` at any depth), `LICENSE`, `SECURITY.md`,
+`CODEOWNERS`, `vendor/`, and any `.git` path; any file
 mode other than `100644` (no executables, symlinks or submodules); binary patches and new content
 with NUL bytes, an ELF header or invalid UTF-8; and in any `go.mod` every change except to
 `require` lines (no `replace`, `toolchain`, `godebug`, `tool`, `exclude`, `retract`, `module` or

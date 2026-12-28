@@ -97,7 +97,7 @@ env:
   # .github/actions/changed). ci.yml and the action always match. The gate
   # steps carry `zizmor: ignore[self-repository]`: zizmor suggests the `$/`
   # form of a local action, which the pinned actionlint rejects.
-  # Go source anywhere (gofmt also walks .claude/), the embedded files under
+  # Go source anywhere (gofmt also walks .agents/), the embedded files under
   # cmd/ and internal/ (migrations, templates, static files, JSON), testdata,
   # the module files, the Makefile and the linter config. The module files
   # are everything the go command reads to choose the code it compiles:
@@ -169,6 +169,7 @@ env:
     .dockerignore
     !**/*_test.go
     !**/testdata/**
+    !.agents/**
     !.claude/**
     !.github/**
     !.upstream/**
@@ -190,6 +191,7 @@ env:
     .github/bw-cli/**
     !**/*_test.go
     !**/testdata/**
+    !.agents/**
     !.claude/**
     !.upstream/**
     !docs/**
@@ -214,6 +216,7 @@ env:
     scripts/chart/**
     !**/*_test.go
     !**/testdata/**
+    !.agents/**
     !.claude/**
     !.upstream/**
     !docs/**

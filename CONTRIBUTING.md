@@ -2,7 +2,7 @@
 
 Thank you for helping. wardend is a Bitwarden-compatible server written in Go, maintained by one
 person, and it stores password vaults, so changes are reviewed carefully and CI is strict. This
-page tells you what you need for a first pull request. It stands on its own; `CLAUDE.md` in the
+page tells you what you need for a first pull request. It stands on its own; `AGENTS.md` in the
 repository root holds the longer rules and recipes that the maintainer also uses with coding
 assistants, and you can read it for detail (module-writing steps, the full list of security
 rules), but you do not need it to start.
@@ -51,7 +51,7 @@ WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=d
 ```
 
 CI runs the oldest and the newest supported PostgreSQL major. A query must work on SQLite and on
-PostgreSQL with one text; see "Portable SQL" in `CLAUDE.md`.
+PostgreSQL with one text; see "Portable SQL" in `AGENTS.md`.
 
 **Other checks.**
 
@@ -76,7 +76,7 @@ need Docker; CI runs them for you.
 - **Security rules are not optional.** A change that breaks one is wrong even if the tests pass:
   the server never sees the master password; secrets are compared in constant time; tokens come
   from `crypto/rand` and are stored hashed; SQL is parameterised; request bodies are size limited;
-  nothing sensitive goes into the log at `info` or above. The list is in `CLAUDE.md`.
+  nothing sensitive goes into the log at `info` or above. The list is in `AGENTS.md`.
 - **Documentation in the same change.** A new `WARDEND_*` variable goes into
   `docs/configuration.md`. A deliberate difference from bitwarden/server or vaultwarden gets a row in
   `docs/differences.md`. A feature that moves in or out of "Not implemented" changes the README
@@ -168,7 +168,7 @@ charts/wardend/     Helm chart
 docs/               user documentation
 ```
 
-`CLAUDE.md` has the full table and the recipes for writing a module.
+`AGENTS.md` has the full table and the recipes for writing a module.
 
 ## Maintainer-only material
 

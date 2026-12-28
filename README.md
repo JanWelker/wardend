@@ -238,7 +238,7 @@ make chart-e2e      # install on a kind cluster with a local image, then helm te
 
 `make test` and `make check` run `go test -race`, which needs a C compiler. Without one, run
 `go test ./...` instead. The tests use SQLite; set `WARDEND_TEST_DATABASE_URL` to a PostgreSQL URL to run the
-same suite against PostgreSQL (each test gets its own schema; see `CLAUDE.md`):
+same suite against PostgreSQL (each test gets its own schema; see `AGENTS.md`):
 
 ```sh
 WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable' go test ./...
@@ -247,7 +247,7 @@ WARDEND_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres?sslmode=d
 `make chart` needs helm with the unittest plugin, helm-docs and kubeconform; `make chart-e2e`
 also needs docker and kind. CI runs the same targets (the `chart` and `chart-e2e` jobs among
 them), plus an end-to-end job that registers an account and drives a container with the
-official Bitwarden CLI. See `CLAUDE.md` for the code layout and conventions.
+official Bitwarden CLI. See `AGENTS.md` for the code layout and conventions.
 
 ## Upstream tracking
 

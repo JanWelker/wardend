@@ -1,13 +1,13 @@
 ---
 name: security-review-wardend
-description: Review a wardend change or the whole tree for security flaws using the failure classes this codebase has actually had. Use when the user says "security review", "review this for security", "is this safe to merge", before a release, and for any pull request that touches authentication, tokens, rate limits, object access in vault/orgs/sends/emergency, outbound HTTP, mail, file storage, the admin panel or the workflows. Complements the generic /security-review with the project's own checklist.
+description: Review a wardend change or the whole tree against the project's security checklist. Use when the user says "security review", "review this for security", "is this safe to merge", before a release, and for any pull request that touches authentication, tokens, rate limits, object access in vault/orgs/sends/emergency, outbound HTTP, mail, file storage, the admin panel or the workflows.
 ---
 
 # security-review-wardend
 
 This server stores people's encrypted vaults. The checklist below is not generic advice:
 every item is a class of bug that was found in this repository by review, with a
-reproducing test, after the code already passed its own tests. Read `CLAUDE.md` first;
+reproducing test, after the code already passed its own tests. Read `AGENTS.md` first;
 its Rules section states the invariants.
 
 ## How to review
@@ -16,8 +16,8 @@ its Rules section states the invariants.
    (`auth`, `crypto`, `httpx`, `identity`, `accounts`, `twofactor`, `notify`),
    **object authorization** (`vault`, `orgs`, `sends`, `emergency`, their store files),
    **edge** (`admin`, `icons`, `web`, `mail`, `storage`, `cmd`), **pipelines**
-   (`.github/workflows`, `scripts/upstream`, `.upstream`). For a whole-tree review run
-   them as separate read-only reviewers; a reviewer handed all four finds less.
+   (`.github/workflows`, `scripts/upstream`, `.upstream`). For a whole-tree review use
+   separate read-only reviewers when available, or make four focused passes.
 2. Build the route table for the scope (`routes_test.go` enumerates every route) and trace
    each handler to its SQL. Pattern-matching finds little here; request sequences do.
 3. Confirm every finding with a test through `internal/testutil` (two users, two

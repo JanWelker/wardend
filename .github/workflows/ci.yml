@@ -42,7 +42,7 @@ env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
   # renovate: datasource=github-releases depName=zizmorcore/zizmor
-  ZIZMOR_VERSION: v1.33.1
+  ZIZMOR_VERSION: v1.34.0
   # The BuildKit container the image jobs build with, by tag and digest (the
   # setup-buildx action's default is the floating buildx-stable-1 tag).
   # Keep in step with BUILDKIT_IMAGE in release.yml.
